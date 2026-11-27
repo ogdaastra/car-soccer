@@ -1,0 +1,21 @@
+{
+  "name": "car-soccer-exact-physics",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Exact 120Hz Bullet 3 Rocket League Free Play Physics Simulator in WebAssembly",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "build:wasm": "bash physics/build_wasm.sh"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}

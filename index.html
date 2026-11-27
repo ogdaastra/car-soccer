@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>RL Physics Lab — Exact 120Hz Rocket League Free Play</title>
+    <meta
+      name="description"
+      content="Playable browser Rocket League Free Play simulator powered by exact 120Hz Bullet 3 rigid-body physics, raycast vehicle suspension, and DFH Stadium arena geometry compiled to WebAssembly."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+      <div id="hud-root"></div>
+      <div id="drawer-root"></div>
+      <div id="loading-overlay">
+        <div class="loader-card">
+          <div class="loader-eyebrow">120HZ BULLET 3 · WEBASSEMBLY</div>
+          <h1 class="loader-title">RL PHYSICS LAB</h1>
+          <p class="loader-sub" id="loading-status">Compiling Bullet 3.24 &amp; DFH Stadium BVH mesh…</p>
+          <div class="loader-bar"><div class="loader-bar-fill"></div></div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
