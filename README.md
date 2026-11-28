@@ -24,10 +24,11 @@ Cross-verified against real Rocket League match recordings via **RocketSim PR #8
 | **All 6 Official Hitboxes** | Full-precision **Octane**, **Dominus**, **Plank**, **Breakout**, **Hybrid**, and **Merc** with exact published `+2.5 UU` skin box extents, implicit box margins, center-of-mass offsets, and wheel geometry. |
 | **DFH Stadium & Boost Pads** | `8192 × 10240 × 2048 UU` watertight parametric mesh shared 1:1 between Bullet BVH and Three.js: `45°` corners (`R = 874.04 UU`), bottom ramps (`256/160 UU`), ceiling ramps (`512 UU`), exact `892.755 × 642.775 × 880 UU` goal mouths (`5215.49 UU` score line), and all `34` boost pads with exact pickup cylinders (`160/128 + 48 UU`) & `481/1201` tick respawns. |
 
-## Graphics & Game Feel
-- **PBR Dusk DFH Stadium**: Procedural PMREM stadium floodlight environment map, twilight-to-dusk gradient sky dome, towering perimeter floodlight pylons with additive lens halos, tiered stadium grandstands & crowd lights, translucent hexagonal dome glass with team-colored horizontal speed-trim bands, mowed grass with bump shading, metallic goal frames & woven diamond nets.
-- **Sculpted 3D Cars & Clearcoat Paint**: Distinct multi-part beveled 3D silhouettes for all 6 hitboxes aligned 1:1 to their exact Bullet hitboxes, 5 selectable clearcoat paint finishes, 5-spoke metallic rims with live suspension arms, headlights, dynamic brake taillights, and grounded contact shadows.
-- **Pooled VFX & Web Audio**: Volumetric boost plasma plumes, dual supersonic rear-wheel ribbons, exact-contact car-ball shockwaves & sparks, fast-ball motion ribbon, powerslide tire smoke, body wall-scrape sparks, team-colored goal explosions, and synthesized Web Audio cues.
+## Graphics, Performance & Game Feel
+- **Dusk DFH Stadium (Low Draw-Call Pipeline)**: Merged static stadium architecture, instanced boost pads, scoped PMREM floodlight reflections (Car & Ball only), golden-dusk sky dome with early-Z culling, towering floodlight pylons, tiered grandstands, distortion-free hexagonal dome glass, circular-filleted team trim bands, mowed turf, and woven diamond goal nets (`~50` draw calls total).
+- **Sculpted 3D Cars & Clearcoat Paint**: Distinct multi-part beveled 3D silhouettes for all 6 hitboxes aligned 1:1 to their exact Bullet hitboxes, 5 selectable metallic paint finishes, merged 5-spoke rims with live suspension arms, headlights, dynamic brake taillights, and grounded contact shadows.
+- **High-FPS Quality Modes & Adaptive Scaling**: Choose between **Fast (Max FPS)**, **Balanced**, and **High + Shadows** inside the Physics Lab (`Esc`), plus automatic software-WebGL detection and dynamic resolution scaling so gameplay stays responsive even on integrated laptop GPUs.
+- **Pooled VFX & Web Audio**: Zero-GC pooled boost plasma plumes, dual supersonic rear-wheel ribbons, exact-contact car-ball shockwaves & sparks, fast-ball motion ribbon, powerslide tire smoke, body wall-scrape sparks, team-colored goal explosions, and synthesized Web Audio cues.
 
 ---
 

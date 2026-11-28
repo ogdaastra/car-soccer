@@ -2,9 +2,12 @@ import { CAR_BODIES, CAR_PAINT_PRESETS, PHYSICS_SPEC_ROWS } from '../physics/con
 import type { CameraSettings } from '../render/cameraController';
 import type { InputSettings } from '../input/inputManager';
 
+export type GraphicsQuality = 'performance' | 'balanced' | 'high';
+
 export interface LabState {
   carBodyIndex: number;
   carPaintIndex: number;
+  graphicsQuality: GraphicsQuality;
   infiniteBoost: boolean;
   timeScale: number;
   debugHitbox: boolean;
@@ -18,6 +21,7 @@ export interface LabState {
 export interface DrawerCallbacks {
   onSelectBody: (idx: number) => void;
   onSelectPaint: (idx: number) => void;
+  onQualityChange: (quality: GraphicsQuality) => void;
   onInfiniteBoostChange: (val: boolean) => void;
   onTimeScaleChange: (scale: number) => void;
   onDebugHitboxChange: (val: boolean) => void;
@@ -138,6 +142,18 @@ export class SettingsDrawer {
       )
       .join('');
 
+    const qualities: Array<{ id: GraphicsQuality; label: string }> = [
+      { id: 'performance', label: 'Fast (Max FPS)' },
+      { id: 'balanced', label: 'Balanced' },
+      { id: 'high', label: 'High + Shadows' },
+    ];
+    const qualityBtns = qualities
+      .map(
+        (q) =>
+          `<button class="seg-btn ${this.state.graphicsQuality === q.id ? 'active' : ''}" data-quality="${q.id}">${q.label}</button>`
+      )
+      .join('');
+
     const paintSwatches = CAR_PAINT_PRESETS.map(
       (p) => `
         <button class="paint-pill ${p.id === this.state.carPaintIndex ? 'selected' : ''}" data-paint="${p.id}" title="${p.name}">
@@ -156,6 +172,11 @@ export class SettingsDrawer {
       <section class="lab-section">
         <h3>Clearcoat Paint Finish</h3>
         <div class="paint-grid">${paintSwatches}</div>
+      </section>
+
+      <section class="lab-section">
+        <h3>Graphics Quality</h3>
+        <div class="seg-group">${qualityBtns}</div>
       </section>
 
       <section class="lab-section">
@@ -220,7 +241,16 @@ export class SettingsDrawer {
       });
     });
 
-    el.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
+    el.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.quality as GraphicsQuality;
+        this.state.graphicsQuality = q;
+        this.cb.onQualityChange(q);
+        this.renderTab();
+      });
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('[data-scale]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const scale = Number(btn.dataset.scale);
         this.state.timeScale = scale;

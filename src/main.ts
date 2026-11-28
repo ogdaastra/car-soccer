@@ -176,25 +176,40 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
-  // 2. Three.js WebGL Scene Setup with PBR PMREM Stadium Lighting
+  // 2. High-Performance Three.js WebGL Setup (detect software WebGL / SwiftShader for automatic max-FPS mode!)
+  const detectSoftwareWebGL = (): boolean => {
+    try {
+      const probe = document.createElement('canvas');
+      const gl = (probe.getContext('webgl2') || probe.getContext('webgl')) as WebGLRenderingContext | null;
+      if (!gl) return false;
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = String(dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /swiftshader|llvmpipe|software|mesa offscreen|microsoft basic/i.test(name);
+    } catch {
+      return false;
+    }
+  };
+  const isSoftwareGL = detectSoftwareWebGL();
+
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: !isSoftwareGL,
     powerPreference: 'high-performance',
+    stencil: false,
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.enabled = false;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x091526);
-  scene.fog = new THREE.FogExp2(0x11243d, 0.000042);
+  scene.fog = new THREE.FogExp2(0x11243d, 0.000038);
 
-  // Glossy PMREM stadium floodlight reflections for metallic clearcoat car paint, rims, and ball!
-  scene.environment = buildStadiumEnvironmentMap(renderer);
+  // Scoped PMREM stadium floodlight reflections — applied ONLY to Car & Ball (NOT globally to scene!)
+  const stadiumEnvMap = isSoftwareGL ? null : buildStadiumEnvironmentMap(renderer);
 
   const camera = new THREE.PerspectiveCamera(
     75,
@@ -203,40 +218,33 @@ async function bootstrap(): Promise<void> {
     24000
   );
 
-  // Stadium twilight/floodlight 3-point + team endzone lighting rig
-  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1a3829, 1.15);
+  // Lean 3-light stadium rig (down from 8 realtime lights!): Hemisphere + Dusk Key Sun + 1 shared dynamic FX PointLight
+  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1d402f, 1.35);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfff4e6, 1.45);
+  const sunLight = new THREE.DirectionalLight(0xfff4e6, 1.55);
   sunLight.position.set(-2800, 3900, -2600);
-  sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.camera.near = 500;
-  sunLight.shadow.camera.far = 11000;
-  sunLight.shadow.camera.left = -4600;
-  sunLight.shadow.camera.right = 4600;
-  sunLight.shadow.camera.top = 5600;
-  sunLight.shadow.camera.bottom = -5600;
-  sunLight.shadow.bias = -0.00045;
+  sunLight.castShadow = false;
+  sunLight.shadow.mapSize.set(1024, 1024);
+  sunLight.shadow.camera.near = 1000;
+  sunLight.shadow.camera.far = 9500;
+  sunLight.shadow.camera.left = -2200;
+  sunLight.shadow.camera.right = 2200;
+  sunLight.shadow.camera.top = 2200;
+  sunLight.shadow.camera.bottom = -2200;
+  sunLight.shadow.bias = -0.0006;
   scene.add(sunLight);
+  scene.add(sunLight.target);
 
-  const fillLight = new THREE.DirectionalLight(0xbfe0ff, 0.78);
-  fillLight.position.set(2600, 3100, 2200);
-  scene.add(fillLight);
-
-  const blueAccent = new THREE.PointLight(0x38bdf8, 2.2, 5400, 1.15);
-  blueAccent.position.set(0, 880, 4950);
-  scene.add(blueAccent);
-
-  const orangeAccent = new THREE.PointLight(0xf97316, 2.2, 5400, 1.15);
-  orangeAccent.position.set(0, 880, -4950);
-  scene.add(orangeAccent);
+  // Single shared dynamic PointLight for boost exhaust glow & goal explosion flash
+  const fxLight = new THREE.PointLight(0xff8c1a, 0, 560, 1.4);
+  scene.add(fxLight);
 
   const arenaRenderer = new ArenaRenderer(arenaGeom);
   scene.add(arenaRenderer.group);
 
-  const carRenderer = new CarRenderer(scene);
-  const ballRenderer = new BallRenderer(scene);
+  const carRenderer = new CarRenderer(scene, stadiumEnvMap);
+  const ballRenderer = new BallRenderer(scene, stadiumEnvMap);
   const vfxManager = new VFXManager(scene);
   const cameraController = new CameraController();
   const sound = new SoundEngine();
@@ -249,10 +257,13 @@ async function bootstrap(): Promise<void> {
   let prevHasSecond = false;
   let prevSupersonic = false;
   let prevGoalTeam = -1;
+  let currentPixelRatio = 1.0;
+  let cachedEnvMap: THREE.Texture | null = stadiumEnvMap;
 
   const labState: LabState = {
     carBodyIndex: 0,
     carPaintIndex: 0,
+    graphicsQuality: isSoftwareGL ? 'performance' : 'balanced',
     infiniteBoost: true,
     timeScale: 1.0,
     debugHitbox: false,
@@ -269,6 +280,56 @@ async function bootstrap(): Promise<void> {
       mouseButtonsEnabled: true,
     },
   };
+
+  const setRenderScale = (pr: number) => {
+    currentPixelRatio = pr;
+    renderer.setPixelRatio(pr);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    vfxManager.setPixelRatio(pr);
+  };
+
+  const applyGraphicsQuality = (quality: LabState['graphicsQuality']) => {
+    const dpr = window.devicePixelRatio || 1;
+    let targetPr = 1.0;
+    let useShadows = false;
+    let useEnv = true;
+    const isFast = quality === 'performance';
+
+    if (quality === 'performance') {
+      targetPr = isSoftwareGL ? 0.72 : 1.0;
+      useShadows = false;
+      useEnv = false;
+    } else if (quality === 'balanced') {
+      targetPr = Math.min(dpr, 1.25);
+      useShadows = false;
+      useEnv = true;
+    } else {
+      targetPr = Math.min(dpr, 1.75);
+      useShadows = true;
+      useEnv = true;
+    }
+
+    if (useEnv && !cachedEnvMap) {
+      cachedEnvMap = buildStadiumEnvironmentMap(renderer);
+    }
+
+    const shadowsChanged = renderer.shadowMap.enabled !== useShadows;
+    setRenderScale(targetPr);
+    renderer.shadowMap.enabled = useShadows;
+    sunLight.castShadow = useShadows;
+    renderer.shadowMap.needsUpdate = useShadows;
+    arenaRenderer.setPerformanceMode(isFast);
+    carRenderer.setEnvMap(useEnv ? cachedEnvMap : null);
+    ballRenderer.setEnvMap(useEnv ? cachedEnvMap : null);
+    if (shadowsChanged) {
+      scene.traverse((obj) => {
+        const mat = (obj as THREE.Mesh).material;
+        if (Array.isArray(mat)) mat.forEach((m) => (m.needsUpdate = true));
+        else if (mat) mat.needsUpdate = true;
+      });
+    }
+  };
+  applyGraphicsQuality(labState.graphicsQuality);
 
   let drawer!: SettingsDrawer;
   let input!: InputManager;
@@ -325,6 +386,7 @@ async function bootstrap(): Promise<void> {
   drawer = new SettingsDrawer(drawerRoot, labState, {
     onSelectBody: (idx) => sim.setCarBody(idx),
     onSelectPaint: (idx) => carRenderer.setPaintPreset(idx),
+    onQualityChange: (q) => applyGraphicsQuality(q),
     onInfiniteBoostChange: (val) => sim.setInfiniteBoost(val),
     onTimeScaleChange: (scale) => {
       timeScale = scale;
@@ -371,31 +433,58 @@ async function bootstrap(): Promise<void> {
   let lastTime = performance.now();
   let accumulator = 0;
   let smoothFps = 60;
+  let lowFpsAccum = 0;
+
+  // Lightweight runtime performance diagnostics handle
+  const perfStats = {
+    calls: 0,
+    triangles: 0,
+    fps: 60,
+    simMs: 0,
+    renderMs: 0,
+    pixelRatio: currentPixelRatio,
+    softwareGL: isSoftwareGL,
+  };
+  (window as unknown as { __perf?: typeof perfStats }).__perf = perfStats;
 
   function frame(now: number): void {
     requestAnimationFrame(frame);
 
-    const rawDt = Math.min((now - lastTime) / 1000, 0.05);
+    const frameSec = (now - lastTime) / 1000;
+    const rawDt = Math.min(frameSec, 0.0833);
     lastTime = now;
-    if (rawDt > 0.0005) {
-      smoothFps = smoothFps * 0.92 + (1 / rawDt) * 0.08;
+    if (frameSec > 0.0005 && frameSec < 0.5) {
+      smoothFps = smoothFps * 0.9 + (1 / frameSec) * 0.1;
+    }
+
+    // Automatic dynamic resolution guard: if sustained FPS < 40 on weak GPUs, smoothly step down render scale
+    if (!drawer.isOpen && labState.graphicsQuality !== 'high') {
+      if (smoothFps < 40) {
+        lowFpsAccum += rawDt;
+        if (lowFpsAccum > 1.5 && currentPixelRatio > 0.65) {
+          lowFpsAccum = 0;
+          const nextPr = Math.max(0.65, Math.round((currentPixelRatio - 0.15) * 100) / 100);
+          setRenderScale(nextPr);
+          arenaRenderer.setPerformanceMode(true);
+        }
+      } else {
+        lowFpsAccum = Math.max(0, lowFpsAccum - rawDt * 0.5);
+      }
     }
 
     const controls = input.poll();
 
+    const tSim0 = performance.now();
     if (!drawer.isOpen) {
       sim.setControls(controls);
       accumulator += rawDt * timeScale;
 
-      let steps = 0;
-      const maxStepsPerFrame = 8;
-      while (accumulator >= RL_CONST.DT && steps < maxStepsPerFrame) {
-        sim.step(1);
-        accumulator -= RL_CONST.DT;
-        steps++;
-      }
-      if (steps === maxStepsPerFrame) {
-        accumulator = 0;
+      // Batch all fixed 120Hz physics ticks into a SINGLE WASM call & state read per frame!
+      const maxStepsPerFrame = 10;
+      const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
+      if (steps > 0) {
+        sim.step(steps);
+        accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
       }
 
       const st = sim.state;
@@ -430,7 +519,7 @@ async function bootstrap(): Promise<void> {
       prevHasSecond = hasSecond;
       prevSupersonic = st.isSupersonic;
 
-      // Auto-reset after goal scored (2.2s celebration with Goal Explosion VFX & camera shake!)
+      // Auto-reset after goal scored (2.2s celebration with Goal Explosion VFX & camera shake)
       if (st.goalScoredTeam !== -1 && prevGoalTeam === -1) {
         prevGoalTeam = st.goalScoredTeam;
         goalResetTimer = 2.2;
@@ -445,16 +534,42 @@ async function bootstrap(): Promise<void> {
         }
       }
     }
+    const simMs = performance.now() - tSim0;
 
     const st = sim.state;
     const renderDt = drawer.isOpen ? 0 : rawDt * timeScale;
     const isBraking =
       controls.throttle < -0.05 && (st.forwardSpeedUU > 30 || controls.throttle < -0.5);
 
+    const tRen0 = performance.now();
     carRenderer.update(st, cameraController.ballCam, renderDt, isBraking);
     ballRenderer.update(st);
     arenaRenderer.updateBoostPads(st.boostPads, renderDt);
     vfxManager.update(st, carRenderer, renderDt);
+
+    // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)
+    if (vfxManager.goalFlashIntensity > 0.05) {
+      fxLight.position.copy(vfxManager.goalFlashPos);
+      fxLight.color.setHex(vfxManager.goalFlashColor);
+      fxLight.distance = 4500;
+      fxLight.intensity = vfxManager.goalFlashIntensity;
+    } else if (st.isBoosting) {
+      fxLight.position.copy(carRenderer.boostLightWorldPos);
+      fxLight.color.setHex(0xff8c1a);
+      fxLight.distance = 420;
+      fxLight.intensity = 3.6;
+    } else {
+      fxLight.intensity = 0;
+    }
+
+    // In High quality mode, center the tight shadow frustum between the car and ball
+    if (sunLight.castShadow) {
+      const mx = (carRenderer.group.position.x + ballRenderer.ballMesh.position.x) * 0.5;
+      const mz = (carRenderer.group.position.z + ballRenderer.ballMesh.position.z) * 0.5;
+      sunLight.target.position.set(mx, 0, mz);
+      sunLight.position.set(mx - 2200, 3400, mz - 2100);
+    }
+
     cameraController.update(
       st,
       camera,
@@ -463,9 +578,15 @@ async function bootstrap(): Promise<void> {
       input.swivelY,
       input.rearView
     );
-    hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, timeScale);
+    hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, timeScale, now);
 
     renderer.render(scene, camera);
+    perfStats.calls = renderer.info.render.calls;
+    perfStats.triangles = renderer.info.render.triangles;
+    perfStats.fps = smoothFps;
+    perfStats.simMs = simMs;
+    perfStats.renderMs = performance.now() - tRen0;
+    perfStats.pixelRatio = currentPixelRatio;
   }
 
   requestAnimationFrame(frame);

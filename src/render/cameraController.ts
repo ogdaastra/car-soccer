@@ -38,6 +38,9 @@ export class CameraController {
   private tmpDesiredPos = new THREE.Vector3();
   private tmpDesiredTarget = new THREE.Vector3();
   private tmpRight = new THREE.Vector3();
+  private tmpDesiredCarDir = new THREE.Vector3();
+  private tmpHorizDir = new THREE.Vector3();
+  private readonly yawAxis = new THREE.Vector3(0, 1, 0);
 
   toggleBallCam(): boolean {
     this.ballCam = !this.ballCam;
@@ -84,7 +87,7 @@ export class CameraController {
 
     // Update smooth Car Cam heading: follows horizontal velocity when moving fast, or car nose when slow/airborne
     const horizVelSq = this.tmpCarVel.x * this.tmpCarVel.x + this.tmpCarVel.z * this.tmpCarVel.z;
-    const desiredCarDir = new THREE.Vector3();
+    const desiredCarDir = this.tmpDesiredCarDir;
     if (horizVelSq > 160 * 160) {
       desiredCarDir.set(this.tmpCarVel.x, 0, this.tmpCarVel.z).normalize();
     } else {
@@ -120,8 +123,7 @@ export class CameraController {
     if (rearView) {
       this.tmpDesiredDir.negate();
     } else if (Math.abs(swivelX) > 0.01 || Math.abs(swivelY) > 0.01) {
-      const yawAxis = new THREE.Vector3(0, 1, 0);
-      this.tmpDesiredDir.applyAxisAngle(yawAxis, -swivelX * 1.35);
+      this.tmpDesiredDir.applyAxisAngle(this.yawAxis, -swivelX * 1.35);
       this.tmpDesiredDir.y = THREE.MathUtils.clamp(this.tmpDesiredDir.y - swivelY * 0.45, -0.75, 0.75);
       this.tmpDesiredDir.normalize();
     }
@@ -140,30 +142,24 @@ export class CameraController {
 
     // Position camera behind the car along -lookDir, lifted by height & pitched by angleDeg
     const pitchRad = THREE.MathUtils.degToRad(this.settings.angleDeg);
-    const horizDir = new THREE.Vector3(this.currentLookDir.x, 0, this.currentLookDir.z);
+    const horizDir = this.tmpHorizDir.set(this.currentLookDir.x, 0, this.currentLookDir.z);
     if (horizDir.lengthSq() < 0.001) horizDir.set(0, 0, -1);
     horizDir.normalize();
 
     if (this.ballCam) {
-      // Ball Cam places camera on the line from ball through car, pitched slightly upward when ball is high
       const elevOffset = Math.max(0, this.currentLookDir.y) * dynamicDist * 0.48;
-      this.tmpDesiredPos.copy(this.tmpCarPos)
-        .addScaledVector(horizDir, -dynamicDist * Math.cos(pitchRad))
-        .add(new THREE.Vector3(0, this.settings.height - elevOffset - dynamicDist * Math.sin(pitchRad), 0));
+      this.tmpDesiredPos.copy(this.tmpCarPos).addScaledVector(horizDir, -dynamicDist * Math.cos(pitchRad));
+      this.tmpDesiredPos.y += this.settings.height - elevOffset - dynamicDist * Math.sin(pitchRad);
 
-      // Look point sits above car slightly biased toward the ball
-      this.tmpDesiredTarget.copy(this.tmpCarPos)
-        .add(new THREE.Vector3(0, this.settings.height * 0.42, 0))
-        .lerp(this.tmpBallPos, 0.45);
+      this.tmpDesiredTarget.copy(this.tmpCarPos);
+      this.tmpDesiredTarget.y += this.settings.height * 0.42;
+      this.tmpDesiredTarget.lerp(this.tmpBallPos, 0.45);
     } else {
-      // Car Cam sits cleanly behind car heading at exact distance, height, and angle
-      this.tmpDesiredPos.copy(this.tmpCarPos)
-        .addScaledVector(horizDir, -dynamicDist * Math.cos(pitchRad))
-        .add(new THREE.Vector3(0, this.settings.height - dynamicDist * Math.sin(pitchRad), 0));
+      this.tmpDesiredPos.copy(this.tmpCarPos).addScaledVector(horizDir, -dynamicDist * Math.cos(pitchRad));
+      this.tmpDesiredPos.y += this.settings.height - dynamicDist * Math.sin(pitchRad);
 
-      this.tmpDesiredTarget.copy(this.tmpCarPos)
-        .addScaledVector(horizDir, 220)
-        .add(new THREE.Vector3(0, this.settings.height * 0.48 + 220 * Math.tan(pitchRad), 0));
+      this.tmpDesiredTarget.copy(this.tmpCarPos).addScaledVector(horizDir, 220);
+      this.tmpDesiredTarget.y += this.settings.height * 0.48 + 220 * Math.tan(pitchRad);
     }
 
     // Clamp camera strictly inside stadium boundaries so walls/floor/ceiling never block view!

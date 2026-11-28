@@ -1,10 +1,10 @@
 :root {
   --bg-deep: #090e16;
-  --surface: rgba(12, 19, 30, 0.84);
+  --surface: rgba(10, 16, 28, 0.9);
   --surface-solid: #0f1724;
-  --surface-elevated: rgba(21, 32, 49, 0.92);
-  --border: rgba(148, 163, 184, 0.18);
-  --border-strong: rgba(148, 163, 184, 0.32);
+  --surface-elevated: rgba(21, 32, 49, 0.96);
+  --border: rgba(148, 163, 184, 0.2);
+  --border-strong: rgba(148, 163, 184, 0.34);
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
@@ -160,7 +160,6 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
-  backdrop-filter: blur(10px);
 }
 
 .hud-brand-dot {
@@ -206,7 +205,6 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
-  backdrop-filter: blur(10px);
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
 }
@@ -221,12 +219,12 @@ kbd {
 }
 
 .hud-chip-primary {
-  background: rgba(14, 165, 233, 0.18);
-  border-color: rgba(56, 189, 248, 0.42);
+  background: rgba(14, 165, 233, 0.24);
+  border-color: rgba(56, 189, 248, 0.45);
 }
 
 .hud-chip-primary:hover {
-  background: rgba(14, 165, 233, 0.28);
+  background: rgba(14, 165, 233, 0.34);
 }
 
 /* Telemetry Panel */
@@ -239,7 +237,6 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 9px;
-  backdrop-filter: blur(10px);
   font-family: var(--font-mono);
 }
 
@@ -284,10 +281,9 @@ kbd {
   transform: translateX(-50%);
   padding: 16px 38px;
   text-align: center;
-  background: rgba(9, 14, 22, 0.88);
+  background: rgba(9, 14, 22, 0.92);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
-  backdrop-filter: blur(12px);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
   animation: goalPop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -330,7 +326,6 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  backdrop-filter: blur(10px);
   pointer-events: auto;
   max-width: min(640px, calc(100vw - 380px));
 }
@@ -390,14 +385,13 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
-  backdrop-filter: blur(10px);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .cam-badge.active {
   color: #f8fafc;
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.94);
   border-color: rgba(248, 250, 252, 0.36);
 }
 
@@ -407,7 +401,6 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
-  backdrop-filter: blur(10px);
 }
 
 .flip-pill-row {

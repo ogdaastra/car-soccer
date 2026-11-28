@@ -30,6 +30,18 @@ export class HudController {
 
   private readonly boostCircumference = 2 * Math.PI * 52;
   private lastGoalTeam = -1;
+  private lastDisplayBoost = -1;
+  private lastBoostOffset = '';
+  private lastInfMode: boolean | null = null;
+  private lastLowBoost: boolean | null = null;
+  private lastBoosting: boolean | null = null;
+  private lastBallCam: boolean | null = null;
+  private lastFlipClass = '';
+  private lastFlipLabel = '';
+  private lastFlipWidth = '';
+  private lastSupersonic: boolean | null = null;
+  private lastGamepad: boolean | null = null;
+  private lastTelemetryAt = 0;
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
@@ -158,47 +170,89 @@ export class HudController {
     ballCam: boolean,
     gamepadConnected: boolean,
     fps: number,
-    timeScale: number
+    timeScale: number,
+    nowMs = performance.now()
   ): void {
-    // 1. Boost Meter
+    // 1. Boost Meter (dirty-checked: 0 DOM writes when unchanged!)
     const boostClamped = Math.max(0, Math.min(100, state.carBoost));
     const displayBoost = Math.ceil(boostClamped);
-    this.boostValEl.textContent = String(displayBoost);
-    const offset = this.boostCircumference * (1 - boostClamped / 100);
-    this.boostArcEl.style.strokeDashoffset = offset.toFixed(1);
-    this.boostInfEl.textContent = state.infiniteBoost ? '∞ FREE PLAY' : 'BOOST';
-    this.boostArcEl.classList.toggle('low', !state.infiniteBoost && boostClamped < 20);
-    this.boostArcEl.classList.toggle('boosting', state.isBoosting);
+    if (displayBoost !== this.lastDisplayBoost) {
+      this.lastDisplayBoost = displayBoost;
+      this.boostValEl.textContent = String(displayBoost);
+    }
+    const offsetStr = (this.boostCircumference * (1 - boostClamped / 100)).toFixed(1);
+    if (offsetStr !== this.lastBoostOffset) {
+      this.lastBoostOffset = offsetStr;
+      this.boostArcEl.style.strokeDashoffset = offsetStr;
+    }
+    if (state.infiniteBoost !== this.lastInfMode) {
+      this.lastInfMode = state.infiniteBoost;
+      this.boostInfEl.textContent = state.infiniteBoost ? '∞ FREE PLAY' : 'BOOST';
+    }
+    const isLow = !state.infiniteBoost && boostClamped < 20;
+    if (isLow !== this.lastLowBoost) {
+      this.lastLowBoost = isLow;
+      this.boostArcEl.classList.toggle('low', isLow);
+    }
+    if (state.isBoosting !== this.lastBoosting) {
+      this.lastBoosting = state.isBoosting;
+      this.boostArcEl.classList.toggle('boosting', state.isBoosting);
+    }
 
     // 2. Ball Cam badge
-    this.camBadgeEl.textContent = ballCam ? 'BALL CAM' : 'CAR CAM';
-    this.camBadgeEl.classList.toggle('active', ballCam);
+    if (ballCam !== this.lastBallCam) {
+      this.lastBallCam = ballCam;
+      this.camBadgeEl.textContent = ballCam ? 'BALL CAM' : 'CAR CAM';
+      this.camBadgeEl.classList.toggle('active', ballCam);
+    }
 
-    // 3. Flip status & 1.25s flip timer bar (plus Flip Reset detection!)
-    this.flipPillEl.classList.remove('state-reset', 'state-ready', 'state-used');
+    // 3. Flip status & 1.25s flip timer bar
+    let flipClass: string;
+    let flipLabel: string;
+    let flipWidth: string;
     if (state.isOnGround) {
-      this.flipLabelEl.textContent = 'ON GROUND';
-      this.flipBarFillEl.style.width = '100%';
-      this.flipPillEl.classList.add('state-ready');
+      flipClass = 'state-ready';
+      flipLabel = 'ON GROUND';
+      flipWidth = '100%';
     } else if (state.hasFlipReset) {
-      this.flipLabelEl.textContent = 'FLIP RESET · ∞';
-      this.flipBarFillEl.style.width = '100%';
-      this.flipPillEl.classList.add('state-reset');
+      flipClass = 'state-reset';
+      flipLabel = 'FLIP RESET · ∞';
+      flipWidth = '100%';
     } else if (state.hasFlipOrJump) {
       const rem = Math.max(0, RL_CONST.DOUBLEJUMP_MAX_DELAY - state.airTimeSinceJump);
       const pct = (rem / RL_CONST.DOUBLEJUMP_MAX_DELAY) * 100;
-      this.flipLabelEl.textContent = `FLIP READY · ${rem.toFixed(2)}s`;
-      this.flipBarFillEl.style.width = `${pct.toFixed(0)}%`;
-      this.flipPillEl.classList.add('state-ready');
+      flipClass = 'state-ready';
+      flipLabel = `FLIP READY · ${rem.toFixed(2)}s`;
+      flipWidth = `${pct.toFixed(0)}%`;
     } else {
-      this.flipLabelEl.textContent = state.isFlipping ? 'DODGING' : 'NO FLIP';
-      this.flipBarFillEl.style.width = '0%';
-      this.flipPillEl.classList.add('state-used');
+      flipClass = 'state-used';
+      flipLabel = state.isFlipping ? 'DODGING' : 'NO FLIP';
+      flipWidth = '0%';
     }
 
-    this.supersonicBadgeEl.classList.toggle('hidden', !state.isSupersonic);
-    this.supersonicVignetteEl.classList.toggle('active', state.isSupersonic);
-    this.gpBadgeEl.classList.toggle('hidden', !gamepadConnected);
+    if (flipClass !== this.lastFlipClass) {
+      this.lastFlipClass = flipClass;
+      this.flipPillEl.classList.remove('state-reset', 'state-ready', 'state-used');
+      this.flipPillEl.classList.add(flipClass);
+    }
+    if (flipLabel !== this.lastFlipLabel) {
+      this.lastFlipLabel = flipLabel;
+      this.flipLabelEl.textContent = flipLabel;
+    }
+    if (flipWidth !== this.lastFlipWidth) {
+      this.lastFlipWidth = flipWidth;
+      this.flipBarFillEl.style.width = flipWidth;
+    }
+
+    if (state.isSupersonic !== this.lastSupersonic) {
+      this.lastSupersonic = state.isSupersonic;
+      this.supersonicBadgeEl.classList.toggle('hidden', !state.isSupersonic);
+      this.supersonicVignetteEl.classList.toggle('active', state.isSupersonic);
+    }
+    if (gamepadConnected !== this.lastGamepad) {
+      this.lastGamepad = gamepadConnected;
+      this.gpBadgeEl.classList.toggle('hidden', !gamepadConnected);
+    }
 
     // 4. Goal banner
     if (state.goalScoredTeam !== this.lastGoalTeam) {
@@ -217,8 +271,9 @@ export class HudController {
       }
     }
 
-    // 5. Live 120Hz Telemetry Panel (only update DOM when visible)
-    if (!this.telemetryEl.classList.contains('hidden')) {
+    // 5. Live 120Hz Telemetry Panel (throttled to ~15Hz when visible)
+    if (!this.telemetryEl.classList.contains('hidden') && nowMs - this.lastTelemetryAt >= 66) {
+      this.lastTelemetryAt = nowMs;
       const carSpd = Math.hypot(state.carVelRL[0], state.carVelRL[1], state.carVelRL[2]);
       const ballSpd = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
       const angSpd = Math.hypot(state.carAngVelRL[0], state.carAngVelRL[1], state.carAngVelRL[2]);
