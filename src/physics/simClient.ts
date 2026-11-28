@@ -77,6 +77,10 @@ export interface SimSnapshot {
   isAutoFlipping: boolean;
   airTime: number;
   boostPads: BoostPadSnapshot[];
+  worldContact: boolean;
+  worldContactNormalRL: [number, number, number];
+  lastBallHitRelPosRL: [number, number, number];
+  supersonicTime: number;
 }
 
 // Coordinate conversion: Rocket League (X left, Y orange-forward, Z up)
@@ -141,7 +145,7 @@ interface EmscriptenModule {
 export class RocketSimClient {
   private mod!: EmscriptenModule;
   private statePtr = 0;
-  private stateFloats = 248;
+  private stateFloats = 256;
   public readonly state: SimSnapshot;
 
   constructor() {
@@ -191,8 +195,8 @@ export class RocketSimClient {
       ballUpRL: [0, 0, 1],
       goalScoredTeam: -1,
       goalSpeedKmh: 0,
-      hitboxSize: [120.507, 86.6994, 38.6591],
-      hitboxOffset: [13.8757, 0, 20.755],
+      hitboxSize: [120.50738, 86.69941, 38.659073],
+      hitboxOffset: [13.87566, 0, 20.754988],
       lastBallHitTick: 0,
       lastBallHitExtraVel: [0, 0, 0],
       infiniteBoost: true,
@@ -201,6 +205,10 @@ export class RocketSimClient {
       isAutoFlipping: false,
       airTime: 0,
       boostPads: pads,
+      worldContact: false,
+      worldContactNormalRL: [0, 0, 1],
+      lastBallHitRelPosRL: [0, 0, 0],
+      supersonicTime: 0,
     };
   }
 
@@ -389,6 +397,17 @@ export class RocketSimClient {
       pad.y = f[pb + 1];
       pad.z = f[pb + 2];
       pad.cooldown = f[pb + 3];
+    }
+
+    if (this.stateFloats >= 256) {
+      s.worldContact = f[o + 248] > 0.5;
+      s.worldContactNormalRL[0] = f[o + 249];
+      s.worldContactNormalRL[1] = f[o + 250];
+      s.worldContactNormalRL[2] = f[o + 251];
+      s.lastBallHitRelPosRL[0] = f[o + 252];
+      s.lastBallHitRelPosRL[1] = f[o + 253];
+      s.lastBallHitRelPosRL[2] = f[o + 254];
+      s.supersonicTime = f[o + 255];
     }
   }
 }

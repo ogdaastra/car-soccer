@@ -103,8 +103,14 @@ int main() {
         arena->Step(360); // 3 seconds
         CarState st = car->GetState();
         float spd = st.vel.Length();
-        check(std::fabs(spd - 2300.0f) < 5.0f, "Boost max speed (cap=2300)", spd, 2300.0f);
+        // Real RL clamps 2300 UU/s at tick start, so end of a boost tick is 2300 + (991.67/120) = 2308.26 UU/s
+        check(std::fabs(spd - 2308.26f) < 1.5f, "Boost end-of-tick vel (2300 + 1-tick boost)", spd, 2308.26f);
         check(st.isSupersonic, "Supersonic active at 2300 UU/s", st.isSupersonic ? 1.f : 0.f, 1.f);
+        // Releasing boost lets tick-start clamp pin velocity cleanly to 2300.0 UU/s
+        car->controls.boost = false;
+        arena->Step(1);
+        float cappedSpd = car->GetState().vel.Length();
+        check(cappedSpd <= 2300.5f && cappedSpd >= 2290.0f, "Tick-start velocity cap (2300 UU/s)", cappedSpd, 2300.0f);
     }
 
     // 5. Exact RL single full-hold jump (~232 UU) & double jump (~488 UU)
@@ -254,6 +260,209 @@ int main() {
             check(std::fabs(z - expectedZ[k]) < 0.7f, label, z, expectedZ[k]);
             delete a2;
         }
+    }
+
+    // 12. Dodge torque begins immediately on trigger tick (not 1 tick late!)
+    {
+        CarState cs;
+        cs.pos = {0, 0, 600};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        cs.isOnGround = false;
+        cs.hasJumped = true;
+        cs.airTimeSinceJump = 0.2f;
+        car->SetState(cs);
+        car->controls = CarControls();
+        arena->Step(1);
+        car->controls.jump = true;
+        car->controls.pitch = -1.0f; // Forward dodge
+        arena->Step(1);
+        CarState st = car->GetState();
+        float angSpeed = st.angVel.Length();
+        check(st.isFlipping && angSpeed > 1.2f, "Dodge torque fires on exact trigger tick", angSpeed, 1.87f);
+    }
+
+    // 13. Early flip cancel works at 0.05s (>= 0.041s, previously broken at 0.41s in v2.2.1)
+    {
+        // Uncancelled front flip pitch rate after 0.30s
+        auto runFlip = [&](bool cancel) -> float {
+            CarState cs;
+            cs.pos = {0, 0, 800};
+            cs.rotMat = Angle(0, 0, 0).ToRotMat(); // facing +X, pitch axis is +Y
+            cs.isOnGround = false;
+            cs.hasJumped = true;
+            cs.airTimeSinceJump = 0.2f;
+            car->SetState(cs);
+            car->controls = CarControls();
+            arena->Step(1);
+            car->controls.jump = true;
+            car->controls.pitch = -1.0f;
+            arena->Step(1);
+            car->controls.jump = false;
+            for (int t = 0; t < 35; ++t) {
+                car->controls.pitch = (cancel && t >= 6) ? 1.0f : 0.0f;
+                arena->Step(1);
+            }
+            return car->GetState().angVel.y;
+        };
+        float uncancelledPitchRate = runFlip(false);
+        float cancelledPitchRate = runFlip(true);
+        check(std::fabs(cancelledPitchRate) < std::fabs(uncancelledPitchRate) * 0.4f,
+              "Early flip cancel suppresses pitch torque", cancelledPitchRate, 0.0f);
+    }
+
+    // 14. Air boost acceleration = 1058.33 UU/s^2 (boost 991.67 + air throttle 66.67, NO double-count with W)
+    {
+        auto measureAirBoostDv = [&](float throttle) -> float {
+            CarState cs;
+            cs.pos = {0, 0, 900};
+            cs.vel = {0, 0, 0};
+            cs.rotMat = Angle(0, 0, 0).ToRotMat(); // +X forward
+            cs.isOnGround = false;
+            cs.boost = 100.0f;
+            car->SetState(cs);
+            car->controls = CarControls();
+            arena->Step(1);
+            car->controls.boost = true;
+            car->controls.throttle = throttle;
+            arena->Step(12); // 0.10 s
+            return car->GetState().vel.x;
+        };
+        float dvBoostOnly = measureAirBoostDv(0.0f);
+        float dvBoostAndW = measureAirBoostDv(1.0f);
+        // 12 ticks: tick 0 sets isBoosting (991.67 + 0), ticks 1..11 apply 991.67 + 66.67 => ~105.28 UU/s
+        check(std::fabs(dvBoostAndW - dvBoostOnly) < 1.0f, "Air boost + W does not double-count air throttle", dvBoostAndW - dvBoostOnly, 0.0f);
+        check(dvBoostOnly > 100.0f && dvBoostOnly < 110.0f, "Air boost 0.1s delta-V (~105.3 UU/s)", dvBoostOnly, 105.3f);
+    }
+
+    // 15. Exact boost consumption: first tick free, then 33.3 boost/sec
+    {
+        CarState cs;
+        cs.pos = {0, -2000, 17.01f};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        cs.boost = 100.0f;
+        car->SetState(cs);
+        car->controls = CarControls();
+        arena->Step(2);
+        car->controls.boost = true;
+        arena->Step(1); // first tick free!
+        float after1 = car->GetState().boost;
+        check(std::fabs(after1 - 100.0f) < 0.05f, "First boost tick is free (exact RL)", after1, 100.0f);
+        arena->Step(120); // 1.0s more -> 100 - 33.3 = 66.7
+        float after1s = car->GetState().boost;
+        check(std::fabs(after1s - 66.7f) < 0.3f, "Boost consumes 33.3/s after first tick", after1s, 66.7f);
+    }
+
+    // 16. Per-body Ackermann steering curves (Octane 30.57 deg > Dominus 29.92 deg at v=0)
+    {
+        Arena* aOct = Arena::Create(GameMode::SOCCAR, {}, 120.0f);
+        Arena* aDom = Arena::Create(GameMode::SOCCAR, {}, 120.0f);
+        Car* cOct = aOct->AddCar(Team::BLUE, CAR_CONFIG_OCTANE);
+        Car* cDom = aDom->AddCar(Team::BLUE, CAR_CONFIG_DOMINUS);
+        CarState cs;
+        cs.pos = {0, -1000, 17.05f};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        cOct->SetState(cs);
+        cDom->SetState(cs);
+        cOct->controls.steer = 1.0f;
+        cDom->controls.steer = 1.0f;
+        aOct->Step(2);
+        aDom->Step(2);
+        float octDeg = cOct->_bulletVehicle.m_wheelInfo[0].m_steerAngle * (180.0f / static_cast<float>(M_PI));
+        float domDeg = cDom->_bulletVehicle.m_wheelInfo[0].m_steerAngle * (180.0f / static_cast<float>(M_PI));
+        check(std::fabs(octDeg - 30.5705f) < 0.02f, "Octane Ackermann steer angle at v=0 (deg)", octDeg, 30.5705f);
+        check(std::fabs(domDeg - 29.9238f) < 0.02f, "Dominus Ackermann steer angle at v=0 (deg)", domDeg, 29.9238f);
+        delete aOct;
+        delete aDom;
+    }
+
+    // 17. Supersonic grace period (stays supersonic at 2150 UU/s for < 1.0s, drops immediately at 2050 UU/s)
+    {
+        CarState cs;
+        cs.pos = {0, -2000, 500};
+        cs.vel = {0, 2250, 0};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        cs.isOnGround = false;
+        car->SetState(cs);
+        car->controls = CarControls();
+        arena->Step(1);
+        bool ssStart = car->GetState().isSupersonic;
+        cs = car->GetState();
+        cs.vel = {0, 2150, 0};
+        car->SetState(cs);
+        arena->Step(30); // 0.25s below 2200 but above 2100
+        bool ssMaintained = car->GetState().isSupersonic;
+        cs = car->GetState();
+        cs.vel = {0, 2050, 0};
+        car->SetState(cs);
+        arena->Step(1);
+        bool ssDropped = !car->GetState().isSupersonic;
+        check(ssStart && ssMaintained && ssDropped, "Supersonic 1.0s grace period (2200/2100 UU/s)", (ssStart && ssMaintained && ssDropped) ? 1.f : 0.f, 1.f);
+    }
+
+    // 18. Exact Stall mechanic (air-roll right + yaw left + jump -> zero dodge torque, zero horiz impulse)
+    {
+        CarState cs;
+        cs.pos = {0, 0, 700};
+        cs.vel = {0, 0, -200};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        cs.isOnGround = false;
+        cs.hasJumped = true;
+        cs.airTimeSinceJump = 0.3f;
+        car->SetState(cs);
+        car->controls = CarControls();
+        arena->Step(1);
+        float vxBefore = car->GetState().vel.x;
+        float vyBefore = car->GetState().vel.y;
+        car->controls.jump = true;
+        car->controls.yaw = -1.0f;
+        car->controls.roll = 1.0f;
+        arena->Step(1);
+        CarState st = car->GetState();
+        float horizDelta = std::hypot(st.vel.x - vxBefore, st.vel.y - vyBefore);
+        check(st.hasFlipped && st.flipRelTorque.IsZero() && horizDelta < 5.0f,
+              "Stall mechanic (zero torque + zero horiz vel)", horizDelta, 0.0f);
+    }
+
+    // 19. Flip reset on underside of airborne ball via exact analytical RaySphere
+    {
+        BallState bs;
+        bs.pos = {0, 0, 700};
+        bs.vel = {0, 0, 0};
+        arena->ball->SetState(bs);
+
+        CarState cs;
+        // Car upside-down directly under the ball, wheels facing +Z into the ball bottom (z = 700 - 91.25 = 608.75)
+        cs.pos = {0, 0, 588.0f};
+        cs.vel = {0, 0, 120.0f};
+        cs.rotMat = Angle(0, 0, static_cast<float>(M_PI)).ToRotMat(); // rolled 180 deg so car up = -Z, wheels point +Z!
+        cs.isOnGround = false;
+        cs.hasJumped = true;
+        cs.hasFlipped = true;
+        cs.airTimeSinceJump = 0.8f;
+        car->SetState(cs);
+        car->controls = CarControls();
+        bool gotReset = false;
+        for (int t = 0; t < 20; ++t) {
+            arena->Step(1);
+            if (car->GetState().isOnGround || car->GetState().HasFlipReset()) {
+                gotReset = true;
+                break;
+            }
+        }
+        check(gotReset, "Flip reset on airborne ball (RaySphere)", gotReset ? 1.f : 0.f, 1.f);
+    }
+
+    // 20. Exact goal line threshold (5124.2373 + 91.25 = 5215.49 UU)
+    {
+        BallState bs;
+        bs.pos = {0, 5210.0f, 200};
+        bs.vel = {0, 0, 0};
+        arena->ball->SetState(bs);
+        bool notYet = !arena->IsBallScored();
+        bs.pos = {0, 5218.0f, 200};
+        arena->ball->SetState(bs);
+        bool nowScored = arena->IsBallScored();
+        check(notYet && nowScored, "Exact goal threshold (5215.49 UU)", (notYet && nowScored) ? 1.f : 0.f, 1.f);
     }
 
     delete arena;

@@ -875,6 +875,64 @@ kbd {
   line-height: 1.4;
 }
 
+.supersonic-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(56, 189, 248, 0) 60%,
+    rgba(56, 189, 248, 0.14) 88%,
+    rgba(125, 211, 252, 0.28) 100%
+  );
+  transition: opacity 0.22s ease;
+}
+
+.supersonic-vignette.active {
+  opacity: 1;
+}
+
+.paint-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.paint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.paint-pill:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.paint-pill.selected {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--border-strong);
+}
+
+.paint-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
 @media (max-width: 900px) {
   .controls-toast {
     display: none;

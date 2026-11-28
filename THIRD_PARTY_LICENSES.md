@@ -40,3 +40,10 @@ subject to the following restrictions:
 ## Three.js (MIT License)
 Copyright (c) 2010-2024 three.js authors  
 https://threejs.org/
+
+## RocketGPU (MIT License — Physics Parity Reference)
+Copyright (c) thecosmicskye  
+https://github.com/thecosmicskye/RocketGPU  
+
+Bit-exact Rocket League physics constants (per-body Ackermann steering curves, full-precision hitbox dimensions, goal thresholds, boost consumption rate, and dodge/jump rounding) were cross-verified against RocketGPU (MIT) and RocketSim PR #86 (MIT).
+

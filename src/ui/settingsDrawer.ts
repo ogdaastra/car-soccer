@@ -1,9 +1,10 @@
-import { CAR_BODIES, PHYSICS_SPEC_ROWS } from '../physics/constants';
+import { CAR_BODIES, CAR_PAINT_PRESETS, PHYSICS_SPEC_ROWS } from '../physics/constants';
 import type { CameraSettings } from '../render/cameraController';
 import type { InputSettings } from '../input/inputManager';
 
 export interface LabState {
   carBodyIndex: number;
+  carPaintIndex: number;
   infiniteBoost: boolean;
   timeScale: number;
   debugHitbox: boolean;
@@ -16,6 +17,7 @@ export interface LabState {
 
 export interface DrawerCallbacks {
   onSelectBody: (idx: number) => void;
+  onSelectPaint: (idx: number) => void;
   onInfiniteBoostChange: (val: boolean) => void;
   onTimeScaleChange: (scale: number) => void;
   onDebugHitboxChange: (val: boolean) => void;
@@ -136,10 +138,24 @@ export class SettingsDrawer {
       )
       .join('');
 
+    const paintSwatches = CAR_PAINT_PRESETS.map(
+      (p) => `
+        <button class="paint-pill ${p.id === this.state.carPaintIndex ? 'selected' : ''}" data-paint="${p.id}" title="${p.name}">
+          <span class="paint-dot" style="background:${p.swatch}"></span>
+          <span>${p.name}</span>
+        </button>
+      `
+    ).join('');
+
     el.innerHTML = `
       <section class="lab-section">
         <h3>Official Rocket League Hitbox</h3>
         <div class="body-grid">${bodyCards}</div>
+      </section>
+
+      <section class="lab-section">
+        <h3>Clearcoat Paint Finish</h3>
+        <div class="paint-grid">${paintSwatches}</div>
       </section>
 
       <section class="lab-section">
@@ -191,6 +207,15 @@ export class SettingsDrawer {
         const idx = Number(btn.dataset.body);
         this.state.carBodyIndex = idx;
         this.cb.onSelectBody(idx);
+        this.renderTab();
+      });
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('.paint-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.paint);
+        this.state.carPaintIndex = idx;
+        this.cb.onSelectPaint(idx);
         this.renderTab();
       });
     });
@@ -375,8 +400,10 @@ export class SettingsDrawer {
       <section class="lab-section">
         <h3>Verified 120Hz Rocket League Physics Parameters</h3>
         <p class="spec-intro">
-          Every physics tick runs inside real Bullet 3.24 + RocketSim compiled to WebAssembly with Psyonix's custom
-          ball-wall bounce averaging, raycast vehicle suspension, and directional car-ball impulse curves.
+          Every physics tick runs inside Bullet 3.24 + RocketSim compiled to WebAssembly with real-game replay parity
+          (RocketSim PR #86 &amp; RocketGPU bit-exact constants): per-body Ackermann steering curves, 8-bit UE3 input
+          quantization, persistent non-warmstarted manifolds, trigger-tick dodge torque, early flip cancels, and exact
+          analytical RaySphere flip resets.
         </p>
         <div class="spec-list">${rows}</div>
       </section>

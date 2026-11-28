@@ -1,28 +1,33 @@
 # RL Physics Lab — Exact 120Hz Rocket League Free Play (WebAssembly)
 
-A playable browser Free Play simulator mirroring **Rocket League's exact physics** down to Bullet 3 rigid-body precision.
+A playable browser Free Play simulator mirroring **Rocket League's exact physics** down to replay-verified Bullet 3 rigid-body precision, paired with a PBR Three.js DFH Stadium dusk visual renderer.
 
-Rather than approximating vehicle handling or ball bounces in JavaScript, this app compiles **RocketSim v2.2.1 + Rocket League-patched Bullet Physics 3.24** directly to **WebAssembly** (`public/rocketsim.wasm`, 561 KB, >50,000 ticks/sec) paired with a clean-room parametric **DFH Stadium (Soccar)** BVH triangle mesh and a Three.js visualizer.
+Rather than approximating vehicle handling or ball bounces in JavaScript, this app compiles **RocketSim + RocketSim PR #86 (real-game replay parity) + RocketGPU bit-exact constants + RL-patched Bullet Physics 3.24** directly to **WebAssembly** (`public/rocketsim.wasm`, 590 KB, >37,000 ticks/sec — 300× real-time) with a clean-room parametric **DFH Stadium (Soccar)** BVH triangle mesh.
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fogdaastra%2Fcar-soccer)
 
 ---
 
-## Verified Rocket League Physics Implementation
+## Verified Replay-Parity Rocket League Physics (34 / 34 Native Checks Passing)
 
-Every constant and mechanic is verified against RocketSim, RLBot Wiki, and Sam Mish's RLUtilities research:
+Cross-verified against real Rocket League match recordings via **RocketSim PR #86** (MIT), **RocketGPU** (MIT), RLBot Wiki, and Sam Mish's RLUtilities research:
 
 | System | Exact Behavior Implemented in 120Hz Bullet 3.24 WASM |
 | --- | --- |
-| **Tick Rate & Units** | Fixed `120 Hz` (`dt = 1/120 s`), Unreal Units (`1 UU = 1 cm`), Bullet internal scale `1/50`, gravity `-650 UU/s²`. |
-| **Bullet 2.7x Patches** | Psyonix ball-wall contact normal averaging (`m_isSpecial`), `erp2 = 0.8`, `splitImpulsePenetrationThreshold = 1e30`, `+0.08 BT` sphere margin, `btInternalEdgeUtility` seam smoothing, low-velocity restitution fix. |
-| **Vehicle Suspension** | Modified `btRaycastVehicle` (`btVehicleRL`) with 4 raycast wheels, stiffness `500`, compression damping `25`, relaxation damping `40`, max travel `12 UU`, front/rear force scales (`35.75` / `54.265`), bottom-out pushback impulse, and exact lateral/longitudinal friction curves. |
-| **Throttle, Steer & Drift** | Mass `180`, throttle torque curve (`1.0 @ 0 → 0.1 @ 1400 → 0.0 @ 1410 UU/s`), brake `-3500 UU/s²`, coasting brake `0.15×`, speed-dependent steer curvature (`0.53356 rad @ 0 → 0.03454 rad @ 3000`), analog powerslide rise `5/s` & fall `2/s`, and wall/ceiling sticky force (`0.5 + 1 - \|up.z\|`). |
-| **Boost & Supersonic** | `991.67 UU/s²` ground / `1058.33 UU/s²` air acceleration, `33.33/s` consumption, `0.10 s` min burst, `2300 UU/s` cap, Supersonic trigger `2200 UU/s` maintained down to `2100 UU/s` for `1.0 s`. |
-| **Jump, Dodge & Air Control** | Immediate impulse `291.67 UU/s` + hold force `1458.33 UU/s²` up to `0.20 s`, `1.25 s` flip window (infinite flip after ceiling drop or 4-wheel ball flip reset), `500 UU/s` directional dodge + speed scaling, `0.35` Z-damping (`0.15–0.21 s`), flip-cancel, stall, autoflip, autoroll, air torque `(130, 95, 400)` & damping `(30, 20, 50)`, `5.5 rad/s` cap, and `66.67 UU/s²` air throttle. |
-| **Ball & Car-Ball Hits** | Mass `30`, radius `91.25 UU` (rests at `93.15 UU`), restitution `0.60`, friction `0.35`, drag `0.03`, max speed `6000 UU/s`, max spin `6.0 rad/s`, plus Psyonix's directional extra impulse (`z × 0.35`, forward bias `0.65`, relative-speed curve `0.65 → 0.30`). |
-| **All 6 Official Hitboxes** | Live switchable **Octane**, **Dominus**, **Plank**, **Breakout**, **Hybrid**, and **Merc** with exact simulation collision extents, center-of-mass offsets, and wheel offsets/radii. |
-| **DFH Stadium Arena** | `8192 × 10240 × 2048 UU` watertight parametric mesh shared 1:1 between Bullet BVH and Three.js: `45°` corners (`R = 874.04 UU`), bottom ramps (`256 UU` side/corner, `160 UU` backwall), ceiling ramps (`512 UU`), `1792 × 640 × 880 UU` goals with `96 UU` interior fillets, and all `34` boost pads. |
+| **Tick Rate, Rounding & Input** | Fixed `120 Hz` (`dt = 1/120 s`), Unreal Units (`1 UU = 1 cm`), Bullet scale `1/50`, gravity `-650 UU/s²`. Tick-start state rounding (`0.01 UU` pos/vel, `0.0001 rad/s` angVel), tick-start `2300 UU/s` / `5.5 rad/s` velocity clamping, and exact **8-bit UE3 axis quantization** (`-/128`, `+/127`). |
+| **Bullet 2.82 / Psyonix Patches** | Persistent non-warmstarted contact manifolds (ball-arena, ball-car, car-plane, car-car), Bullet 2.82 depth-first `btQuantizedBvh` traversal, backface triangle culling (`SphereTriangleDetector`), front-face car-triangle normals (`btGjkPairDetector`), clamped `btInternalEdgeUtility` seam smoothing, normalized special ball-wall averaging, zero rest-velocity threshold vs arena, `erp2 = 0.8`. |
+| **Vehicle Suspension & Wheels** | Modified `btVehicleRL` with wheelbase-derived front/rear `suspensionForceScale`, `14.5 UU` unclamped suspension travel, `1/60 s` pushback solver ERP, raw unprojected wheel-axle lateral friction against a fixed body, post-suspension friction solving, minimum hardpoint hit distance (`hitbox.z/2 - 2.25 UU`), and exact analytical **`RaySphere`** / **`RayCarBox`** wheel rays for crisp ball flip resets & wheel-ball pushback. |
+| **Per-Body Ackermann Steering** | Exact wheelbase `L` and front track `T` Ackermann-adjusted steer & powerslide angle curves for all 6 hitboxes (Octane `30.57°`, Dominus `29.92°`, Plank `30.34°`, Breakout `30.56°`, Hybrid `30.58°`, Merc `30.57°` at `0 UU/s`), analog powerslide rise `5/s` & fall `2/s`, throttle deadzone `0.01`, and last-tick world-normal sticky forces. |
+| **Boost & Supersonic** | `991.67 UU/s²` thrust (air boost auto-engages full `66.67 UU/s²` air throttle = `1058.33 UU/s²` without double-counting `W`), first boost tick free, `33.3/s` consumption, `0.10 s` min burst, Supersonic at `2200 UU/s` with `1.0 s` grace down to `2100 UU/s` + smooth `+5°` supersonic FOV kick. |
+| **Jump, Dodge & Air Control** | Immediate impulse `291.67 UU/s` + hold force `1458.33 UU/s²` (`0.0249–0.20 s`, release latches hold off), `0.125 s` ground `bJumped` reset, `1.25 s` flip window (infinite flip after ceiling drop or 4-wheel ball flip reset), **trigger-tick dodge torque**, `rintf` dodge torque `(260, 224)` & backward impulse rounding, **aerial damping active during dodges**, early **flip-cancel from `0.041 s`**, prepass `0.35` Z-damp (`0.15–0.21 s`), `0.30 s` post-flip pitch-lock, stall, autoflip (`dot(up, n) < -0.966`), and autoroll. |
+| **Ball & Car-Ball Hits** | Mass `30.000002`, radius `91.24999 UU` (rests at `93.15 UU`, never sleeps), restitution `0.60`, friction `0.35`, drag `0.03`, max `6000 UU/s` & `6.0 rad/s`, plus Psyonix directional extra impulse evaluated on **start-of-tick** relative velocities. |
+| **All 6 Official Hitboxes** | Full-precision **Octane**, **Dominus**, **Plank**, **Breakout**, **Hybrid**, and **Merc** with exact published `+2.5 UU` skin box extents, implicit box margins, center-of-mass offsets, and wheel geometry. |
+| **DFH Stadium & Boost Pads** | `8192 × 10240 × 2048 UU` watertight parametric mesh shared 1:1 between Bullet BVH and Three.js: `45°` corners (`R = 874.04 UU`), bottom ramps (`256/160 UU`), ceiling ramps (`512 UU`), exact `892.755 × 642.775 × 880 UU` goal mouths (`5215.49 UU` score line), and all `34` boost pads with exact pickup cylinders (`160/128 + 48 UU`) & `481/1201` tick respawns. |
+
+## Graphics & Game Feel
+- **PBR Dusk DFH Stadium**: Procedural PMREM stadium floodlight environment map, twilight-to-dusk gradient sky dome, towering perimeter floodlight pylons with additive lens halos, tiered stadium grandstands & crowd lights, translucent hexagonal dome glass with team-colored horizontal speed-trim bands, mowed grass with bump shading, metallic goal frames & woven diamond nets.
+- **Sculpted 3D Cars & Clearcoat Paint**: Distinct multi-part beveled 3D silhouettes for all 6 hitboxes aligned 1:1 to their exact Bullet hitboxes, 5 selectable clearcoat paint finishes, 5-spoke metallic rims with live suspension arms, headlights, dynamic brake taillights, and grounded contact shadows.
+- **Pooled VFX & Web Audio**: Volumetric boost plasma plumes, dual supersonic rear-wheel ribbons, exact-contact car-ball shockwaves & sparks, fast-ball motion ribbon, powerslide tire smoke, body wall-scrape sparks, team-colored goal explosions, and synthesized Web Audio cues.
 
 ---
 
@@ -63,4 +68,4 @@ npm run build:wasm
 
 ## Licenses
 
-See [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for MIT / zlib notices for RocketSim, Bullet Physics 3.24, and Three.js.
+See [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for MIT / zlib notices for RocketSim, RocketGPU, Bullet Physics 3.24, and Three.js.

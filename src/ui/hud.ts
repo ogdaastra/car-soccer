@@ -26,6 +26,7 @@ export class HudController {
   private telemetryEl!: HTMLElement;
   private telemetryBodyEl!: HTMLElement;
   private controlsHintEl!: HTMLElement;
+  private supersonicVignetteEl!: HTMLElement;
 
   private readonly boostCircumference = 2 * Math.PI * 52;
   private lastGoalTeam = -1;
@@ -37,11 +38,13 @@ export class HudController {
 
   private render(cb: HudCallbacks): void {
     this.root.innerHTML = `
+      <div class="supersonic-vignette" id="supersonic-vignette"></div>
+
       <div class="hud-top-bar">
         <div class="hud-brand">
           <span class="hud-brand-dot"></span>
           <span class="hud-brand-name">RL PHYSICS LAB</span>
-          <span class="hud-brand-tag">120HZ BULLET WASM</span>
+          <span class="hud-brand-tag">120HZ REPLAY-PARITY WASM</span>
         </div>
 
         <div class="hud-quick-actions" role="toolbar" aria-label="Free Play actions">
@@ -130,6 +133,7 @@ export class HudController {
     this.telemetryEl = this.root.querySelector('#telemetry-panel')!;
     this.telemetryBodyEl = this.root.querySelector('#telemetry-body')!;
     this.controlsHintEl = this.root.querySelector('#controls-toast')!;
+    this.supersonicVignetteEl = this.root.querySelector('#supersonic-vignette')!;
 
     this.root.querySelector('#btn-fp-dribble')!.addEventListener('click', () => cb.onFreeplayAction(1));
     this.root.querySelector('#btn-fp-pass')!.addEventListener('click', () => cb.onFreeplayAction(2));
@@ -193,6 +197,7 @@ export class HudController {
     }
 
     this.supersonicBadgeEl.classList.toggle('hidden', !state.isSupersonic);
+    this.supersonicVignetteEl.classList.toggle('active', state.isSupersonic);
     this.gpBadgeEl.classList.toggle('hidden', !gamepadConnected);
 
     // 4. Goal banner

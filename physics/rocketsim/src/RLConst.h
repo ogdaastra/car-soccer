@@ -26,7 +26,7 @@ namespace RLConst {
 		ARENA_COLLISION_BASE_RESTITUTION = 0.3f,
 
 		CAR_MASS_BT = 180.f,
-		BALL_MASS_BT = CAR_MASS_BT / 6.f, // Ref: https://www.reddit.com/r/RocketLeague/comments/bmje9l/comment/emxkwrl/?context=3
+		BALL_MASS_BT = 30.000002f, // Exact RL inverse mass 0x3d088888 (RocketGPU bit-exact)
 
 		CAR_COLLISION_FRICTION = 0.3f,
 		CAR_COLLISION_RESTITUTION = 0.1f,
@@ -54,11 +54,11 @@ namespace RLConst {
 		BALL_MAX_SPEED = 6000.f,
 
 		BOOST_MAX = 100.f,
-		BOOST_USED_PER_SECOND = BOOST_MAX / 3,
+		BOOST_USED_PER_SECOND = 33.3f, // CarComponent_Boost_TA BoostConsumptionRate = 0.333 * 100
 		BOOST_MIN_TIME = 0.1f, // Minimum time we can be boosting for
 		BOOST_ACCEL_GROUND = 2975/3.f, // uu/s for vel (on the ground)
 		BOOST_ACCEL_AIR = 3175/3.f, // uu/s for vel (airborne)
-		BOOST_SPAWN_AMOUNT = BOOST_MAX / 3,
+		BOOST_SPAWN_AMOUNT = 33.3f, // CarComponent_Boost_TA StartBoostAmount = 0.333 * 100
 
 		RECHARGE_BOOST_PER_SECOND = 10, // Amount of boost recharged per second when recharging
 		RECHARGE_BOOST_DELAY = 0.25, // Delay after the car stops boosting
@@ -87,13 +87,13 @@ namespace RLConst {
 		STOPPING_FORWARD_VEL = 25.f, // If we are costing with less than this forward vel, we full-brake
 		COASTING_BRAKE_FACTOR = 0.15f, // How much the brake is applied when costing
 		BRAKING_NO_THROTTLE_SPEED_THRESH = 0.01f, // If we are braking and moving faster than this, disable throttle
-		THROTTLE_DEADZONE = 0.001f, // Throttle input of less than this is ignored
+		THROTTLE_DEADZONE = 0.01f, // Throttle input of this or less is ignored
 		
 		THROTTLE_AIR_ACCEL = 200/3.f,
 
 		JUMP_ACCEL = 4375.f / 3.f,
 		JUMP_IMMEDIATE_FORCE = 875.f / 3.f,
-		JUMP_MIN_TIME = 0.025f,
+		JUMP_MIN_TIME = 0.0249f, // Exact RL jump min hold duration
 		JUMP_RESET_TIME_PAD = (1 / 40.f),
 		JUMP_MAX_TIME = 0.2f,
 		DOUBLEJUMP_MAX_DELAY = 1.25f, // Can be at most 1.25 seconds after the jump is finished
@@ -103,7 +103,7 @@ namespace RLConst {
 		FLIP_Z_DAMP_START = 0.15f,
 		FLIP_Z_DAMP_END = 0.21f,
 		FLIP_TORQUE_TIME = 0.65f,
-		FLIP_TORQUE_MIN_TIME = 0.41f,
+		FLIP_TORQUE_MIN_TIME = 0.041f, // Flip cancel is ignored before this
 		FLIP_PITCHLOCK_TIME = 1.f,
 		FLIP_PITCHLOCK_EXTRA_TIME = 0.3f,
 		FLIP_INITIAL_VEL_SCALE = 500.f,
@@ -114,11 +114,11 @@ namespace RLConst {
 		FLIP_BACKWARD_IMPULSE_MAX_SPEED_SCALE = 2.5f,
 		FLIP_BACKWARD_IMPULSE_SCALE_X = 16.f / 15.f,
 
-		BALL_COLLISION_RADIUS_SOCCAR = 91.25f,
+		BALL_COLLISION_RADIUS_SOCCAR = 91.24999f, // 1.8249998 BT (0x3fe99998)
 		BALL_COLLISION_RADIUS_HOOPS = 96.3831f,
 		BALL_COLLISION_RADIUS_DROPSHOT = 100.2565f,
 
-		SOCCAR_GOAL_SCORE_BASE_THRESHOLD_Y = 5124.25f,
+		SOCCAR_GOAL_SCORE_BASE_THRESHOLD_Y = 5124.2373046875f, // 5120 + Ball_TA.Radius(95.48718) - ball_radius(91.25)
 		HOOPS_GOAL_SCORE_THRESHOLD_Z = 270.f,
 
 		CAR_TORQUE_SCALE = 2 * M_PI / (1 << 16) * 1000,
@@ -128,6 +128,7 @@ namespace RLConst {
 		CAR_AUTOFLIP_TIME = 0.4f,
 		CAR_AUTOFLIP_NORMZ_THRESH = M_SQRT1_2,
 		CAR_AUTOFLIP_ROLL_THRESH = 2.8f,
+		CAR_AUTOFLIP_UP_DOT_THRESH = -0.966f, // Max dot of the car's up axis with the contact normal
 
 		CAR_AUTOROLL_FORCE = 100,
 		CAR_AUTOROLL_TORQUE = 80,
@@ -162,6 +163,7 @@ namespace RLConst {
 			WHEELS_DAMPING_COMPRESSION = 25.f,
 			WHEELS_DAMPING_RELAXATION = 40.f,
 			MAX_SUSPENSION_TRAVEL = 12.f, // TODO: Are we sure this is the same for all cars?
+			SUSPENSION_TRAVEL_LIMIT = 14.5f, // How far the suspension can actually compress or extend
 			SUSPENSION_SUBTRACTION = 0.05f;
 	}
 
@@ -252,9 +254,16 @@ namespace RLConst {
 		// Mostly from a Rocket Science video: https://www.youtube.com/watch?v=xgfa-qZyInw
 		
 		constexpr float
-			CYL_HEIGHT = 95,
-			CYL_RAD_BIG = 208,
-			CYL_RAD_SMALL = 144,
+			// The game's pad collision cylinders, whose bases are CYL_OFFSET_Z below the pad position
+			CYL_HEIGHT = 64,
+			CYL_RAD_BIG = 160,
+			CYL_RAD_SMALL = 128,
+			CYL_OFFSET_Z_BIG = 1,
+			CYL_OFFSET_Z_SMALL = 5.92f,
+
+			// The car's collision cylinder, which touches pads
+			CAR_CYL_HEIGHT = 32,
+			CAR_CYL_RAD = 48,
 
 			BOX_HEIGHT = 64,
 			BOX_RAD_BIG = 160,
@@ -280,8 +289,8 @@ namespace RLConst {
 			{0.f,		-2816.f,	70.f },
 			{-3584.f,	-2484.f,	70.f },
 			{3584.f,	-2484.f,	70.f },
-			{-1788.f,	-2300.f,	70.f },
-			{1788.f,	-2300.f,	70.f },
+			{-1788.f,	-2302.f,	70.f },
+			{1788.f,	-2302.f,	70.f },
 			{-2048.f,	-1036.f,	70.f },
 			{0.f,		-1024.f,	70.f },
 			{2048.f,	-1036.f,	70.f },
@@ -290,8 +299,8 @@ namespace RLConst {
 			{-2048.f,	1036.f,		70.f },
 			{0.f,		1024.f,		70.f },
 			{2048.f,	1036.f,		70.f },
-			{-1788.f,	2300.f,		70.f },
-			{1788.f,	2300.f,		70.f },
+			{-1788.f,	2302.f,		70.f },
+			{1788.f,	2302.f,		70.f },
 			{-3584.f,	2484.f,		70.f },
 			{3584.f,	2484.f,		70.f },
 			{0.f,		2816.f,		70.f },
@@ -455,7 +464,7 @@ namespace RLConst {
 	const static LinearPieceCurve NON_STICKY_FRICTION_FACTOR_CURVE = {
 		{
 			{0,			0.1f},
-			{0.7075f,	0.5f},
+			{0.707f,	0.5f},
 			{1,			1.0f}
 		}
 	};

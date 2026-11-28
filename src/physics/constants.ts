@@ -1,5 +1,5 @@
-// Exact Rocket League Physics Constants (120Hz Bullet 3 / Unreal Units)
-// Verified against RocketSim v2.2.1, RLBot Wiki, and Sam Mish (RLUtilities).
+// Exact Rocket League Physics Constants (120Hz Bullet 3.24 / Unreal Units)
+// Verified against real RL replay parity (RocketSim PR #86 + RocketGPU MIT bit-exact audit).
 
 export const RL_CONST = {
   TICK_RATE: 120,
@@ -13,13 +13,13 @@ export const RL_CONST = {
   ARENA_EXTENT_X: 4096,
   ARENA_EXTENT_Y: 5120,
   ARENA_HEIGHT: 2048,
-  GOAL_HALF_WIDTH: 896,
-  GOAL_HEIGHT: 640,
+  GOAL_HALF_WIDTH: 892.755,
+  GOAL_HEIGHT: 642.775,
   GOAL_DEPTH: 880,
 
   CAR_MASS_BT: 180,
-  BALL_MASS_BT: 30,
-  BALL_RADIUS: 91.25,
+  BALL_MASS_BT: 30.000002,
+  BALL_RADIUS: 91.24999,
   BALL_REST_Z: 93.15,
   BALL_MAX_SPEED: 6000,
   BALL_MAX_ANG_SPEED: 6.0,
@@ -35,19 +35,20 @@ export const RL_CONST = {
   SUPERSONIC_MAINTAIN_TIME: 1.0,
 
   BOOST_MAX: 100,
-  BOOST_USED_PER_SEC: 100 / 3,
+  BOOST_USED_PER_SEC: 33.3,
   BOOST_ACCEL_GROUND: 2975 / 3,
   BOOST_ACCEL_AIR: 3175 / 3,
   BOOST_MIN_TIME: 0.1,
 
   JUMP_IMMEDIATE_FORCE: 875 / 3,
   JUMP_ACCEL: 4375 / 3,
-  JUMP_MIN_TIME: 0.025,
+  JUMP_MIN_TIME: 0.0249,
   JUMP_MAX_TIME: 0.2,
   DOUBLEJUMP_MAX_DELAY: 1.25,
 
   FLIP_INITIAL_VEL_SCALE: 500,
   FLIP_TORQUE_TIME: 0.65,
+  FLIP_TORQUE_MIN_TIME: 0.041,
   FLIP_TORQUE_X: 260,
   FLIP_TORQUE_Y: 224,
   FLIP_Z_DAMP_120: 0.35,
@@ -58,6 +59,24 @@ export const RL_CONST = {
   POWERSLIDE_RISE_RATE: 5,
   POWERSLIDE_FALL_RATE: 2,
 } as const;
+
+export interface CarPaintPreset {
+  id: number;
+  name: string;
+  primary: number;
+  secondary: number;
+  accent: number;
+  rim: number;
+  swatch: string;
+}
+
+export const CAR_PAINT_PRESETS: CarPaintPreset[] = [
+  { id: 0, name: 'RLCS Cobalt', primary: 0x0b7be6, secondary: 0x0c1b33, accent: 0x38bdf8, rim: 0xdbeafe, swatch: '#0b7be6' },
+  { id: 1, name: 'Solar Flare', primary: 0xea580c, secondary: 0x1c120d, accent: 0xfbbf24, rim: 0xfef3c7, swatch: '#ea580c' },
+  { id: 2, name: 'Titanium White', primary: 0xe2e8f0, secondary: 0x0f172a, accent: 0x38bdf8, rim: 0xf8fafc, swatch: '#e2e8f0' },
+  { id: 3, name: 'Emerald GT', primary: 0x059669, secondary: 0x071f17, accent: 0x34d399, rim: 0xd1fae5, swatch: '#059669' },
+  { id: 4, name: 'Stealth Carbon', primary: 0x1e293b, secondary: 0x090d16, accent: 0xf97316, rim: 0x94a3b8, swatch: '#334155' },
+];
 
 export interface CarBodySpec {
   id: number;
@@ -76,20 +95,20 @@ export const CAR_BODIES: CarBodySpec[] = [
   {
     id: 0,
     name: 'Octane',
-    tagline: 'Tall & balanced · Gold standard',
-    hitboxSize: [120.507, 86.6994, 38.6591],
-    hitboxOffset: [13.8757, 0, 20.755],
+    tagline: 'Tall & balanced · 30.57° max steer',
+    hitboxSize: [120.50738, 86.69941, 38.659073],
+    hitboxOffset: [13.87566, 0, 20.754988],
     frontWheelRadius: 12.5,
     backWheelRadius: 15.0,
-    frontWheelOffset: [51.25, 25.9, 20.755],
-    backWheelOffset: [-33.75, 29.5, 20.755],
+    frontWheelOffset: [51.25, 25.9, 20.754988],
+    backWheelOffset: [-33.75, 29.5, 20.754988],
     restZ: 17.01,
   },
   {
     id: 1,
     name: 'Dominus',
-    tagline: 'Long flat paddle · Crisp flicks',
-    hitboxSize: [130.427, 85.7799, 33.8],
+    tagline: 'Long flat paddle · 29.92° wide track',
+    hitboxSize: [130.42678, 85.77995, 33.8],
     hitboxOffset: [9.0, 0, 15.75],
     frontWheelRadius: 12.0,
     backWheelRadius: 13.5,
@@ -100,20 +119,20 @@ export const CAR_BODIES: CarBodySpec[] = [
   {
     id: 2,
     name: 'Plank',
-    tagline: 'Wide & low (Batmobile) · Monster pinches',
-    hitboxSize: [131.32, 87.1704, 31.8944],
-    hitboxOffset: [9.00857, 0, 12.0942],
+    tagline: 'Wide & low (Batmobile) · 30.34° steer',
+    hitboxSize: [131.31978, 87.170364, 31.894402],
+    hitboxOffset: [9.008572, 0, 12.0942],
     frontWheelRadius: 12.5,
     backWheelRadius: 17.0,
-    frontWheelOffset: [49.97, 27.8, 12.0942],
-    backWheelOffset: [-35.43, 20.28, 12.0942],
+    frontWheelOffset: [49.97, 27.799904, 12.0942],
+    backWheelOffset: [-35.43, 20.280005, 12.0942],
     restZ: 18.65,
   },
   {
     id: 3,
     name: 'Breakout',
-    tagline: 'Longest nose reach · Freestyle aerials',
-    hitboxSize: [133.992, 83.021, 32.8],
+    tagline: 'Longest nose reach · 30.56° steer',
+    hitboxSize: [133.99236, 83.021, 32.8],
     hitboxOffset: [12.5, 0, 11.75],
     frontWheelRadius: 13.5,
     backWheelRadius: 15.0,
@@ -124,46 +143,44 @@ export const CAR_BODIES: CarBodySpec[] = [
   {
     id: 4,
     name: 'Hybrid',
-    tagline: 'Octane height + Dominus length',
-    hitboxSize: [129.519, 84.6879, 36.6591],
-    hitboxOffset: [13.8757, 0, 20.755],
+    tagline: 'Octane height + Dominus length · 30.58°',
+    hitboxSize: [129.51919, 84.68787, 36.659073],
+    hitboxOffset: [13.87566, 0, 20.754988],
     frontWheelRadius: 12.5,
     backWheelRadius: 15.0,
-    frontWheelOffset: [51.25, 25.9, 20.755],
-    backWheelOffset: [-34.0, 29.5, 20.755],
+    frontWheelOffset: [51.25, 25.9, 20.754988],
+    backWheelOffset: [-34.0, 29.5, 20.754988],
     restZ: 17.01,
   },
   {
     id: 5,
     name: 'Merc',
     tagline: 'Tallest 50/50 box · High bounce dribbles',
-    hitboxSize: [123.22, 79.2103, 44.1591],
-    hitboxOffset: [11.3757, 0, 21.505],
+    hitboxSize: [123.22023, 79.21031, 44.159073],
+    hitboxOffset: [11.37566, 0, 21.504988],
     frontWheelRadius: 15.0,
     backWheelRadius: 15.0,
-    frontWheelOffset: [51.25, 25.9, 21.505],
-    backWheelOffset: [-33.75, 29.5, 21.505],
+    frontWheelOffset: [51.25, 25.9, 21.504988],
+    backWheelOffset: [-33.75, 29.5, 21.504988],
     restZ: 18.78,
   },
 ];
 
 export const PHYSICS_SPEC_ROWS: Array<{ group: string; param: string; value: string; note: string }> = [
-  { group: 'Core Engine', param: 'Physics Solver', value: 'Bullet 3.24 (RL-patched) WASM', note: 'Special ball-wall bounce averaging, erp2=0.8, internal edge smoothing' },
-  { group: 'Core Engine', param: 'Tick Rate', value: '120 Hz (dt = 8.333 ms)', note: 'Fixed deterministic accumulator independent of monitor refresh rate' },
+  { group: 'Core Engine', param: 'Physics Solver', value: 'Bullet 3.24 + RL Replay Parity', note: 'Persistent non-warmstarted manifolds, Bullet 2.82 BVH order, front-face triangle culling, 0.01 UU / 0.0001 rad/s tick-start rounding' },
+  { group: 'Core Engine', param: 'Tick Rate & Input', value: '120 Hz · 8-bit UE3 Axis Quant', note: 'Fixed 8.333 ms step; throttle/steer/pitch/yaw/roll quantized exactly (-/128, +/127)' },
   { group: 'Core Engine', param: 'Gravity', value: '-650.0 UU/s²', note: '1 UU = 1 cm; Bullet internal scale = 1/50 (1 BT = 50 UU)' },
-  { group: 'Car Ground', param: 'Car Mass', value: '180.0 (6× Ball)', note: 'Box inertia tensor computed from exact hitbox dimensions' },
-  { group: 'Car Ground', param: 'Max Throttle Speed', value: '1,410 UU/s (50.8 km/h)', note: 'Torque curve: 1.0 @ 0 → 0.1 @ 1400 → 0.0 @ 1410' },
-  { group: 'Car Ground', param: 'Max Boost / Supersonic', value: '2,300 / 2,200 UU/s', note: 'Supersonic maintained down to 2,100 UU/s for 1.0 s' },
-  { group: 'Car Ground', param: 'Boost Accel & Rate', value: '991.67 ground / 1058.33 air', note: 'Consumes 33.33 boost/s; minimum boost burst 0.10 s' },
-  { group: 'Car Ground', param: 'Powerslide Analog', value: 'Rise 5/s · Fall 2/s', note: 'Interpolates lateral/longitudinal grip & powerslide steer angle curve' },
-  { group: 'Car Ground', param: 'Suspension Raycast', value: 'Stiff 500 · Comp 25 · Rel 40', note: '4-wheel raycast travel 12 UU, front scale 35.75, back scale 54.265' },
-  { group: 'Car Ground', param: 'Sticky Force', value: '0.5 + (1 - |up.z|) × g', note: 'Holds wheels smoothly to walls & ceiling while throttling or >25 UU/s' },
-  { group: 'Car Air', param: 'Jump Impulse + Hold', value: '291.67 + 1458.33 UU/s²', note: 'Hold bonus up to 0.20 s (0.62× pre-min 0.025 s), 1.25 s flip window' },
-  { group: 'Car Air', param: 'Dodge Impulse & Torque', value: '500 UU/s · (260, 224) torque', note: '0.35 Z-damp (0.15–0.21 s), 0.65 s torque, flip-cancel & stall supported' },
-  { group: 'Car Air', param: 'Air Control Torque', value: 'P:130 · Y:95 · R:400', note: 'Damping (30, 20, 50) scaled by 1-|input| on P/Y; cap 5.5 rad/s' },
-  { group: 'Car Air', param: 'Air Throttle Accel', value: '66.67 UU/s²', note: 'Throttle applies real forward/reverse thrust while airborne' },
-  { group: 'Ball', param: 'Radius & Rest Height', value: '91.25 UU (rests @ 93.15 UU)', note: 'Includes exact Bullet +0.08 BT sphere collision margin' },
-  { group: 'Ball', param: 'Mass / Restitution / Drag', value: '30.0 / e=0.60 / drag=0.03', note: 'Friction 0.35, max speed 6,000 UU/s, max spin 6.0 rad/s' },
-  { group: 'Ball', param: 'Car-Ball Extra Impulse', value: 'z×0.35, fwd×0.65, curve 0.65→0.30', note: 'Psyonix directional hit impulse added on top of Bullet rigid-body solve' },
-  { group: 'Arena', param: 'DFH Stadium Dimensions', value: '8192 × 10240 × 2048 UU', note: '45° corners (R=874 UU), floor ramps (256/160 UU), ceiling ramp (512 UU)' },
+  { group: 'Car Ground', param: 'Car Mass & Hitbox', value: '180.0 (6× Ball) · Full Float', note: 'Published Psyonix hitbox + 2.5 UU skin with implicit box margin & exact inertia tensor' },
+  { group: 'Car Ground', param: 'Per-Body Ackermann Steer', value: '29.92°–30.58° @ 0 UU/s', note: 'Computed per hitbox from exact wheelbase L & track T (Octane 30.57°, Dominus 29.92°)' },
+  { group: 'Car Ground', param: 'Max Throttle / Boost', value: '1,410 / 2,300 UU/s', note: 'Throttle deadzone 0.01; Supersonic ≥2,200 UU/s maintained ≥2,100 for 1.0 s grace' },
+  { group: 'Car Ground', param: 'Boost Thrust & Rate', value: '991.67 + 66.67 Air · 33.3/s', note: 'First tick free; holding boost in air auto-engages full 66.67 UU/s² air throttle (total 1058.33)' },
+  { group: 'Car Ground', param: 'Suspension & Pushback', value: 'Wheelbase Split · 1/60s ERP', note: 'Travel limit 14.5 UU, raw wheel-axle lateral friction, analytical RaySphere flip resets' },
+  { group: 'Car Ground', param: 'Sticky Force', value: 'Last-Tick World Normals', note: '0.5 + (1 - |up.z|) × g along previous tick world wheel normals; never sticks to ball' },
+  { group: 'Car Air', param: 'Jump Impulse + Hold', value: '291.67 + 1458.33 UU/s²', note: 'Min hold 0.0249 s, max 0.20 s, release latches hold off; 1.25 s flip window; 0.125 s ground reset' },
+  { group: 'Car Air', param: 'Dodge, Cancel & Stall', value: '500 UU/s · (260, 224) rintf', note: 'Trigger-tick torque, air damping stays active, flip cancel from 0.041 s, prepass Z-damp (0.15–0.21 s)' },
+  { group: 'Car Air', param: 'Air Control Torque', value: 'P:130 · Y:95 · R:400', note: 'Damping (30, 20, 50) scaled by 1-|input| on P/Y; 0.30 s post-flip pitch-lock; 5.5 rad/s cap' },
+  { group: 'Ball', param: 'Radius, Mass & Rest', value: '91.24999 UU · 30.000002', note: 'Rests at 93.15 UU; never sleeps; zero rest velocity threshold vs arena' },
+  { group: 'Ball', param: 'Bounce, Friction & Drag', value: 'e=0.60 · μ=0.35 · drag=0.03', note: 'Special ball-wall normal averaging normalized; max 6,000 UU/s & 6.0 rad/s' },
+  { group: 'Ball', param: 'Car-Ball Extra Impulse', value: 'Start-of-Tick Δv · z×0.35', note: 'Psyonix directional impulse (fwd×0.65, curve 0.65→0.30) evaluated on start-of-tick velocities' },
+  { group: 'Arena', param: 'DFH Stadium & Boost Pads', value: '8192×10240×2048 · 892.76×642.78', note: 'Goal threshold 5215.49 UU; exact pad/car pickup cylinders (160/128 + 48 UU) & 481/1201 tick respawn' },
 ];

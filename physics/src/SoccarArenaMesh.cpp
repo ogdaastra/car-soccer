@@ -30,8 +30,8 @@ constexpr float T_HORIZ = 256.0f * SQRT2;          // 362.03875 UU (= R_HORIZ * 
 constexpr float CORNER_BACK_X = 2944.0f;  // Intersection of y=-5120 and x-y=8064
 constexpr float CORNER_SIDE_Y = -3968.0f; // Intersection of x=4096 and x-y=8064
 
-constexpr float GOAL_HALF_W = 896.0f;
-constexpr float GOAL_H = 640.0f;
+constexpr float GOAL_HALF_W = 892.755f;
+constexpr float GOAL_H = 642.775f;
 constexpr float GOAL_DEPTH = 880.0f;
 constexpr float GOAL_CORNER_R = 96.0f;
 constexpr float GOAL_BACK_R = 200.0f;

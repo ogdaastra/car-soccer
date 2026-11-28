@@ -26,6 +26,8 @@ export class CameraController {
   private currentCamPos = new THREE.Vector3(0, 140, 2100);
   private currentTarget = new THREE.Vector3(0, 80, 0);
   private carCamHeading = new THREE.Vector3(0, 0, -1);
+  private supersonicFovBonus = 0;
+  private shakeIntensity = 0;
   private initialized = false;
 
   private tmpCarPos = new THREE.Vector3();
@@ -42,8 +44,14 @@ export class CameraController {
     return this.ballCam;
   }
 
+  triggerShake(amount: number): void {
+    this.shakeIntensity = Math.min(18, Math.max(this.shakeIntensity, amount));
+  }
+
   snapToState(state: SimSnapshot, camera: THREE.PerspectiveCamera): void {
     this.initialized = false;
+    this.supersonicFovBonus = state.isSupersonic ? 5.0 : 0.0;
+    this.shakeIntensity = 0;
     this.update(state, camera, 1 / 60, 0, 0, false);
   }
 
@@ -55,12 +63,16 @@ export class CameraController {
     swivelY: number,
     rearView: boolean
   ): void {
+    // Authentic Rocket League supersonic FOV kick (+5 deg smooth H-FOV widen while supersonic)
+    const targetFovBonus = state.isSupersonic ? 5.0 : 0.0;
+    this.supersonicFovBonus += (targetFovBonus - this.supersonicFovBonus) * (1 - Math.exp(-7.5 * dt));
+
     // Note: Rocket League FOV is horizontal FOV (~110 deg); Three.js uses vertical FOV!
     const aspect = Math.max(camera.aspect, 0.5);
-    const hFovRad = THREE.MathUtils.degToRad(this.settings.fov);
+    const hFovRad = THREE.MathUtils.degToRad(this.settings.fov + this.supersonicFovBonus);
     const vFovRad = 2 * Math.atan(Math.tan(hFovRad / 2) / aspect);
-    const targetVFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(vFovRad), 45, 92);
-    if (Math.abs(camera.fov - targetVFov) > 0.05) {
+    const targetVFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(vFovRad), 45, 95);
+    if (Math.abs(camera.fov - targetVFov) > 0.03) {
       camera.fov = targetVFov;
       camera.updateProjectionMatrix();
     }
@@ -189,6 +201,14 @@ export class CameraController {
     }
 
     camera.position.copy(this.currentCamPos);
+    if (this.shakeIntensity > 0.15) {
+      camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
+      camera.position.z += (Math.random() - 0.5) * this.shakeIntensity;
+      this.shakeIntensity *= Math.exp(-11 * dt);
+    } else {
+      this.shakeIntensity = 0;
+    }
     camera.up.set(0, 1, 0);
     // Keep right vector stable
     this.tmpRight.subVectors(this.currentTarget, this.currentCamPos);

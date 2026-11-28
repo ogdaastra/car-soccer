@@ -18,7 +18,7 @@ using namespace RocketSim;
 
 namespace {
 
-constexpr int STATE_FLOATS = 248;
+constexpr int STATE_FLOATS = 256;
 constexpr int NUM_BOOST_PADS = 34;
 
 Arena* g_arena = nullptr;
@@ -33,6 +33,7 @@ int g_goalScoredTeam = -1;
 float g_goalSpeedKmh = 0.0f;
 uint64_t g_lastBallHitTick = 0;
 Vec g_lastBallHitExtraVel = {0, 0, 0};
+Vec g_lastBallHitRelPos = {0, 0, 0};
 
 const CarConfig& GetCarConfigByIndex(int idx) {
     switch (idx) {
@@ -140,6 +141,7 @@ void SyncStateBuffer() {
     if (cs.ballHitInfo.isValid && cs.ballHitInfo.tickCountWhenHit > g_lastBallHitTick) {
         g_lastBallHitTick = cs.ballHitInfo.tickCountWhenHit;
         g_lastBallHitExtraVel = cs.ballHitInfo.extraHitVel;
+        g_lastBallHitRelPos = cs.ballHitInfo.relativePosOnBall;
     }
 
     // 96..111: meta & hitbox
@@ -172,6 +174,16 @@ void SyncStateBuffer() {
         g_stateBuf[base + 2] = cfg.pos.z;
         g_stateBuf[base + 3] = ps.isActive ? 0.0f : ps.cooldown;
     }
+
+    // 248..255: extended contact & VFX telemetry
+    g_stateBuf[248] = cs.worldContact.hasContact ? 1.0f : 0.0f;
+    g_stateBuf[249] = cs.worldContact.contactNormal.x;
+    g_stateBuf[250] = cs.worldContact.contactNormal.y;
+    g_stateBuf[251] = cs.worldContact.contactNormal.z;
+    g_stateBuf[252] = g_lastBallHitRelPos.x;
+    g_stateBuf[253] = g_lastBallHitRelPos.y;
+    g_stateBuf[254] = g_lastBallHitRelPos.z;
+    g_stateBuf[255] = cs.supersonicTime;
 }
 
 void SpawnAtKickoff(int preset) {
