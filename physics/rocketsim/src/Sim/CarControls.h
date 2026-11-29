@@ -14,8 +14,8 @@ struct CarControls {
 	// Boolean action inputs
 	bool jump, boost, handbrake;
 
-	// Maybe someday...
-	// bool useItem;
+	// RL PlayerController_TA.ApplyAirPitchSafety: zeroes air pitch torque while keeping dodge pitch intact
+	bool airPitchSafety;
 
 	CarControls() {
 		// Initialize everything as zero
@@ -35,6 +35,6 @@ struct CarControls {
 #define CAR_CONTROLS_SERIALIZATION_FIELDS(name) \
 name.throttle, name.steer, \
 name.pitch, name.yaw, name.roll, \
-name.boost, name.jump, name.handbrake
+name.boost, name.jump, name.handbrake, name.airPitchSafety
 
 RS_NS_END

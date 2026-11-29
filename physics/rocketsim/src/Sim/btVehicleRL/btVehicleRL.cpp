@@ -375,6 +375,8 @@ struct WheelRayCallback : public btCollisionWorld::ClosestRayResultCallback {
 		if (!ClosestRayResultCallback::needsCollision(proxy0))
 			return false;
 		const btCollisionObject* obj = (const btCollisionObject*)proxy0->m_clientObject;
+		if (!obj->hasContactResponse())
+			return false;
 		if (obj->getUserIndex() == BT_USERINFO_TYPE_CAR && obj->getCollisionShape()->getShapeType() == COMPOUND_SHAPE_PROXYTYPE) {
 			const btCompoundShape* compound = (const btCompoundShape*)obj->getCollisionShape();
 			if (compound->getNumChildShapes() == 1 && compound->getChildShape(0)->getShapeType() == BOX_SHAPE_PROXYTYPE) {

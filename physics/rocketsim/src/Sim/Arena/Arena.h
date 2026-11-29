@@ -162,6 +162,18 @@ public:
 		const btCollisionObjectWrapper* colObjB, int partID_B, int indexB
 	);
 
+	// Exact Rocket League ExplosionComponent_X goal explosion shockwave state
+	struct GoalExplosion {
+		bool active = false;
+		Vec origin = { 0, 0, 0 };
+		float goalDir = 0.0f;
+		float lifeTime = 0.0f;
+		std::vector<uint32_t> hitCars = {};
+	};
+	GoalExplosion goalExplosion;
+	float goalBallSpeed = 0.0f;
+	void _UpdateGoalExplosion();
+
 	void _BtCallback_OnCarBallCollision(Car* car, Ball* ball, btManifoldPoint& manifoldPoint, bool ballIsBodyA);
 	void _BtCallback_OnCarCarCollision(Car* car1, Car* car2, btManifoldPoint& manifoldPoint);
 	void _BtCallback_OnCarWorldCollision(Car* car, btCollisionObject* worldObject, btManifoldPoint& manifoldPoint);

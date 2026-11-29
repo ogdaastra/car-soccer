@@ -412,7 +412,11 @@ export class VFXManager {
   }
 
   public triggerGoalExplosion(state: SimSnapshot): void {
-    rlPosToThree(state.ballPosRL[0], state.ballPosRL[1], state.ballPosRL[2], this.tmpBallPos);
+    this.ballTrail.clear();
+    const ox = state.goalExplosionOriginRL[0] || state.ballPosRL[0];
+    const oy = state.goalExplosionOriginRL[1] || state.ballPosRL[1];
+    const oz = state.goalExplosionOriginRL[2] || state.ballPosRL[2];
+    rlPosToThree(ox, oy, oz, this.tmpBallPos);
     const isOrangeNet = state.goalScoredTeam === 1;
     const primaryHex = isOrangeNet ? 0xf97316 : 0x38bdf8;
     const secondaryHex = isOrangeNet ? 0xfef08a : 0xe0f2fe;
@@ -425,31 +429,31 @@ export class VFXManager {
 
     this.goalFlashPos.copy(this.tmpBallPos);
     this.goalFlashColor = primaryHex;
-    this.goalFlashIntensity = 18;
+    this.goalFlashIntensity = 20;
 
     this.tmpNormal.set(0, 0, 1);
-    this.spawnShockwave(this.tmpBallPos, this.tmpNormal, secondaryHex, 24, 0.75);
+    this.spawnShockwave(this.tmpBallPos, this.tmpNormal, secondaryHex, 42, 0.55);
     this.tmpNormal.set(0, 1, 0);
-    this.spawnShockwave(this.tmpBallPos, this.tmpNormal, primaryHex, 28, 0.85);
+    this.spawnShockwave(this.tmpBallPos, this.tmpNormal, primaryHex, 52, 0.65);
 
     const colA = new THREE.Color(primaryHex);
     const colB = new THREE.Color(secondaryHex);
-    for (let i = 0; i < 96; i++) {
-      this.tmpEmitVel.set(Math.random() - 0.5, Math.random() - 0.3, Math.random() - 0.5).normalize();
-      this.tmpEmitVel.z += isOrangeNet ? 0.45 : -0.45;
-      this.tmpEmitVel.normalize().multiplyScalar(550 + Math.random() * 2100);
+    for (let i = 0; i < 110; i++) {
+      this.tmpEmitVel.set(Math.random() - 0.5, Math.random() - 0.25, Math.random() - 0.5).normalize();
+      this.tmpEmitVel.z += isOrangeNet ? 0.55 : -0.55;
+      this.tmpEmitVel.normalize().multiplyScalar(650 + Math.random() * 2400);
       const c = i % 3 === 0 ? colB : colA;
       this.spawnParticle(
         this.tmpBallPos,
         this.tmpEmitVel,
-        0.7 + Math.random() * 0.85,
-        50 + Math.random() * 34,
+        0.75 + Math.random() * 0.9,
+        54 + Math.random() * 38,
         4,
         c.r,
         c.g,
         c.b,
         -420,
-        1.5
+        1.4
       );
     }
   }
@@ -525,14 +529,18 @@ export class VFXManager {
     this.supersonicTrailL.push(carRenderer.rearWheelWorldLeft, state.isSupersonic);
     this.supersonicTrailR.push(carRenderer.rearWheelWorldRight, state.isSupersonic);
 
-    // 5. Fast Ball Motion Ribbon Trail (> 1050 UU/s)
-    const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
-    if (ballSpeed > 1800) {
-      this.ballTrail.setColor(state.ballPosRL[1] >= 0 ? 0xf97316 : 0x38bdf8);
+    // 5. Fast Ball Motion Ribbon Trail (> 1050 UU/s; killed immediately when ball explodes!)
+    if (state.ballExploded) {
+      this.ballTrail.clear();
     } else {
-      this.ballTrail.setColor(0xe2e8f0);
+      const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
+      if (ballSpeed > 1800) {
+        this.ballTrail.setColor(state.ballPosRL[1] >= 0 ? 0xf97316 : 0x38bdf8);
+      } else {
+        this.ballTrail.setColor(0xe2e8f0);
+      }
+      this.ballTrail.push(this.tmpBallPos, ballSpeed > 1050);
     }
-    this.ballTrail.push(this.tmpBallPos, ballSpeed > 1050);
 
     // 6. Zero-work idle particle path: skip loop & GPU buffer uploads when 0 particles active!
     if (this.activeParticleCount > 0) {
@@ -590,20 +598,23 @@ export class VFXManager {
       (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.85;
     }
 
-    // 8. Animate goal explosion blast sphere & flash light
+    // 8. Animate goal explosion blast sphere synced 1:1 to authoritative physics shockwave radius (0..3000 UU)
     if (this.goalSphereAge >= 0) {
       this.goalSphereAge += dt;
-      const duration = 0.85;
+      const duration = 0.72;
       if (this.goalSphereAge >= duration) {
         this.goalSphereAge = -1;
         this.goalSphere.visible = false;
         this.goalFlashIntensity = 0;
       } else {
         const t = this.goalSphereAge / duration;
-        const ease = 1 - Math.pow(1 - t, 3);
-        this.goalSphere.scale.setScalar(40 + ease * 1100);
-        (this.goalSphere.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.52;
-        this.goalFlashIntensity = (1 - t) * (1 - t) * 18;
+        const waveRad = state.goalExplosionRadius > 40 ? state.goalExplosionRadius : 40 + (1 - Math.pow(1 - t, 3)) * 2960;
+        this.goalSphere.scale.setScalar(waveRad);
+        const waveAlpha = state.goalExplosionActive
+          ? Math.max(0.08, (1 - waveRad / 3000) * 0.42 + 0.14)
+          : Math.max(0, (1 - t) * 0.28);
+        (this.goalSphere.material as THREE.MeshBasicMaterial).opacity = waveAlpha;
+        this.goalFlashIntensity = (1 - t) * (1 - t) * 20;
       }
     }
   }

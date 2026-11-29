@@ -563,18 +563,18 @@ export class ArenaRenderer {
       }
     };
 
-    addStandBank(8200, -4550, 0, -Math.PI / 2, null);
-    addStandBank(8200, 4550, 0, Math.PI / 2, null);
+    addStandBank(8200, -4860, 0, -Math.PI / 2, null);
+    addStandBank(8200, 4860, 0, Math.PI / 2, null);
     addStandBank(6400, 0, -6380, Math.PI, false);
     addStandBank(6400, 0, 6380, 0, true);
 
-    // Open-sky DFH Stadium cantilever outer steel columns & LED downlight strips
+    // Open-sky DFH Stadium cantilever outer steel columns & LED downlight strips (cleared past 400 UU wall camera orbit)
     const ribZs = [-3550, -2360, -1180, 0, 1180, 2360, 3550];
     for (const z of ribZs) {
       for (const side of [-1, 1]) {
-        pushBox(steelGeos, 72, 2060, 76, side * 4230, 1020, z);
-        pushBox(steelGeos, 920, 42, 64, side * 4480, 2050, z, 0, 0, side * -0.18);
-        pushBox(ledGeos, 620, 14, 24, side * 4240, 1985, z, 0, 0, side * -0.18);
+        pushBox(steelGeos, 72, 2060, 76, side * 4620, 1020, z);
+        pushBox(steelGeos, 920, 42, 64, side * 4860, 2050, z, 0, 0, side * -0.18);
+        pushBox(ledGeos, 620, 14, 24, side * 4620, 1985, z, 0, 0, side * -0.18);
       }
     }
 

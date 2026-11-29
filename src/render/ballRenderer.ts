@@ -162,6 +162,8 @@ export class BallRenderer {
   private tmpPos = new THREE.Vector3();
   private tmpMat4 = new THREE.Matrix4();
   private tmpVel = new THREE.Vector3();
+  private dissolve = 1.0;
+  private debugVisible = false;
 
   constructor(scene: THREE.Scene, envMap: THREE.Texture | null = null) {
     const { map, emissiveMap } = createBallTextures();
@@ -176,6 +178,8 @@ export class BallRenderer {
       metalness: 0.65,
       envMap,
       envMapIntensity: 1.15,
+      transparent: true,
+      opacity: 1.0,
     });
     this.ballMesh = new THREE.Mesh(geo, this.ballMat);
     this.ballMesh.castShadow = true;
@@ -238,10 +242,40 @@ export class BallRenderer {
   }
 
   setDebugVisible(visible: boolean): void {
+    this.debugVisible = visible;
     this.velArrow.visible = visible;
   }
 
-  update(state: SimSnapshot): void {
+  update(state: SimSnapshot, dt = 1 / 60): void {
+    if (state.ballExploded) {
+      // Exact RL Ball_TA.Explode dissolve: ground indicator & arrow vanish immediately,
+      // mesh dissolves at BallFadeOutSpeed = -3/s (alpha -> 0 in 0.167s inside explosion flash)
+      this.groundIndicator.visible = false;
+      this.velArrow.visible = false;
+      const stepDt = Math.min(Math.max(dt, 0), 0.12);
+      this.dissolve = Math.max(0, this.dissolve - 3.0 * stepDt);
+      const alpha = Math.max(0, Math.min(1, (this.dissolve - 0.5) / 0.214));
+      if (alpha <= 0.01) {
+        this.ballMesh.visible = false;
+        this.ballMesh.castShadow = false;
+      } else {
+        this.ballMesh.visible = true;
+        this.ballMat.opacity = alpha;
+        this.ballMat.emissiveIntensity = 1.4 + (1 - alpha) * 4.5;
+      }
+      return;
+    }
+
+    // Active ball: restore full visibility if returning from post-goal explosion
+    if (this.dissolve < 1.0 || !this.ballMesh.visible) {
+      this.dissolve = 1.0;
+      this.ballMat.opacity = 1.0;
+      this.ballMesh.visible = true;
+      this.ballMesh.castShadow = true;
+      this.groundIndicator.visible = true;
+      this.velArrow.visible = this.debugVisible;
+    }
+
     rlPosToThree(state.ballPosRL[0], state.ballPosRL[1], state.ballPosRL[2], this.tmpPos);
     this.ballMesh.position.copy(this.tmpPos);
 

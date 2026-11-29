@@ -1,70 +1,86 @@
 import type { CarControlsInput } from '../physics/simClient';
+import {
+  ACTION_DEFS,
+  ActionId,
+  InputSettings,
+  InputToken,
+  KeybindMap,
+  createDefaultKeybinds,
+  detectGamepadStyle,
+} from './keybinds';
 
-export interface InputSettings {
-  deadzoneShape: 'cross' | 'circle';
-  controllerDeadzone: number; // default 0.07
-  dodgeDeadzone: number;      // default 0.50
-  steerSensitivity: number;   // default 1.30
-  aerialSensitivity: number;  // default 1.30
-  mouseButtonsEnabled: boolean; // default true (LMB boost, RMB jump)
-}
+export type { InputSettings } from './keybinds';
 
 export interface ActionCallbacks {
   onToggleBallCam: () => void;
+  onSetBallCam: (active: boolean) => void;
   onReset: () => void;
   onFreeplayAction: (actionId: number) => void;
   onToggleDrawer: () => void;
   onToggleDebug: () => void;
 }
 
+export interface CaptureCallbacks {
+  onCaptured: (token: InputToken) => void;
+  onCancelled: () => void;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-// Exact Rocket League Cross / Circle deadzone mapping (verified by HalfwayDead / Rocket Science)
-function applyStickDeadzone(
+// Exact Rocket League Cross (per-axis) / Circle stick deadzone — returns RAW post-deadzone, pre-sensitivity [-1, 1].
+// Sensitivity is applied inside C++ (Car.cpp ShapeInput) so dodge deadzone, dodge direction, and flip cancel
+// always evaluate on raw pre-sensitivity inputs (exact RL Patch 21 / FUN_140396ca0).
+function applyStickDeadzoneRaw(
   rawX: number,
   rawY: number,
   deadzone: number,
-  sensitivity: number,
   shape: 'cross' | 'circle'
 ): [number, number] {
-  let x = 0;
-  let y = 0;
-
+  const dz = clamp(deadzone, 0, 0.95);
+  const invSpan = 1 / (1 - dz);
   if (shape === 'cross') {
     const ax = Math.abs(rawX);
     const ay = Math.abs(rawY);
-    if (ax > deadzone) {
-      x = Math.sign(rawX) * ((ax - deadzone) / (1 - deadzone));
-    }
-    if (ay > deadzone) {
-      y = Math.sign(rawY) * ((ay - deadzone) / (1 - deadzone));
-    }
-  } else {
-    const mag = Math.hypot(rawX, rawY);
-    if (mag > deadzone) {
-      const scaled = (mag - deadzone) / (1 - deadzone);
-      x = (rawX / mag) * scaled;
-      y = (rawY / mag) * scaled;
-    }
+    const x = ax > dz ? Math.sign(rawX) * ((ax - dz) * invSpan) : 0;
+    const y = ay > dz ? Math.sign(rawY) * ((ay - dz) * invSpan) : 0;
+    return [clamp(x, -1, 1), clamp(y, -1, 1)];
   }
-
-  return [clamp(x * sensitivity, -1, 1), clamp(y * sensitivity, -1, 1)];
+  const mag = Math.hypot(rawX, rawY);
+  if (mag <= dz) return [0, 0];
+  const scaled = (mag - dz) * invSpan;
+  return [clamp((rawX / mag) * scaled, -1, 1), clamp((rawY / mag) * scaled, -1, 1)];
 }
 
 export class InputManager {
   private keys = new Set<string>();
-  private mouseLeft = false;
-  private mouseRight = false;
-  private prevGpButtons: boolean[] = [];
+  private mouseButtons = new Set<number>();
+  private prevActionPressed: Record<ActionId, boolean>;
+  private boundKeyCodes = new Set<string>();
+  private boundMouseButtons = new Set<number>();
+
+  // Sub-frame jump latch (RL FUN_140f1c190 / Controls Audit C-6):
+  // Ensures rapid jump double-taps (< 1 render frame) during speedflips are never dropped,
+  // and clears after 1 physics tick so short taps are not stretched at 60 FPS.
+  private jumpPressLatch = false;
+
+  // RL PlayerController_TA.ApplyAirPitchSafety (KBM-only):
+  // Holding W (Throttle + Pitch Down) while leaving the ground won't pitch nose-down until W is released
+  // or the player rolls, while DodgeForward = -Pitch remains intact so front/diagonal speedflips work cleanly!
+  private hasPitchedOrRolledInAir = false;
+  private lastDeviceWasGamepad = false;
 
   public gamepadConnected = false;
   public gamepadName = '';
+  public gamepadStyle: 'xbox' | 'ps' = 'xbox';
   public swivelX = 0;
   public swivelY = 0;
   public rearView = false;
   public controlsLocked = false;
+  public ballCamMode: 'toggle' | 'hold' = 'toggle';
+  public isCapturing = false;
+  public airPitchSafetyActive = false;
 
   public settings: InputSettings = {
     deadzoneShape: 'cross',
@@ -73,7 +89,10 @@ export class InputManager {
     steerSensitivity: 1.3,
     aerialSensitivity: 1.3,
     mouseButtonsEnabled: true,
+    airPitchSafety: true,
   };
+
+  public keybinds: KeybindMap = createDefaultKeybinds();
 
   public readonly current: CarControlsInput = {
     throttle: 0,
@@ -88,16 +107,174 @@ export class InputManager {
 
   private callbacks: ActionCallbacks;
   private canvas: HTMLCanvasElement;
+  private captureCleanup: (() => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement, callbacks: ActionCallbacks) {
     this.canvas = canvas;
     this.callbacks = callbacks;
+    this.prevActionPressed = Object.fromEntries(
+      ACTION_DEFS.map((d) => [d.id, false])
+    ) as Record<ActionId, boolean>;
+    this.rebuildBoundSets();
     this.bindEvents();
+  }
+
+  setKeybinds(map: KeybindMap): void {
+    this.keybinds = map;
+    this.rebuildBoundSets();
+  }
+
+  private rebuildBoundSets(): void {
+    this.boundKeyCodes.clear();
+    this.boundMouseButtons.clear();
+    for (const def of ACTION_DEFS) {
+      const slots = this.keybinds[def.id];
+      for (const tok of [slots.kbmPrimary, slots.kbmSecondary]) {
+        if (!tok) continue;
+        if (tok.kind === 'key') this.boundKeyCodes.add(tok.code);
+        else if (tok.kind === 'mouse') this.boundMouseButtons.add(tok.button);
+      }
+    }
+  }
+
+  // Called when closing the settings drawer so held keys/buttons don't fire stale edges
+  flushInputs(): void {
+    this.keys.clear();
+    this.mouseButtons.clear();
+    this.jumpPressLatch = false;
+    for (const def of ACTION_DEFS) {
+      this.prevActionPressed[def.id] = false;
+    }
+  }
+
+  // Returns true if a sub-frame jump tap occurred since the last physics tick, and consumes the latch
+  hasJumpLatch(): boolean {
+    return this.jumpPressLatch;
+  }
+
+  consumeJumpLatch(): void {
+    this.jumpPressLatch = false;
+  }
+
+  // Interactive key / mouse / gamepad rebind capture mode (Esc cancels without closing drawer!)
+  startCapture(cb: CaptureCallbacks): void {
+    this.cancelCapture();
+    this.isCapturing = true;
+    const armTime = performance.now() + 80; // ignore the opening click itself
+
+    // Snapshot resting gamepad state so drifting sticks or held buttons don't misfire
+    const restButtons: number[] = [];
+    const restAxes: number[] = [];
+    const initGp = this.getActiveGamepad();
+    if (initGp) {
+      for (let i = 0; i < initGp.buttons.length; i++) restButtons[i] = initGp.buttons[i]?.value ?? 0;
+      for (let i = 0; i < initGp.axes.length; i++) restAxes[i] = initGp.axes[i] ?? 0;
+    }
+
+    let rafId = 0;
+
+    const finish = (token: InputToken | null) => {
+      cleanup();
+      if (token) cb.onCaptured(token);
+      else cb.onCancelled();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (e.code === 'Escape') {
+        finish(null);
+        return;
+      }
+      if (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.code === 'ContextMenu') return;
+      finish({ kind: 'key', code: e.code });
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('[data-capture-cancel="true"]')) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(null);
+        return;
+      }
+      if (performance.now() < armTime && e.button === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const b = e.button;
+      if (b >= 0 && b <= 4) {
+        finish({ kind: 'mouse', button: b as 0 | 1 | 2 | 3 | 4 });
+      }
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const pollGpCapture = () => {
+      if (!this.isCapturing) return;
+      const gp = this.getActiveGamepad();
+      if (gp) {
+        for (let i = 0; i < gp.buttons.length; i++) {
+          const v = gp.buttons[i]?.value ?? 0;
+          const rest = restButtons[i] ?? 0;
+          if (v < 0.25) restButtons[i] = v;
+          if (v > 0.55 && rest < 0.35) {
+            finish({ kind: 'gpButton', index: i });
+            return;
+          }
+        }
+        for (let i = 0; i < gp.axes.length; i++) {
+          const v = gp.axes[i] ?? 0;
+          const rest = restAxes[i] ?? 0;
+          if (Math.abs(v - rest) > 0.65 && Math.abs(v) > 0.65) {
+            finish({ kind: 'gpAxis', index: i, sign: v > 0 ? 1 : -1 });
+            return;
+          }
+        }
+      }
+      rafId = requestAnimationFrame(pollGpCapture);
+    };
+
+    const cleanup = () => {
+      this.isCapturing = false;
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('contextmenu', onContextMenu, true);
+      if (rafId) cancelAnimationFrame(rafId);
+      this.captureCleanup = null;
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('contextmenu', onContextMenu, true);
+    rafId = requestAnimationFrame(pollGpCapture);
+    this.captureCleanup = cleanup;
+  }
+
+  cancelCapture(): void {
+    if (this.captureCleanup) {
+      this.captureCleanup();
+    }
+  }
+
+  private tokenMatchesJump(token: InputToken): boolean {
+    const j = this.keybinds.jump;
+    for (const slot of [j.kbmPrimary, j.kbmSecondary]) {
+      if (!slot || slot.kind !== token.kind) continue;
+      if (slot.kind === 'key' && token.kind === 'key' && slot.code === token.code) return true;
+      if (slot.kind === 'mouse' && token.kind === 'mouse' && slot.button === token.button) return true;
+    }
+    return false;
   }
 
   private bindEvents(): void {
     window.addEventListener('keydown', (e) => {
-      // Allow typing in inputs if any exist
+      if (this.isCapturing) return;
+
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) {
         if (e.code === 'Escape') {
           (e.target as HTMLElement).blur();
@@ -114,37 +291,14 @@ export class InputManager {
 
       if (this.controlsLocked) return;
 
-      const gameCodes = [
-        'Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-        'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'KeyC',
-        'KeyJ', 'KeyK', 'ShiftLeft', 'ShiftRight', 'Backspace',
-        'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7',
-      ];
-      if (gameCodes.includes(e.code)) {
+      if (this.boundKeyCodes.has(e.code)) {
         e.preventDefault();
       }
 
       if (!e.repeat) {
-        if (e.code === 'KeyF' || e.code === 'Tab' || e.code === 'KeyC') {
-          this.callbacks.onToggleBallCam();
-        } else if (e.code === 'KeyR' || e.code === 'Backspace') {
-          this.callbacks.onReset();
-        } else if (e.code === 'KeyH') {
-          this.callbacks.onToggleDebug();
-        } else if (e.code === 'Digit1') {
-          this.callbacks.onFreeplayAction(1); // Start dribble
-        } else if (e.code === 'Digit2') {
-          this.callbacks.onFreeplayAction(2); // Pass ball
-        } else if (e.code === 'Digit3') {
-          this.callbacks.onFreeplayAction(3); // Pop / Launch ball
-        } else if (e.code === 'Digit4') {
-          this.callbacks.onFreeplayAction(4); // Defend shot
-        } else if (e.code === 'Digit5') {
-          this.callbacks.onFreeplayAction(5); // Wall-to-air setup
-        } else if (e.code === 'Digit6') {
-          this.callbacks.onFreeplayAction(6); // Aerial pass setup
-        } else if (e.code === 'Digit7') {
-          this.callbacks.onFreeplayAction(7); // Take possession
+        this.lastDeviceWasGamepad = false;
+        if (this.tokenMatchesJump({ kind: 'key', code: e.code })) {
+          this.jumpPressLatch = true;
         }
       }
 
@@ -157,19 +311,30 @@ export class InputManager {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
-      this.mouseLeft = false;
-      this.mouseRight = false;
+      this.mouseButtons.clear();
+      this.jumpPressLatch = false;
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
-      if (this.controlsLocked || !this.settings.mouseButtonsEnabled) return;
-      if (e.button === 0) this.mouseLeft = true;
-      if (e.button === 2) this.mouseRight = true;
+      if (this.isCapturing || this.controlsLocked || !this.settings.mouseButtonsEnabled) return;
+      if (this.boundMouseButtons.has(e.button)) {
+        e.preventDefault();
+      }
+      this.lastDeviceWasGamepad = false;
+      this.mouseButtons.add(e.button);
+      if (e.button >= 0 && e.button <= 4 && this.tokenMatchesJump({ kind: 'mouse', button: e.button as 0 | 1 | 2 | 3 | 4 })) {
+        this.jumpPressLatch = true;
+      }
+    });
+
+    this.canvas.addEventListener('auxclick', (e) => {
+      if (!this.controlsLocked && this.boundMouseButtons.has(e.button)) {
+        e.preventDefault();
+      }
     });
 
     window.addEventListener('mouseup', (e) => {
-      if (e.button === 0) this.mouseLeft = false;
-      if (e.button === 2) this.mouseRight = false;
+      this.mouseButtons.delete(e.button);
     });
 
     this.canvas.addEventListener('contextmenu', (e) => {
@@ -179,16 +344,113 @@ export class InputManager {
     window.addEventListener('gamepadconnected', (e) => {
       this.gamepadConnected = true;
       this.gamepadName = e.gamepad.id;
+      this.gamepadStyle = detectGamepadStyle(e.gamepad.id);
     });
 
     window.addEventListener('gamepaddisconnected', () => {
-      this.gamepadConnected = false;
-      this.gamepadName = '';
-      this.prevGpButtons = [];
+      const active = this.getActiveGamepad();
+      if (!active) {
+        this.gamepadConnected = false;
+        this.gamepadName = '';
+      }
     });
   }
 
-  poll(): CarControlsInput {
+  private getActiveGamepad(): Gamepad | null {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (let i = 0; i < pads.length; i++) {
+      const p = pads[i];
+      if (p && p.connected) return p;
+    }
+    return null;
+  }
+
+  private readKbmToken(tok: InputToken | null): number {
+    if (!tok) return 0;
+    if (tok.kind === 'key') return this.keys.has(tok.code) ? 1 : 0;
+    if (tok.kind === 'mouse') {
+      return this.settings.mouseButtonsEnabled && this.mouseButtons.has(tok.button) ? 1 : 0;
+    }
+    return 0;
+  }
+
+  private readGpTokenAnalog(
+    tok: InputToken | null,
+    gp: Gamepad | null,
+    lsDeadzoned: [number, number],
+    rsDeadzoned: [number, number]
+  ): number {
+    if (!tok || !gp) return 0;
+    if (tok.kind === 'gpButton') {
+      const btn = gp.buttons[tok.index];
+      if (!btn) return 0;
+      if (tok.index === 6 || tok.index === 7) {
+        // Exact RL trigger axis deadzone = 0.10 (GamepadDeadzones)
+        const v = btn.value ?? 0;
+        return v > 0.1 ? (v - 0.1) / 0.9 : 0;
+      }
+      return btn.pressed ? 1 : 0;
+    }
+    if (tok.kind === 'gpAxis') {
+      let v = 0;
+      if (tok.index === 0) v = lsDeadzoned[0];
+      else if (tok.index === 1) v = lsDeadzoned[1];
+      else if (tok.index === 2) v = rsDeadzoned[0];
+      else if (tok.index === 3) v = rsDeadzoned[1];
+      else v = gp.axes[tok.index] ?? 0;
+      return tok.sign > 0 ? Math.max(0, v) : Math.max(0, -v);
+    }
+    return 0;
+  }
+
+  private readGpTokenDigital(
+    tok: InputToken | null,
+    gp: Gamepad | null,
+    lsDeadzoned: [number, number],
+    rsDeadzoned: [number, number]
+  ): boolean {
+    if (!tok || !gp) return false;
+    if (tok.kind === 'gpButton') {
+      const btn = gp.buttons[tok.index];
+      if (!btn) return false;
+      if (tok.index === 6 || tok.index === 7) {
+        // Exact RL digital trigger threshold > 30/255 (~0.12)
+        return (btn.value ?? 0) > 30 / 255;
+      }
+      return btn.pressed;
+    }
+    if (tok.kind === 'gpAxis') {
+      return this.readGpTokenAnalog(tok, gp, lsDeadzoned, rsDeadzoned) > 0.5;
+    }
+    return false;
+  }
+
+  private readActionAnalog(
+    id: ActionId,
+    gp: Gamepad | null,
+    ls: [number, number],
+    rs: [number, number]
+  ): [number, number] {
+    const s = this.keybinds[id];
+    const kbm = Math.max(this.readKbmToken(s.kbmPrimary), this.readKbmToken(s.kbmSecondary));
+    const pad = this.readGpTokenAnalog(s.gpPrimary, gp, ls, rs);
+    return [kbm, pad];
+  }
+
+  private readActionDigital(
+    id: ActionId,
+    gp: Gamepad | null,
+    ls: [number, number],
+    rs: [number, number]
+  ): boolean {
+    const s = this.keybinds[id];
+    const kbm = this.readKbmToken(s.kbmPrimary) > 0.5 || this.readKbmToken(s.kbmSecondary) > 0.5;
+    const pad = this.readGpTokenDigital(s.gpPrimary, gp, ls, rs);
+    if (pad) this.lastDeviceWasGamepad = true;
+    return kbm || pad;
+  }
+
+  poll(carOnGround = true): CarControlsInput {
     const c = this.current;
     c.throttle = 0;
     c.steer = 0;
@@ -201,138 +463,114 @@ export class InputManager {
     this.swivelX = 0;
     this.swivelY = 0;
     this.rearView = false;
+    this.airPitchSafetyActive = false;
 
-    if (this.controlsLocked) return c;
+    if (this.controlsLocked || this.isCapturing) return c;
 
-    // 1. Keyboard + Mouse (supports both standard RL KBM and keyboard-only play)
-    const w = this.keys.has('KeyW') || this.keys.has('ArrowUp');
-    const s = this.keys.has('KeyS') || this.keys.has('ArrowDown');
-    const a = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
-    const d = this.keys.has('KeyD') || this.keys.has('ArrowRight');
-    const q = this.keys.has('KeyQ');
-    const e = this.keys.has('KeyE');
-    const lShift = this.keys.has('ShiftLeft');
-    const boostKey =
-      this.keys.has('KeyJ') ||
-      this.keys.has('ShiftRight') ||
-      (this.settings.mouseButtonsEnabled && this.mouseLeft);
-    const jumpKey =
-      this.keys.has('Space') ||
-      this.keys.has('KeyK') ||
-      (this.settings.mouseButtonsEnabled && this.mouseRight);
-
-    const kThrottle = (w ? 1 : 0) - (s ? 1 : 0);
-    const kSteer = (d ? 1 : 0) - (a ? 1 : 0);
-    // In Rocket League: W pitches nose DOWN (-1) and triggers forward dodge; S pitches nose UP (+1)
-    const kPitch = (s ? 1 : 0) - (w ? 1 : 0);
-    let kYaw = kSteer;
-    let kRoll = (e ? 1 : 0) - (q ? 1 : 0);
-
-    // Holding ShiftLeft in the air acts as Free Air Roll (remaps A/D from yaw to roll)
-    if (lShift) {
-      kRoll = clamp(kRoll + kSteer, -1, 1);
-      kYaw = 0;
-    }
-
-    c.throttle = kThrottle;
-    c.steer = kSteer;
-    c.pitch = kPitch;
-    c.yaw = kYaw;
-    c.roll = kRoll;
-    c.jump = jumpKey;
-    c.boost = boostKey;
-    c.handbrake = lShift;
-    this.rearView = this.keys.has('KeyV');
-
-    // 2. Gamepad API (Standard Mapping: Xbox / PlayStation / DualSense / Pro Controller)
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    let gp: Gamepad | null = null;
-    for (let i = 0; i < pads.length; i++) {
-      if (pads[i] && pads[i]!.connected) {
-        gp = pads[i];
-        break;
-      }
-    }
-
+    const gp = this.getActiveGamepad();
+    let ls: [number, number] = [0, 0];
+    let rs: [number, number] = [0, 0];
     if (gp) {
       this.gamepadConnected = true;
       this.gamepadName = gp.id;
-
-      const btn = (idx: number): boolean => (gp!.buttons[idx]?.pressed ?? false);
-      const val = (idx: number): number => (gp!.buttons[idx]?.value ?? 0);
-      const justPressed = (idx: number): boolean => btn(idx) && !(this.prevGpButtons[idx] ?? false);
-
-      // Standard RL controller layout:
-      // RT (7): Throttle, LT (6): Brake/Reverse
-      // LS (axes 0, 1): Steer / Pitch / Yaw
-      // A/Cross (0): Jump, B/Circle (1): Boost, X/Square (2): Powerslide + Free Air Roll
-      // Y/Triangle (3): Ball Cam
-      // LB/L1 (4): Air Roll Left + Powerslide, RB/R1 (5): Air Roll Right
-      // Back/Select (8): Reset Shot
-      // RS Click (11): Rear View
-      // D-Pad (12 Up, 13 Down, 14 Left, 15 Right): Free Play ball controls
-      const rt = val(7);
-      const lt = val(6);
-      const rawLx = gp.axes[0] ?? 0;
-      const rawLy = gp.axes[1] ?? 0; // Up on stick is -1, Down is +1 (matches RL pitch!)
-      const rawRx = gp.axes[2] ?? 0;
-      const rawRy = gp.axes[3] ?? 0;
-
-      const [gSteer] = applyStickDeadzone(
-        rawLx,
-        rawLy,
+      this.gamepadStyle = detectGamepadStyle(gp.id);
+      ls = applyStickDeadzoneRaw(
+        gp.axes[0] ?? 0,
+        gp.axes[1] ?? 0,
         this.settings.controllerDeadzone,
-        this.settings.steerSensitivity,
         this.settings.deadzoneShape
       );
-      const [gAirX, gAirY] = applyStickDeadzone(
-        rawLx,
-        rawLy,
-        this.settings.controllerDeadzone,
-        this.settings.aerialSensitivity,
+      rs = applyStickDeadzoneRaw(
+        gp.axes[2] ?? 0,
+        gp.axes[3] ?? 0,
+        Math.max(0.1, this.settings.controllerDeadzone),
         this.settings.deadzoneShape
       );
-
-      const gpThrottle = rt - lt;
-      const freeAirRoll = btn(2); // X / Square
-      const arl = btn(4) ? -1 : 0; // LB / L1
-      const arr = btn(5) ? 1 : 0;  // RB / R1
-
-      if (Math.abs(gpThrottle) > 0.02) c.throttle = clamp(gpThrottle, -1, 1);
-      if (Math.abs(gSteer) > 0.001) c.steer = gSteer;
-      if (Math.abs(gAirY) > 0.001) c.pitch = gAirY;
-
-      let gpRoll = arl + arr;
-      let gpYaw = gAirX;
-      if (freeAirRoll) {
-        gpRoll = clamp(gpRoll + gAirX, -1, 1);
-        gpYaw = 0;
+      if (Math.abs(ls[0]) > 0.05 || Math.abs(ls[1]) > 0.05 || Math.abs(rs[0]) > 0.05 || Math.abs(rs[1]) > 0.05) {
+        this.lastDeviceWasGamepad = true;
       }
-
-      if (Math.abs(gpYaw) > 0.001) c.yaw = gpYaw;
-      if (Math.abs(gpRoll) > 0.001) c.roll = gpRoll;
-
-      c.jump = c.jump || btn(0);
-      c.boost = c.boost || btn(1);
-      c.handbrake = c.handbrake || btn(2) || btn(4);
-      this.rearView = this.rearView || btn(11);
-
-      // Right stick camera swivel
-      if (Math.hypot(rawRx, rawRy) > 0.12) {
-        this.swivelX = rawRx;
-        this.swivelY = rawRy;
-      }
-
-      // Edge-triggered gamepad actions
-      if (justPressed(3)) this.callbacks.onToggleBallCam();
-      if (justPressed(8)) this.callbacks.onReset();
-      if (justPressed(12)) this.callbacks.onFreeplayAction(1); // D-Pad Up: Dribble
-      if (justPressed(13)) this.callbacks.onFreeplayAction(3); // D-Pad Down: Launch Ball
-      if (justPressed(14)) this.callbacks.onFreeplayAction(2); // D-Pad Left: Pass Ball
-      if (justPressed(15)) this.callbacks.onFreeplayAction(4); // D-Pad Right: Defend Shot
-
-      this.prevGpButtons = gp.buttons.map((b) => b.pressed);
     }
+
+    const combineAxis = (posId: ActionId, negId: ActionId): number => {
+      const [kPos, gPos] = this.readActionAnalog(posId, gp, ls, rs);
+      const [kNeg, gNeg] = this.readActionAnalog(negId, gp, ls, rs);
+      if (gPos > 0.02 || gNeg > 0.02) this.lastDeviceWasGamepad = true;
+      const kVal = kPos - kNeg;
+      const gVal = gPos - gNeg;
+      return clamp(kVal + gVal, -1, 1);
+    };
+
+    // 1. Ground driving axes
+    c.throttle = combineAxis('driveForward', 'driveBackward');
+    c.steer = combineAxis('steerRight', 'steerLeft');
+
+    // 2. Aerial axes (RAW post-deadzone, pre-sensitivity! C++ ShapeInput scales air torque cleanly)
+    // In RL: pitch = -1 nose down (W / LS Up), pitch = +1 nose up (S / LS Down)
+    c.pitch = combineAxis('airPitchUp', 'airPitchDown');
+    let rawYaw = combineAxis('airYawRight', 'airYawLeft');
+    let rawRoll = combineAxis('airRollRight', 'airRollLeft');
+
+    // Exact RL PlayerInput_TA.PlayerInput: Free Air Roll REPLACES directional roll and zeroes yaw!
+    const freeAirRoll = this.readActionDigital('airRoll', gp, ls, rs);
+    if (freeAirRoll) {
+      rawRoll = rawYaw;
+      rawYaw = 0;
+    }
+    c.yaw = rawYaw;
+    c.roll = rawRoll;
+
+    // 3. Exact RL KBM ApplyAirPitchSafety state machine
+    if (carOnGround) {
+      this.hasPitchedOrRolledInAir = false;
+      this.airPitchSafetyActive = false;
+    } else if (this.settings.airPitchSafety && !this.lastDeviceWasGamepad && !this.hasPitchedOrRolledInAir) {
+      if (c.pitch >= 0 || Math.abs(c.roll) > 0.01) {
+        this.hasPitchedOrRolledInAir = true;
+        this.airPitchSafetyActive = false;
+      } else {
+        // Holding W leaving the ground: suppress air pitch torque in C++ while keeping DodgeForward = -pitch intact!
+        this.airPitchSafetyActive = true;
+      }
+    } else {
+      this.airPitchSafetyActive = false;
+    }
+
+    // 4. Core digital actions
+    c.jump = this.readActionDigital('jump', gp, ls, rs);
+    c.boost = this.readActionDigital('boost', gp, ls, rs);
+    c.handbrake = this.readActionDigital('powerslide', gp, ls, rs);
+
+    // 5. Camera swivel & Rear View
+    this.swivelX = combineAxis('swivelRight', 'swivelLeft');
+    // Positive swivelY = look UP (swivelUp - swivelDown)
+    this.swivelY = combineAxis('swivelUp', 'swivelDown');
+    this.rearView = this.readActionDigital('rearView', gp, ls, rs);
+
+    // 6. Ball Cam (Toggle or Hold mode)
+    const ballCamNow = this.readActionDigital('ballCam', gp, ls, rs);
+    if (this.ballCamMode === 'hold') {
+      this.callbacks.onSetBallCam(ballCamNow);
+    } else if (ballCamNow && !this.prevActionPressed.ballCam) {
+      this.callbacks.onToggleBallCam();
+    }
+    this.prevActionPressed.ballCam = ballCamNow;
+
+    // 7. Edge-triggered commands (unified across keyboard, mouse & gamepad)
+    const checkEdge = (id: ActionId, fn: () => void) => {
+      const now = this.readActionDigital(id, gp, ls, rs);
+      if (now && !this.prevActionPressed[id]) fn();
+      this.prevActionPressed[id] = now;
+    };
+
+    checkEdge('resetShot', () => this.callbacks.onReset());
+    checkEdge('toggleDebug', () => this.callbacks.onToggleDebug());
+    checkEdge('fpDribble', () => this.callbacks.onFreeplayAction(1));
+    checkEdge('fpPass', () => this.callbacks.onFreeplayAction(2));
+    checkEdge('fpPop', () => this.callbacks.onFreeplayAction(3));
+    checkEdge('fpShot', () => this.callbacks.onFreeplayAction(4));
+    checkEdge('fpWall', () => this.callbacks.onFreeplayAction(5));
+    checkEdge('fpAerialPass', () => this.callbacks.onFreeplayAction(6));
+    checkEdge('fpPossession', () => this.callbacks.onFreeplayAction(7));
 
     return c;
   }

@@ -28,9 +28,8 @@ struct ArenaConfig {
 	float
 		maxAABBLen = 370;
 
-	// Ball rotation updates are skipped to improve performance
-	// Disabled in snowday
-	bool noBallRot = true;
+	// Ball rotation updates enabled to match real Rocket League rigid-body ball rolling
+	bool noBallRot = false;
 
 	// Use a custom broadphase designed for RocketSim
 	// Improves performance, but becomes inefficient on giant maps

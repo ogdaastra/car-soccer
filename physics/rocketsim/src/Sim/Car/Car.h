@@ -194,6 +194,8 @@ public:
 
 	// The car's velocity at the start of the tick (BT units), which the game's car-ball and car-car hits use
 	btVector3 _startVel = { 0,0,0 };
+	// The car's position at the start of the tick (UU), matching UE3 Actor.Location (1 tick behind post-step COM)
+	Vec _startPos = { 0,0,0 };
 
 	// The game's jump bookkeeping (Car_TA bJumped, bDoubleJumped, its cached bOnGround, and how long the jump has been inactive)
 	bool _gameJumped = false, _gameDoubleJumped = false, _gameOnGround = false, _jumpHoldBroken = false;
@@ -224,6 +226,7 @@ public:
 	static void _PlaneContactsCallback(btPersistentManifold* manifold, const btCollisionObject* carObj, const btCollisionObject* planeObj, bool store);
 
 	void _BulletSetup(GameMode gameMode, class btDynamicsWorld* bulletWorld, const MutatorConfig& mutatorConfig);
+	void _LimitVelocities();
 	
 	// For construction by Arena
 	static Car* _AllocateCar() { return new Car(); }
@@ -237,10 +240,9 @@ public:
 	~Car() {}
 
 private:
-	void _LimitVelocities();
 	void _UpdateHandbrakeAndSteering(float tickTime, float absForwardSpeed_UU);
 	void _UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsInContact, float forwardSpeed_UU,
-		int prevWorldWheels, const btVector3& prevWorldWheelNormalSum, float rawThrottle);
+		int prevWorldWheels, const btVector3& prevWorldWheelNormalSum, float inputThrottle, float rawInputThrottle);
 	void _UpdateBoost(float tickTime, const MutatorConfig& mutatorConfig, float forwardSpeed_UU);
 	void _StartJump(const MutatorConfig& mutatorConfig);
 	void _UpdateJump(float tickTime, const MutatorConfig& mutatorConfig, bool jumpPressed);

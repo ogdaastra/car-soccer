@@ -32,6 +32,20 @@ BallState Ball::GetState() {
 	return _internalState;
 }
 
+void Ball::_ApplyExploded() {
+	if (_internalState.isExploded) {
+		_rigidBody.setLinearVelocity(btVector3(0, 0, 0));
+		_rigidBody.setAngularVelocity(btVector3(0, 0, 0));
+		_rigidBody.clearForces();
+		_rigidBody.m_activationState1 = DISABLE_SIMULATION;
+		_rigidBody.m_collisionFlags |= btCollisionObject::CF_NO_CONTACT_RESPONSE;
+	} else {
+		_rigidBody.m_collisionFlags &= ~btCollisionObject::CF_NO_CONTACT_RESPONSE;
+		_rigidBody.forceActivationState(ACTIVE_TAG);
+		_rigidBody.setDeactivationTime(0.f);
+	}
+}
+
 void Ball::SetState(const BallState& state) {
 
 	_internalState = state;
@@ -43,8 +57,7 @@ void Ball::SetState(const BallState& state) {
 	_rigidBody.setLinearVelocity(state.vel * UU_TO_BT);
 	_rigidBody.setAngularVelocity(state.angVel);
 	_rigidBody.updateInertiaTensor();
-	if (!state.vel.IsZero() || !state.angVel.IsZero())
-		_rigidBody.setActivationState(ACTIVE_TAG);
+	_ApplyExploded();
 
 	_velocityImpulseCache = { 0,0,0 };
 	_internalState.tickCountSinceUpdate = 0;

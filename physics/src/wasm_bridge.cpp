@@ -18,7 +18,7 @@ using namespace RocketSim;
 
 namespace {
 
-constexpr int STATE_FLOATS = 256;
+constexpr int STATE_FLOATS = 272;
 constexpr int NUM_BOOST_PADS = 34;
 
 Arena* g_arena = nullptr;
@@ -29,11 +29,30 @@ float g_stateBuf[STATE_FLOATS] = {};
 bool g_infiniteBoost = true;
 int g_carBodyIndex = 0; // 0=Octane, 1=Dominus, 2=Plank, 3=Breakout, 4=Hybrid, 5=Merc
 float g_dodgeDeadzone = 0.5f;
+float g_steerSensitivity = 1.0f;
+float g_aerialSensitivity = 1.0f;
+bool g_airPitchSafety = false;
 int g_goalScoredTeam = -1;
 float g_goalSpeedKmh = 0.0f;
+int g_postGoalTicks = 0;
 uint64_t g_lastBallHitTick = 0;
 Vec g_lastBallHitExtraVel = {0, 0, 0};
 Vec g_lastBallHitRelPos = {0, 0, 0};
+
+// Exact Rocket League ScoreSlomoCurve (notes/match-rules-audit.md MR-6.1..6.6):
+// Keys over post-goal game seconds: (0.125, 1.0) -> (0.225, 0.1875) -> (0.625, 1.0)
+float EvalScoreSlomoCurve(float gameSeconds) {
+    if (gameSeconds <= 0.125f) return 1.0f;
+    if (gameSeconds <= 0.225f) {
+        float u = (gameSeconds - 0.125f) / 0.100f;
+        return 1.0f + (0.1875f - 1.0f) * u;
+    }
+    if (gameSeconds <= 0.625f) {
+        float u = (gameSeconds - 0.225f) / 0.400f;
+        return 0.1875f + (1.0f - 0.1875f) * u;
+    }
+    return 1.0f;
+}
 
 const CarConfig& GetCarConfigByIndex(int idx) {
     switch (idx) {
@@ -98,11 +117,20 @@ void SyncStateBuffer() {
     // 36..39: suspension length UU
     // 40..43: steer angle rad
     // 44..75: wheel raycast debug info (8 floats per wheel)
+    Vec groundNormSum = {0.0f, 0.0f, 0.0f};
+    int worldWheelContacts = 0;
     for (int i = 0; i < 4; ++i) {
         g_stateBuf[32 + i] = cs.wheelsWithContact[i] ? 1.0f : 0.0f;
         const auto& wi = g_car->_bulletVehicle.m_wheelInfo[i];
         g_stateBuf[36 + i] = wi.m_raycastInfo.m_suspensionLength * BT_TO_UU;
         g_stateBuf[40 + i] = wi.m_steerAngle;
+
+        if (wi.m_raycastInfo.m_isInContact && wi.m_isInContactWithWorld) {
+            groundNormSum.x += wi.m_raycastInfo.m_contactNormalWS.x();
+            groundNormSum.y += wi.m_raycastInfo.m_contactNormalWS.y();
+            groundNormSum.z += wi.m_raycastInfo.m_contactNormalWS.z();
+            worldWheelContacts++;
+        }
 
         int base = 44 + i * 8;
         g_stateBuf[base + 0] = wi.m_raycastInfo.m_hardPointWS.x() * BT_TO_UU;
@@ -184,6 +212,33 @@ void SyncStateBuffer() {
     g_stateBuf[253] = g_lastBallHitRelPos.y;
     g_stateBuf[254] = g_lastBallHitRelPos.z;
     g_stateBuf[255] = cs.supersonicTime;
+
+    // 256..271: ball explode, goal explosion shockwave, post-goal slow-mo, wheel ground normal
+    const auto& ex = g_arena->goalExplosion;
+    const bool hitCar = std::find(ex.hitCars.begin(), ex.hitCars.end(), g_car->id) != ex.hitCars.end();
+    g_stateBuf[256] = bs.isExploded ? 1.0f : 0.0f;
+    g_stateBuf[257] = ex.active ? 1.0f : 0.0f;
+    g_stateBuf[258] = ex.origin.x;
+    g_stateBuf[259] = ex.origin.y;
+    g_stateBuf[260] = ex.origin.z;
+    g_stateBuf[261] = (ex.active || g_goalScoredTeam != -1) ? std::min(ex.lifeTime * 10000.0f, 3000.0f) : 0.0f;
+    g_stateBuf[262] = ex.lifeTime;
+    g_stateBuf[263] = hitCar ? 1.0f : 0.0f;
+    g_stateBuf[264] = static_cast<float>(g_postGoalTicks);
+    g_stateBuf[265] = (g_goalScoredTeam != -1) ? EvalScoreSlomoCurve(static_cast<float>(g_postGoalTicks) / 120.0f) : 1.0f;
+
+    Vec groundNorm = {0.0f, 0.0f, 1.0f};
+    if (worldWheelContacts > 0 && groundNormSum.LengthSq() > 1e-6f) {
+        groundNorm = groundNormSum.Normalized();
+    } else if (cs.isOnGround) {
+        groundNorm = cs.rotMat.up;
+    }
+    g_stateBuf[266] = groundNorm.x;
+    g_stateBuf[267] = groundNorm.y;
+    g_stateBuf[268] = groundNorm.z;
+    g_stateBuf[269] = 0.0f;
+    g_stateBuf[270] = 0.0f;
+    g_stateBuf[271] = 0.0f;
 }
 
 void SpawnAtKickoff(int preset) {
@@ -191,7 +246,7 @@ void SpawnAtKickoff(int preset) {
 
     // Kickoff presets (Blue side):
     // 0: Far back center (0, -4608, yaw=pi/2)
-    // 1: Back left (-256, -3840, yaw=pi/2) -- note RL X-left vs right-handed: (-256, -3840)
+    // 1: Back left (-256, -3840, yaw=pi/2)
     // 2: Back right (256, -3840, yaw=pi/2)
     // 3: Diagonal left (-2048, -2560, yaw=pi/4)
     // 4: Diagonal right (2048, -2560, yaw=3*pi/4)
@@ -235,7 +290,10 @@ void SpawnAtKickoff(int preset) {
     bs.pos = {0.0f, 0.0f, RLConst::BALL_REST_Z};
     bs.vel = {0.0f, 0.0f, 0.0f};
     bs.angVel = {0.0f, 0.0f, 0.0f};
+    bs.isExploded = false;
     g_arena->ball->SetState(bs);
+    g_arena->goalExplosion = Arena::GoalExplosion();
+    g_arena->goalBallSpeed = 0.0f;
 
     for (BoostPad* pad : g_arena->GetBoostPads()) {
         pad->SetState(BoostPadState());
@@ -243,6 +301,7 @@ void SpawnAtKickoff(int preset) {
 
     g_goalScoredTeam = -1;
     g_goalSpeedKmh = 0.0f;
+    g_postGoalTicks = 0;
 
     // Settle 2 ticks so suspension rays initialize cleanly
     g_arena->Step(2);
@@ -270,9 +329,13 @@ EXPORT_FN int sim_init() {
         RocketSim::InitFromMem(meshMap, true);
     }
 
-    g_arena = Arena::Create(GameMode::SOCCAR, {}, 120.0f);
+    ArenaConfig arenaCfg;
+    arenaCfg.noBallRot = false; // Exact Rocket League rotating ball rigid body
+    g_arena = Arena::Create(GameMode::SOCCAR, arenaCfg, 120.0f);
     CarConfig cfg = GetCarConfigByIndex(g_carBodyIndex);
     cfg.dodgeDeadzone = g_dodgeDeadzone;
+    cfg.steeringSensitivity = g_steerSensitivity;
+    cfg.airControlSensitivity = g_aerialSensitivity;
     g_car = g_arena->AddCar(Team::BLUE, cfg);
 
     // Start in Free Play midfield position facing the ball
@@ -294,6 +357,23 @@ EXPORT_FN void sim_set_controls(
     g_car->controls.jump = jump != 0;
     g_car->controls.boost = boost != 0;
     g_car->controls.handbrake = handbrake != 0;
+    g_car->controls.airPitchSafety = g_airPitchSafety;
+}
+
+EXPORT_FN void sim_set_sensitivities(float steerSens, float aerialSens) {
+    g_steerSensitivity = std::clamp(steerSens, 1.0f, 10.0f);
+    g_aerialSensitivity = std::clamp(aerialSens, 1.0f, 10.0f);
+    if (g_car) {
+        g_car->config.steeringSensitivity = g_steerSensitivity;
+        g_car->config.airControlSensitivity = g_aerialSensitivity;
+    }
+}
+
+EXPORT_FN void sim_set_air_pitch_safety(int enabled) {
+    g_airPitchSafety = enabled != 0;
+    if (g_car) {
+        g_car->controls.airPitchSafety = g_airPitchSafety;
+    }
 }
 
 EXPORT_FN void sim_step(int ticks) {
@@ -310,11 +390,13 @@ EXPORT_FN void sim_step(int ticks) {
             g_car->_internalState.boost = 100.0f;
         }
 
-        if (g_goalScoredTeam == -1 && g_arena->IsBallScored()) {
-            BallState bs = g_arena->ball->GetState();
-            g_goalScoredTeam = (bs.pos.y > 0.0f) ? 1 : 0; // 1 = scored in Orange net, 0 = Blue net
-            // Exact RL conversion: 1 UU/s = 1 cm/s = 0.036 km/h
-            g_goalSpeedKmh = bs.vel.Length() * 0.036f;
+        if (g_goalScoredTeam == -1 && g_arena->ball->_internalState.isExploded) {
+            g_goalScoredTeam = (g_arena->goalExplosion.goalDir >= 0.0f) ? 1 : 0; // 1 = Orange net (+Y), 0 = Blue net (-Y)
+            // Exact RL conversion: 1 UU/s = 1 cm/s = 0.036 km/h (captured pre-explode in Arena::Step)
+            g_goalSpeedKmh = g_arena->goalBallSpeed * 0.036f;
+            g_postGoalTicks = 0;
+        } else if (g_goalScoredTeam != -1) {
+            g_postGoalTicks++;
         }
     }
 
@@ -330,7 +412,7 @@ EXPORT_FN void sim_set_infinite_boost(int enabled) {
 }
 
 EXPORT_FN void sim_set_dodge_deadzone(float dz) {
-    g_dodgeDeadzone = std::clamp(dz, 0.1f, 0.95f);
+    g_dodgeDeadzone = std::clamp(dz, 0.1f, 1.0f);
     if (g_car) {
         g_car->config.dodgeDeadzone = g_dodgeDeadzone;
     }
@@ -347,6 +429,8 @@ EXPORT_FN void sim_set_car_body(int bodyIndex) {
 
     CarConfig cfg = GetCarConfigByIndex(g_carBodyIndex);
     cfg.dodgeDeadzone = g_dodgeDeadzone;
+    cfg.steeringSensitivity = g_steerSensitivity;
+    cfg.airControlSensitivity = g_aerialSensitivity;
     g_car = g_arena->AddCar(Team::BLUE, cfg);
     // Keep car in place (lift slightly so new suspension settles smoothly)
     prevState.pos.z = std::max(prevState.pos.z, 22.0f);
@@ -362,6 +446,11 @@ EXPORT_FN void sim_reset_kickoff(int preset) {
 EXPORT_FN void sim_clear_goal() {
     g_goalScoredTeam = -1;
     g_goalSpeedKmh = 0.0f;
+    g_postGoalTicks = 0;
+    if (g_arena) {
+        g_arena->goalExplosion = Arena::GoalExplosion();
+        g_arena->goalBallSpeed = 0.0f;
+    }
     SyncStateBuffer();
 }
 
@@ -370,12 +459,25 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
 
     CarState cs = g_car->GetState();
     BallState bs = g_arena->ball->GetState();
+    const bool wasExploded = bs.isExploded;
+    bs.isExploded = false;
+
     Vec fwd = cs.rotMat.forward;
     Vec fwd2D = Vec(fwd.x, fwd.y, 0.0f).Normalized();
     if (fwd2D.LengthSq() < 0.01f) fwd2D = {0.0f, 1.0f, 0.0f};
 
     g_goalScoredTeam = -1;
     g_goalSpeedKmh = 0.0f;
+    g_postGoalTicks = 0;
+    g_arena->goalExplosion = Arena::GoalExplosion();
+    g_arena->goalBallSpeed = 0.0f;
+
+    // Velocity-only actions (2=Pass, 3=Pop, 4=Defend Shot) respawn an exploded ball out of the net first
+    if (wasExploded && (actionId == 2 || actionId == 3 || actionId == 4)) {
+        bs.pos = {0.0f, 0.0f, RLConst::BALL_REST_Z};
+        bs.vel = {0.0f, 0.0f, 0.0f};
+        bs.angVel = {0.0f, 0.0f, 0.0f};
+    }
 
     switch (actionId) {
         case 1: {
@@ -438,6 +540,7 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             nbs.pos = {3150.0f, -440.0f, RLConst::BALL_REST_Z};
             nbs.vel = {1120.0f, 235.0f, 0.0f};
             nbs.angVel = {0, 0, 0};
+            nbs.isExploded = false;
             g_arena->ball->SetState(nbs);
             break;
         }
@@ -455,6 +558,7 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             nbs.pos = {-1200.0f, 800.0f, 350.0f};
             nbs.vel = {700.0f, -200.0f, 880.0f};
             nbs.angVel = {0, 0, 0};
+            nbs.isExploded = false;
             g_arena->ball->SetState(nbs);
             break;
         }

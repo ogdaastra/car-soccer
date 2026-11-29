@@ -1,5 +1,6 @@
 import { RL_CONST } from '../physics/constants';
 import { SimSnapshot } from '../physics/simClient';
+import { KeybindMap, formatActionKbmPair, formatActionPrimaryKbm } from '../input/keybinds';
 
 export interface HudCallbacks {
   onFreeplayAction: (actionId: number) => void;
@@ -26,6 +27,7 @@ export class HudController {
   private telemetryEl!: HTMLElement;
   private telemetryBodyEl!: HTMLElement;
   private controlsHintEl!: HTMLElement;
+  private controlsToastGridEl!: HTMLElement;
   private supersonicVignetteEl!: HTMLElement;
 
   private readonly boostCircumference = 2 * Math.PI * 52;
@@ -60,13 +62,13 @@ export class HudController {
         </div>
 
         <div class="hud-quick-actions" role="toolbar" aria-label="Free Play actions">
-          <button class="hud-chip" id="btn-fp-dribble" title="Start Dribble (Key 1)"><kbd>1</kbd> Dribble</button>
-          <button class="hud-chip" id="btn-fp-pass" title="Pass Ball (Key 2)"><kbd>2</kbd> Pass</button>
-          <button class="hud-chip" id="btn-fp-pop" title="Launch / Pop Ball (Key 3)"><kbd>3</kbd> Pop</button>
-          <button class="hud-chip" id="btn-fp-shot" title="Defend Shot (Key 4)"><kbd>4</kbd> Shot</button>
-          <button class="hud-chip" id="btn-fp-wall" title="Wall-to-Air Dribble Setup (Key 5)"><kbd>5</kbd> Wall</button>
-          <button class="hud-chip" id="btn-fp-reset" title="Reset Shot (Key R)"><kbd>R</kbd> Reset</button>
-          <button class="hud-chip" id="btn-fp-debug" title="Toggle Hitbox & Wheel Rays (Key H)"><kbd>H</kbd> Hitbox</button>
+          <button class="hud-chip" id="btn-fp-dribble" title="Start Dribble"><kbd id="kbd-fp-dribble">1</kbd> Dribble</button>
+          <button class="hud-chip" id="btn-fp-pass" title="Pass Ball"><kbd id="kbd-fp-pass">2</kbd> Pass</button>
+          <button class="hud-chip" id="btn-fp-pop" title="Launch / Pop Ball"><kbd id="kbd-fp-pop">3</kbd> Pop</button>
+          <button class="hud-chip" id="btn-fp-shot" title="Defend Shot"><kbd id="kbd-fp-shot">4</kbd> Shot</button>
+          <button class="hud-chip" id="btn-fp-wall" title="Wall-to-Air Dribble Setup"><kbd id="kbd-fp-wall">5</kbd> Wall</button>
+          <button class="hud-chip" id="btn-fp-reset" title="Reset Shot"><kbd id="kbd-fp-reset">R</kbd> Reset</button>
+          <button class="hud-chip" id="btn-fp-debug" title="Toggle Hitbox & Wheel Rays"><kbd id="kbd-fp-debug">H</kbd> Hitbox</button>
           <button class="hud-chip hud-chip-primary" id="btn-fp-settings" title="Physics Lab & Settings (Esc)"><kbd>Esc</kbd> Lab</button>
         </div>
       </div>
@@ -83,21 +85,14 @@ export class HudController {
 
       <div class="controls-toast" id="controls-toast">
         <div class="controls-toast-head">
-          <span>CONTROLS · KBM &amp; GAMEPAD READY</span>
+          <span>CONTROLS · CUSTOMIZABLE IN ESC → CONTROLS</span>
           <button class="toast-close" id="btn-close-toast" aria-label="Hide controls">✕</button>
         </div>
-        <div class="controls-toast-grid">
-          <span><kbd>WASD</kbd> Drive / Pitch &amp; Yaw</span>
-          <span><kbd>Space</kbd> / <kbd>RMB</kbd> Jump &amp; Dodge</span>
-          <span><kbd>J</kbd> / <kbd>LMB</kbd> Boost</span>
-          <span><kbd>LShift</kbd> Powerslide / Free Air Roll</span>
-          <span><kbd>Q</kbd> <kbd>E</kbd> Air Roll Left / Right</span>
-          <span><kbd>F</kbd> / <kbd>C</kbd> Toggle Ball Cam</span>
-        </div>
+        <div class="controls-toast-grid" id="controls-toast-grid"></div>
       </div>
 
       <div class="hud-bottom-left">
-        <button class="cam-badge active" id="cam-badge" title="Toggle Ball Cam (F / C / Tab / Y)">BALL CAM</button>
+        <button class="cam-badge active" id="cam-badge" title="Toggle Ball Cam (F / C)">BALL CAM</button>
         <div class="flip-pill" id="flip-pill">
           <div class="flip-pill-row">
             <span class="flip-pill-label" id="flip-label">GROUND</span>
@@ -145,6 +140,7 @@ export class HudController {
     this.telemetryEl = this.root.querySelector('#telemetry-panel')!;
     this.telemetryBodyEl = this.root.querySelector('#telemetry-body')!;
     this.controlsHintEl = this.root.querySelector('#controls-toast')!;
+    this.controlsToastGridEl = this.root.querySelector('#controls-toast-grid')!;
     this.supersonicVignetteEl = this.root.querySelector('#supersonic-vignette')!;
 
     this.root.querySelector('#btn-fp-dribble')!.addEventListener('click', () => cb.onFreeplayAction(1));
@@ -159,6 +155,39 @@ export class HudController {
     this.root.querySelector('#btn-close-toast')!.addEventListener('click', () => {
       this.controlsHintEl.classList.add('hidden');
     });
+  }
+
+  updateKeybindHints(kb: KeybindMap): void {
+    const setKbd = (id: string, text: string) => {
+      const el = this.root.querySelector(id);
+      if (el) el.textContent = text;
+    };
+    setKbd('#kbd-fp-dribble', formatActionPrimaryKbm(kb, 'fpDribble'));
+    setKbd('#kbd-fp-pass', formatActionPrimaryKbm(kb, 'fpPass'));
+    setKbd('#kbd-fp-pop', formatActionPrimaryKbm(kb, 'fpPop'));
+    setKbd('#kbd-fp-shot', formatActionPrimaryKbm(kb, 'fpShot'));
+    setKbd('#kbd-fp-wall', formatActionPrimaryKbm(kb, 'fpWall'));
+    setKbd('#kbd-fp-reset', formatActionPrimaryKbm(kb, 'resetShot'));
+    setKbd('#kbd-fp-debug', formatActionPrimaryKbm(kb, 'toggleDebug'));
+
+    const bcHint = formatActionKbmPair(kb, 'ballCam');
+    this.camBadgeEl.title = `Ball Cam (${bcHint})`;
+
+    const drive = `${formatActionPrimaryKbm(kb, 'driveForward')}${formatActionPrimaryKbm(kb, 'steerLeft')}${formatActionPrimaryKbm(kb, 'driveBackward')}${formatActionPrimaryKbm(kb, 'steerRight')}`;
+    const jump = formatActionKbmPair(kb, 'jump');
+    const boost = formatActionKbmPair(kb, 'boost');
+    const drift = formatActionPrimaryKbm(kb, 'powerslide');
+    const darL = formatActionPrimaryKbm(kb, 'airRollLeft');
+    const darR = formatActionPrimaryKbm(kb, 'airRollRight');
+
+    this.controlsToastGridEl.innerHTML = `
+      <span><kbd>${drive}</kbd> Drive / Pitch &amp; Yaw</span>
+      <span><kbd>${jump}</kbd> Jump &amp; Dodge</span>
+      <span><kbd>${boost}</kbd> Boost</span>
+      <span><kbd>${drift}</kbd> Drift / Air Roll</span>
+      <span><kbd>${darL}</kbd> <kbd>${darR}</kbd> DAR L / R</span>
+      <span><kbd>${bcHint}</kbd> Ball Cam</span>
+    `;
   }
 
   setTelemetryVisible(visible: boolean): void {

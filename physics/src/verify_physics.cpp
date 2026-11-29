@@ -337,7 +337,7 @@ int main() {
     // 15. Exact boost consumption: first tick free, then 33.3 boost/sec
     {
         CarState cs;
-        cs.pos = {0, -2000, 17.01f};
+        cs.pos = {500, -2000, 17.01f};
         cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
         cs.boost = 100.0f;
         car->SetState(cs);
@@ -463,6 +463,351 @@ int main() {
         arena->ball->SetState(bs);
         bool nowScored = arena->IsBallScored();
         check(notYet && nowScored, "Exact goal threshold (5215.49 UU)", (notYet && nowScored) ? 1.f : 0.f, 1.f);
+    }
+
+    // 21 & 22. Stationary boost (throttle=0 and throttle=-1) matches full throttle+boost on ground (Car_TA.SetVehicleInput Patch 57)
+    {
+        auto measureStandstillBoost = [&](float throttleIn) -> float {
+            CarState cs;
+            cs.pos = {500, -2500, 17.01f};
+            cs.vel = {0, 0, 0};
+            cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+            cs.boost = 100.0f;
+            car->SetState(cs);
+            car->controls = CarControls();
+            arena->Step(10); // fully stationary (< STOPPING_FORWARD_VEL)
+            car->controls.throttle = throttleIn;
+            car->controls.boost = true;
+            arena->Step(60); // 0.50 s
+            return car->GetState().vel.y;
+        };
+        float vyFull = measureStandstillBoost(1.0f);
+        float vyZero = measureStandstillBoost(0.0f);
+        float vyRev = measureStandstillBoost(-1.0f);
+        check(vyZero > 1000.0f && std::fabs(vyZero - vyFull) < 2.0f,
+              "Stationary boost (throttle=0) matches W+boost", vyZero, vyFull);
+        check(vyRev > 1000.0f && std::fabs(vyRev - vyFull) < 2.0f,
+              "Ground boost overrides reverse throttle", vyRev, vyFull);
+    }
+
+    // 23. Exact Rocket League Speedflip (Musty Speedflip Pack A503-264C-A7EB-D282 + DAR + Sensitivity + AirPitchSafety)
+    {
+        auto resetMusty = [&](Arena* a, Car* c) {
+            CarState cs;
+            // Musty Speedflip test distance (~3450 UU to ball center, 2.00s cutoff: straight boost ~2.13s fails, speedflip ~1.97s passes!)
+            cs.pos = {0, -3450.0f, RLConst::CAR_SPAWN_REST_Z};
+            cs.vel = {0, 0, 0};
+            cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+            cs.boost = 100.0f;
+            cs.isOnGround = true;
+            c->SetState(cs);
+            c->controls = CarControls();
+            BallState bs;
+            bs.pos = {0, 0, RLConst::BALL_REST_Z};
+            bs.vel = {0, 0, 0};
+            bs.angVel = {0, 0, 0};
+            bs.isExploded = false;
+            a->ball->SetState(bs);
+            a->goalExplosion = Arena::GoalExplosion();
+            a->Step(2);
+        };
+
+        // 23a. Baseline straight boost+throttle time to ball (~2.13s, > 2.00s cutoff)
+        resetMusty(arena, car);
+        int straightTicks = 360;
+        for (int t = 0; t < 360; ++t) {
+            car->_internalState.boost = 100.0f;
+            car->controls = CarControls();
+            car->controls.throttle = 1.0f;
+            car->controls.boost = true;
+            arena->Step(1);
+            if (arena->ball->GetState().vel.Length() > 50.0f) {
+                straightTicks = t + 1;
+                break;
+            }
+        }
+        float straightSec = straightTicks / 120.0f;
+
+        // 23b. Real RL SpeedFlipTrainer Become26Bot (-26 deg diagonal dodge + 5-tick flip cancel + boost)
+        resetMusty(arena, car);
+        int speedflipTicks = 360;
+        constexpr int beforeJump = 59, jumpDuration = 11, cancelSpeed = 5, beforeCancelAdjust = 59, adjustDuration = 16, airRollDuration = 40;
+        const float rads = -26.0f * static_cast<float>(M_PI) / 180.0f;
+        for (int t = 1; t <= 300; ++t) {
+            car->_internalState.boost = 100.0f;
+            CarControls ctrl;
+            ctrl.throttle = 1.0f;
+            ctrl.boost = true;
+            if (t <= beforeJump) {
+                ctrl.steer = 0.03f;
+                ctrl.yaw = ctrl.steer;
+            } else if (t <= beforeJump + jumpDuration) {
+                ctrl.jump = true;
+                ctrl.steer = 1.0f;
+                ctrl.yaw = 1.0f;
+            } else if (t <= beforeJump + jumpDuration + 1) {
+                ctrl.jump = false;
+            } else if (t <= beforeJump + jumpDuration + 1 + cancelSpeed) {
+                ctrl.jump = true;
+                ctrl.steer = std::sin(rads);
+                ctrl.yaw = ctrl.steer;
+                ctrl.pitch = -std::cos(rads);
+            } else if (t <= beforeJump + jumpDuration + 1 + cancelSpeed + beforeCancelAdjust) {
+                ctrl.jump = false;
+                ctrl.pitch = 1.0f; // full flip cancel!
+            } else if (t <= beforeJump + jumpDuration + 1 + cancelSpeed + beforeCancelAdjust + adjustDuration) {
+                ctrl.steer = -0.75f;
+                ctrl.yaw = -0.75f;
+                ctrl.pitch = 0.75f;
+            } else if (t <= beforeJump + jumpDuration + 1 + cancelSpeed + beforeCancelAdjust + adjustDuration + airRollDuration) {
+                ctrl.roll = -1.0f;
+                ctrl.pitch = 1.0f;
+            }
+            car->controls = ctrl;
+            arena->Step(1);
+            if (arena->ball->GetState().vel.Length() > 50.0f) {
+                speedflipTicks = t;
+                break;
+            }
+        }
+        float speedflipSec = speedflipTicks / 120.0f;
+        check(straightSec > 2.05f && speedflipSec < 2.00f && speedflipSec < straightSec - 0.12f,
+              "Musty Speedflip beats 2.00s pack timer (s)", speedflipSec, 1.97f);
+
+        // 23c. DAR Speedflip (pitch=-1, roll=-1, yaw=0) keeps roll torque (~184) active while flip-cancelling pitch
+        {
+            CarState cs;
+            cs.pos = {0, -2000, 600};
+            cs.vel = {0, 1200, 0};
+            cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+            cs.isOnGround = false;
+            cs.hasJumped = true;
+            cs.airTimeSinceJump = 0.15f;
+            cs.boost = 100.0f;
+            car->SetState(cs);
+            car->controls = CarControls();
+            arena->Step(1);
+            // Trigger DAR diagonal front-left flip
+            car->controls.jump = true;
+            car->controls.pitch = -1.0f;
+            car->controls.roll = -1.0f;
+            car->controls.boost = true;
+            arena->Step(1);
+            CarState trigSt = car->GetState();
+            float rollTorque = trigSt.flipRelTorque.x * RLConst::FLIP_TORQUE_X;
+            float pitchTorque = trigSt.flipRelTorque.y * RLConst::FLIP_TORQUE_Y;
+            check(std::fabs(rollTorque - 184.0f) < 0.5f && std::fabs(pitchTorque - 158.0f) < 0.5f,
+                  "DAR 45deg dodge UE3 rounded torque (184/158)", rollTorque, 184.0f);
+
+            // Cancel pitch after 5 ticks while holding boost; verify nose stays forward (fwd.y > 0.7) while car rolls
+            car->controls.jump = false;
+            car->controls.roll = 0.0f;
+            float minFwdY = 1.0f;
+            float maxAbsRollRate = 0.0f;
+            for (int t = 0; t < 60; ++t) {
+                car->_internalState.boost = 100.0f;
+                car->controls.boost = true;
+                car->controls.pitch = (t >= 5) ? 1.0f : -1.0f;
+                arena->Step(1);
+                CarState st = car->GetState();
+                minFwdY = std::min(minFwdY, st.rotMat.forward.y);
+                float rollRate = std::fabs(st.angVel.Dot(st.rotMat.forward));
+                maxAbsRollRate = std::max(maxAbsRollRate, rollRate);
+            }
+            check(minFwdY > 0.65f && maxAbsRollRate > 4.5f,
+                  "DAR speedflip keeps nose forward & rolls", minFwdY, 0.85f);
+        }
+
+        // 23d. Pre-sensitivity dodge deadzone (aerialSens=2.0 must NOT trigger dodge on raw |p|+|y|=0.7 < 0.8)
+        {
+            car->config.dodgeDeadzone = 0.80f;
+            car->config.airControlSensitivity = 2.0f;
+            CarState cs;
+            cs.pos = {0, 0, 700};
+            cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+            cs.isOnGround = false;
+            cs.hasJumped = true;
+            cs.airTimeSinceJump = 0.2f;
+            car->SetState(cs);
+            car->controls = CarControls();
+            arena->Step(1);
+            car->controls.jump = true;
+            car->controls.pitch = -0.40f;
+            car->controls.yaw = 0.30f; // raw sum = 0.70 < 0.80, even though 2.0x shaped sum = 1.40 >= 0.80!
+            arena->Step(1);
+            CarState st = car->GetState();
+            check(st.hasDoubleJumped && !st.hasFlipped,
+                  "Dodge deadzone uses raw pre-sensitivity stick", st.hasDoubleJumped ? 1.f : 0.f, 1.f);
+            car->config.dodgeDeadzone = 0.50f;
+            car->config.airControlSensitivity = 1.0f;
+        }
+
+        // 23e. KBM AirPitchSafety: zeroes air pitch rotation while preserving forward dodge!
+        {
+            CarState cs;
+            cs.pos = {0, 0, 700};
+            cs.rotMat = Angle(0, 0, 0).ToRotMat(); // facing +X, pitch axis +Y
+            cs.isOnGround = false;
+            cs.hasJumped = true;
+            cs.airTimeSinceJump = 0.1f;
+            car->SetState(cs);
+            car->controls = CarControls();
+            car->controls.pitch = -1.0f;
+            car->controls.airPitchSafety = true;
+            arena->Step(10);
+            float pitchRateBeforeDodge = std::fabs(car->GetState().angVel.y);
+            car->controls.jump = true;
+            arena->Step(1);
+            CarState afterDodge = car->GetState();
+            check(pitchRateBeforeDodge < 0.01f && afterDodge.hasFlipped && afterDodge.isFlipping,
+                  "KBM AirPitchSafety suppresses pitch, keeps dodge", pitchRateBeforeDodge, 0.0f);
+            car->controls.airPitchSafety = false;
+        }
+    }
+
+    // 24. Ball rolling: rotMat integrates physically with angVel (noBallRot = false)
+    {
+        BallState bs;
+        bs.pos = {0, 0, RLConst::BALL_REST_Z};
+        bs.vel = {0, 400.0f, 0};
+        bs.angVel = {0, 0, 0};
+        bs.rotMat = RotMat::GetIdentity();
+        bs.isExploded = false;
+        arena->ball->SetState(bs);
+        arena->goalExplosion = Arena::GoalExplosion();
+        arena->Step(60); // 0.50 s rolling along +Y
+        BallState afterY = arena->ball->GetState();
+        float detY = afterY.rotMat.forward.Dot(afterY.rotMat.right.Cross(afterY.rotMat.up));
+        check(afterY.rotMat.up.y > 0.65f && std::fabs(afterY.angVel.x + 3.09f) < 0.3f && std::fabs(detY - 1.0f) < 0.01f,
+              "Ball physically rolls along +Y (rotMat.up.y)", afterY.rotMat.up.y, 0.711f);
+
+        bs.pos = {0, 0, RLConst::BALL_REST_Z};
+        bs.vel = {400.0f, 0, 0};
+        bs.angVel = {0, 0, 0};
+        bs.rotMat = RotMat::GetIdentity();
+        arena->ball->SetState(bs);
+        arena->Step(60); // 0.50 s rolling along +X
+        BallState afterX = arena->ball->GetState();
+        check(afterX.rotMat.up.x > 0.65f && std::fabs(afterX.angVel.y - 3.09f) < 0.3f,
+              "Ball physically rolls along +X (rotMat.up.x)", afterX.rotMat.up.x, 0.711f);
+    }
+
+    // 25. Ball disappears / explodes on goal entry, disables collision & wheel ray occlusion, reactivates on reset
+    {
+        BallState bs;
+        bs.pos = {0, 4950.0f, 150.0f};
+        bs.vel = {0, 2400.0f, 0};
+        bs.isExploded = false;
+        arena->ball->SetState(bs);
+        arena->goalExplosion = Arena::GoalExplosion();
+
+        // Place car safely out of explosion range (> 3000 uu) first
+        CarState cs;
+        cs.pos = {0, 0, RLConst::CAR_SPAWN_REST_Z};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        car->SetState(cs);
+        car->controls = CarControls();
+
+        for (int t = 0; t < 40; ++t) arena->Step(1);
+        BallState scoredBs = arena->ball->GetState();
+        Vec frozenPos = scoredBs.pos;
+        arena->Step(30);
+        BallState laterBs = arena->ball->GetState();
+        bool stayedFrozen = scoredBs.isExploded && laterBs.isExploded &&
+            laterBs.vel.Length() < 0.01f && (laterBs.pos - frozenPos).Length() < 0.01f;
+        check(stayedFrozen, "Scored ball explodes, zeroes vel & freezes", laterBs.vel.Length(), 0.0f);
+
+        // Drive car directly through exploded ball position: wheels stay on floor & zero deflection
+        cs.pos = {0, frozenPos.y - 250.0f, RLConst::CAR_SPAWN_REST_Z};
+        cs.vel = {0, 1200.0f, 0};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        car->SetState(cs);
+        car->controls.throttle = 1.0f;
+        arena->Step(45);
+        CarState passSt = car->GetState();
+        check(passSt.pos.y > frozenPos.y + 100.0f && passSt.isOnGround,
+              "Car passes through exploded ball unimpeded", passSt.pos.y - frozenPos.y, 200.0f);
+
+        // Reset ball wakes cleanly and moves normally
+        BallState fresh;
+        fresh.pos = {0, 0, 300.0f};
+        fresh.vel = {0, 500.0f, 0};
+        fresh.isExploded = false;
+        arena->ball->SetState(fresh);
+        arena->goalExplosion = Arena::GoalExplosion();
+        arena->Step(30);
+        BallState woke = arena->ball->GetState();
+        check(!woke.isExploded && woke.pos.y > 100.0f && woke.pos.z < 290.0f,
+              "Reset ball reactivates & falls cleanly", woke.pos.y, 125.0f);
+    }
+
+    // 26. Exact RL Goal Explosion knockback / throw physics (ExplosionComponent_X)
+    {
+        // 26a. Moving car at d=500 uu from Orange goal gets blasted back, up, and violently spun
+        BallState bs;
+        bs.pos = {0, 5190.0f, 150.0f};
+        bs.vel = {0, 2400.0f, 0};
+        bs.isExploded = false;
+        arena->ball->SetState(bs);
+        arena->goalExplosion = Arena::GoalExplosion();
+
+        CarState cs;
+        cs.pos = {150.0f, 4715.0f, RLConst::CAR_SPAWN_REST_Z};
+        cs.vel = {0, 1400.0f, 0};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        car->SetState(cs);
+        car->controls = CarControls();
+
+        float maxZ = 0.0f;
+        float minVy = 9999.0f;
+        float maxAng = 0.0f;
+        float maxSpd = 0.0f;
+        for (int t = 0; t < 45; ++t) {
+            arena->Step(1);
+            CarState st = car->GetState();
+            maxZ = std::max(maxZ, st.pos.z);
+            minVy = std::min(minVy, st.vel.y);
+            maxAng = std::max(maxAng, st.angVel.Length());
+            maxSpd = std::max(maxSpd, st.vel.Length());
+        }
+        check(minVy < -1500.0f && maxZ > 200.0f && maxAng > 4.0f && maxSpd <= 2310.0f,
+              "Goal explosion throws & spins close car (vy)", minVy, -1955.0f);
+
+        // 26b. Distant car at d=3200 uu (> 3000 uu cutoff) is untouched
+        bs.pos = {0, 5190.0f, 150.0f};
+        bs.vel = {0, 2400.0f, 0};
+        bs.isExploded = false;
+        arena->ball->SetState(bs);
+        arena->goalExplosion = Arena::GoalExplosion();
+
+        cs.pos = {0, 2000.0f, RLConst::CAR_SPAWN_REST_Z}; // ~3215 uu from goal
+        cs.vel = {0, 0, 0};
+        car->SetState(cs);
+        arena->Step(45);
+        float distantSpd = car->GetState().vel.Length();
+        check(distantSpd < 5.0f, "Goal explosion spares car beyond 3000 UU", distantSpd, 0.0f);
+    }
+
+    // 27. AutoFlip recovers upside-down car cleanly at 5.5 rad/s (Patch 4)
+    {
+        CarState cs;
+        cs.pos = {0, -1000, 35.0f};
+        cs.vel = {0, 0, 0};
+        cs.rotMat = Angle(0, 0, static_cast<float>(M_PI)).ToRotMat(); // upside down on roof
+        cs.isOnGround = false;
+        car->SetState(cs);
+        car->controls = CarControls();
+        arena->Step(30); // settle on roof so worldContact triggers
+        car->controls.jump = true;
+        arena->Step(1);
+        car->controls.jump = false;
+        float peakRoll = 0.0f;
+        for (int t = 0; t < 80; ++t) {
+            arena->Step(1);
+            peakRoll = std::max(peakRoll, car->GetState().angVel.Length());
+        }
+        check(peakRoll > 5.0f && car->GetState().rotMat.up.z > 0.7f,
+              "AutoFlip flips upside-down car upright", peakRoll, 5.5f);
     }
 
     delete arena;

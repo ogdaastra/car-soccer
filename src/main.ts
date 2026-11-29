@@ -1,13 +1,21 @@
 import * as THREE from 'three';
 import './style.css';
 import { RL_CONST } from './physics/constants';
-import { RocketSimClient } from './physics/simClient';
+import { RocketSimClient, CarControlsInput } from './physics/simClient';
 import { InputManager } from './input/inputManager';
+import {
+  KeybindMap,
+  PersistedLabSettingsV1,
+  cloneKeybinds,
+  createDefaultKeybinds,
+  loadPersistedSettings,
+  savePersistedSettings,
+} from './input/keybinds';
 import { ArenaRenderer, buildStadiumEnvironmentMap } from './render/arenaRenderer';
 import { CarRenderer } from './render/carRenderer';
 import { BallRenderer } from './render/ballRenderer';
 import { VFXManager } from './render/vfxManager';
-import { CameraController } from './render/cameraController';
+import { CameraController, CameraSettings } from './render/cameraController';
 import { HudController } from './ui/hud';
 import { SettingsDrawer, LabState } from './ui/settingsDrawer';
 
@@ -249,9 +257,8 @@ async function bootstrap(): Promise<void> {
   const cameraController = new CameraController();
   const sound = new SoundEngine();
 
-  // 3. State & UI Wiring
+  // 3. State, Persistence & UI Wiring
   let timeScale = 1.0;
-  let goalResetTimer = -1;
   let lastHitTickSeen = 0;
   let prevHasJumped = false;
   let prevHasSecond = false;
@@ -260,16 +267,8 @@ async function bootstrap(): Promise<void> {
   let currentPixelRatio = 1.0;
   let cachedEnvMap: THREE.Texture | null = stadiumEnvMap;
 
-  const labState: LabState = {
-    carBodyIndex: 0,
-    carPaintIndex: 0,
-    graphicsQuality: isSoftwareGL ? 'performance' : 'balanced',
-    infiniteBoost: true,
-    timeScale: 1.0,
-    debugHitbox: false,
-    debugArenaWireframe: false,
-    showTelemetry: false,
-    soundEnabled: true,
+  const defaultPersisted: PersistedLabSettingsV1 = {
+    version: 1,
     camera: { ...cameraController.settings },
     input: {
       deadzoneShape: 'cross',
@@ -278,7 +277,50 @@ async function bootstrap(): Promise<void> {
       steerSensitivity: 1.3,
       aerialSensitivity: 1.3,
       mouseButtonsEnabled: true,
+      airPitchSafety: true,
     },
+    keybinds: createDefaultKeybinds(),
+    practice: {
+      carBodyIndex: 0,
+      carPaintIndex: 0,
+      graphicsQuality: isSoftwareGL ? 'performance' : 'balanced',
+      infiniteBoost: true,
+      soundEnabled: true,
+      showTelemetry: false,
+    },
+  };
+  const persisted = loadPersistedSettings(defaultPersisted);
+
+  const labState: LabState = {
+    carBodyIndex: persisted.practice.carBodyIndex,
+    carPaintIndex: persisted.practice.carPaintIndex,
+    graphicsQuality: isSoftwareGL && persisted.practice.graphicsQuality === 'high' ? 'performance' : persisted.practice.graphicsQuality,
+    infiniteBoost: persisted.practice.infiniteBoost,
+    timeScale: 1.0,
+    debugHitbox: false,
+    debugArenaWireframe: false,
+    showTelemetry: persisted.practice.showTelemetry,
+    soundEnabled: persisted.practice.soundEnabled,
+    camera: { ...persisted.camera },
+    input: { ...persisted.input },
+    keybinds: cloneKeybinds(persisted.keybinds),
+  };
+
+  const persistNow = () => {
+    savePersistedSettings({
+      version: 1,
+      camera: { ...labState.camera },
+      input: { ...labState.input },
+      keybinds: cloneKeybinds(labState.keybinds),
+      practice: {
+        carBodyIndex: labState.carBodyIndex,
+        carPaintIndex: labState.carPaintIndex,
+        graphicsQuality: labState.graphicsQuality,
+        infiniteBoost: labState.infiniteBoost,
+        soundEnabled: labState.soundEnabled,
+        showTelemetry: labState.showTelemetry,
+      },
+    });
   };
 
   const setRenderScale = (pr: number) => {
@@ -329,7 +371,16 @@ async function bootstrap(): Promise<void> {
       });
     }
   };
+
+  // Apply persisted settings to engine, renderer, camera, and audio
   applyGraphicsQuality(labState.graphicsQuality);
+  cameraController.settings = { ...labState.camera };
+  if (labState.carBodyIndex !== 0) sim.setCarBody(labState.carBodyIndex);
+  if (labState.carPaintIndex !== 0) carRenderer.setPaintPreset(labState.carPaintIndex);
+  sim.setInfiniteBoost(labState.infiniteBoost);
+  sim.setDodgeDeadzone(labState.input.dodgeDeadzone);
+  sim.setSensitivities(labState.input.steerSensitivity, labState.input.aerialSensitivity);
+  sound.enabled = labState.soundEnabled;
 
   let drawer!: SettingsDrawer;
   let input!: InputManager;
@@ -342,28 +393,38 @@ async function bootstrap(): Promise<void> {
   };
 
   const resetFreePlay = (preset = 5) => {
-    goalResetTimer = -1;
     prevGoalTeam = -1;
     prevSupersonic = false;
     sim.resetKickoff(preset);
     vfxManager.clearTrails();
+    carRenderer.update(sim.state, cameraController.ballCam, 0, false);
+    ballRenderer.update(sim.state, 0);
     cameraController.snapToState(sim.state, camera);
   };
 
   const triggerFreeplayAction = (actionId: number) => {
-    goalResetTimer = -1;
     prevGoalTeam = -1;
     sim.freeplayAction(actionId);
+    ballRenderer.update(sim.state, 0);
     if (actionId === 5 || actionId === 6) {
       vfxManager.clearTrails();
+      carRenderer.update(sim.state, cameraController.ballCam, 0, false);
       cameraController.snapToState(sim.state, camera);
     }
   };
 
-  const toggleDrawer = () => {
-    const open = drawer.toggle();
+  const setDrawerOpen = (open: boolean) => {
+    drawer.setOpen(open);
     input.controlsLocked = open;
-    if (open) sound.setBoosting(false);
+    if (open) {
+      sound.setBoosting(false);
+    } else {
+      input.flushInputs();
+    }
+  };
+
+  const toggleDrawer = () => {
+    setDrawerOpen(!drawer.isOpen);
   };
 
   const hud = new HudController(hudRoot, {
@@ -373,50 +434,83 @@ async function bootstrap(): Promise<void> {
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
     onToggleDrawer: toggleDrawer,
   });
+  hud.setTelemetryVisible(labState.showTelemetry);
+  hud.updateKeybindHints(labState.keybinds);
 
   input = new InputManager(canvas, {
     onToggleBallCam: () => cameraController.toggleBallCam(),
+    onSetBallCam: (active) => cameraController.setBallCam(active),
     onReset: () => resetFreePlay(5),
     onFreeplayAction: triggerFreeplayAction,
     onToggleDrawer: toggleDrawer,
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
   });
   input.settings = { ...labState.input };
+  input.ballCamMode = labState.camera.ballCamMode;
+  input.setKeybinds(cloneKeybinds(labState.keybinds));
 
   drawer = new SettingsDrawer(drawerRoot, labState, {
-    onSelectBody: (idx) => sim.setCarBody(idx),
-    onSelectPaint: (idx) => carRenderer.setPaintPreset(idx),
-    onQualityChange: (q) => applyGraphicsQuality(q),
-    onInfiniteBoostChange: (val) => sim.setInfiniteBoost(val),
+    onSelectBody: (idx) => {
+      sim.setCarBody(idx);
+      persistNow();
+    },
+    onSelectPaint: (idx) => {
+      carRenderer.setPaintPreset(idx);
+      persistNow();
+    },
+    onQualityChange: (q) => {
+      applyGraphicsQuality(q);
+      persistNow();
+    },
+    onInfiniteBoostChange: (val) => {
+      sim.setInfiniteBoost(val);
+      persistNow();
+    },
     onTimeScaleChange: (scale) => {
       timeScale = scale;
     },
     onDebugHitboxChange: (val) => setDebugOverlay(val),
     onDebugArenaChange: (val) => arenaRenderer.setDebugWireframe(val),
-    onTelemetryChange: (val) => hud.setTelemetryVisible(val),
+    onTelemetryChange: (val) => {
+      hud.setTelemetryVisible(val);
+      persistNow();
+    },
     onSoundChange: (val) => {
       sound.enabled = val;
       if (!val) sound.setBoosting(false);
+      persistNow();
     },
     onCameraChange: (cam) => {
-      cameraController.settings = cam;
+      labState.camera = { ...cam };
+      cameraController.settings = { ...cam };
+      input.ballCamMode = cam.ballCamMode;
+      persistNow();
     },
     onInputChange: (inp) => {
-      input.settings = inp;
+      labState.input = { ...inp };
+      input.settings = { ...inp };
       sim.setDodgeDeadzone(inp.dodgeDeadzone);
+      sim.setSensitivities(inp.steerSensitivity, inp.aerialSensitivity);
+      persistNow();
     },
+    onKeybindsChange: (kb) => {
+      labState.keybinds = cloneKeybinds(kb);
+      input.setKeybinds(cloneKeybinds(kb));
+      hud.updateKeybindHints(labState.keybinds);
+      persistNow();
+    },
+    onStartCapture: (cb) => input.startCapture(cb),
+    onCancelCapture: () => input.cancelCapture(),
+    getGamepadStyle: () => input.gamepadStyle,
     onKickoffPreset: (preset) => resetFreePlay(preset),
     onFreeplayAction: (actionId) => triggerFreeplayAction(actionId),
-    onClose: () => {
-      drawer.setOpen(false);
-      input.controlsLocked = false;
-    },
+    onClose: () => setDrawerOpen(false),
   });
 
   // Initial snap
   cameraController.snapToState(sim.state, camera);
   carRenderer.update(sim.state, cameraController.ballCam, 0, false);
-  ballRenderer.update(sim.state);
+  ballRenderer.update(sim.state, 0);
   arenaRenderer.updateBoostPads(sim.state.boostPads, 0);
 
   // Fade out loading screen
@@ -447,11 +541,109 @@ async function bootstrap(): Promise<void> {
   };
   (window as unknown as { __perf?: typeof perfStats }).__perf = perfStats;
 
+  // Zero-overhead test & inspection hook (window.__rlLab)
+  const rlLabHandle = {
+    ready: true,
+    snapshot: () => ({
+      tickCount: sim.state.tickCount,
+      carPosRL: [...sim.state.carPosRL],
+      carVelRL: [...sim.state.carVelRL],
+      carAngVelRL: [...sim.state.carAngVelRL],
+      carFwdRL: [...sim.state.carFwdRL],
+      carUpRL: [...sim.state.carUpRL],
+      carBoost: sim.state.carBoost,
+      isOnGround: sim.state.isOnGround,
+      isSupersonic: sim.state.isSupersonic,
+      isBoosting: sim.state.isBoosting,
+      hasJumped: sim.state.hasJumped,
+      hasDoubleJumped: sim.state.hasDoubleJumped,
+      hasFlipped: sim.state.hasFlipped,
+      isFlipping: sim.state.isFlipping,
+      ballPosRL: [...sim.state.ballPosRL],
+      ballVelRL: [...sim.state.ballVelRL],
+      ballAngVelRL: [...sim.state.ballAngVelRL],
+      ballFwdRL: [...sim.state.ballFwdRL],
+      ballRightRL: [...sim.state.ballRightRL],
+      ballUpRL: [...sim.state.ballUpRL],
+      goalScoredTeam: sim.state.goalScoredTeam,
+      goalSpeedKmh: sim.state.goalSpeedKmh,
+      ballExploded: sim.state.ballExploded,
+      goalExplosionActive: sim.state.goalExplosionActive,
+      goalExplosionOriginRL: [...sim.state.goalExplosionOriginRL],
+      goalExplosionRadius: sim.state.goalExplosionRadius,
+      goalExplosionLifeTime: sim.state.goalExplosionLifeTime,
+      goalExplosionHitCar: sim.state.goalExplosionHitCar,
+      postGoalTicks: sim.state.postGoalTicks,
+      postGoalTimeDilation: sim.state.postGoalTimeDilation,
+      groundNormalRL: [...sim.state.groundNormalRL],
+    }),
+    getBinds: () => cloneKeybinds(labState.keybinds),
+    setBinds: (kb: KeybindMap) => {
+      labState.keybinds = cloneKeybinds(kb);
+      input.setKeybinds(cloneKeybinds(kb));
+      hud.updateKeybindHints(labState.keybinds);
+      persistNow();
+    },
+    resetBinds: () => {
+      labState.keybinds = createDefaultKeybinds();
+      input.setKeybinds(cloneKeybinds(labState.keybinds));
+      hud.updateKeybindHints(labState.keybinds);
+      persistNow();
+    },
+    getCameraState: () => cameraController.getCameraState(),
+    setCameraSettings: (partial: Partial<CameraSettings>) => {
+      labState.camera = { ...labState.camera, ...partial };
+      cameraController.settings = { ...labState.camera };
+      input.ballCamMode = labState.camera.ballCamMode;
+      persistNow();
+    },
+    ballVisualState: () => ({
+      meshVisible: ballRenderer.ballMesh.visible,
+      indicatorVisible: ballRenderer.groundIndicator.visible,
+    }),
+    action: (name: string) => {
+      if (name === 'reset') resetFreePlay(5);
+      else if (name.startsWith('kickoff:')) resetFreePlay(Number(name.split(':')[1]));
+      else if (name.startsWith('fp:')) triggerFreeplayAction(Number(name.split(':')[1]));
+      else if (name === 'toggleBallCam') cameraController.toggleBallCam();
+      else if (name === 'toggleDrawer') toggleDrawer();
+    },
+    stepTicks: (ticks: number, ctrl?: Partial<CarControlsInput>) => {
+      if (ctrl) {
+        sim.setControls({
+          throttle: ctrl.throttle ?? 0,
+          steer: ctrl.steer ?? 0,
+          pitch: ctrl.pitch ?? 0,
+          yaw: ctrl.yaw ?? 0,
+          roll: ctrl.roll ?? 0,
+          jump: ctrl.jump ?? false,
+          boost: ctrl.boost ?? false,
+          handbrake: ctrl.handbrake ?? false,
+        });
+      }
+      sim.step(ticks);
+    },
+    stats: () => ({ ...perfStats }),
+  };
+  (window as unknown as { __rlLab?: typeof rlLabHandle }).__rlLab = rlLabHandle;
+
+  // Scratch controls copy for single-tick jump latch without GC allocations
+  const latchedControls: CarControlsInput = {
+    throttle: 0,
+    steer: 0,
+    pitch: 0,
+    yaw: 0,
+    roll: 0,
+    jump: true,
+    boost: false,
+    handbrake: false,
+  };
+
   function frame(now: number): void {
     requestAnimationFrame(frame);
 
     const frameSec = (now - lastTime) / 1000;
-    const rawDt = Math.min(frameSec, 0.0833);
+    const rawDt = Math.max(0, Math.min(frameSec, 0.0833));
     lastTime = now;
     if (frameSec > 0.0005 && frameSec < 0.5) {
       smoothFps = smoothFps * 0.9 + (1 / frameSec) * 0.1;
@@ -472,18 +664,43 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    const controls = input.poll();
+    // Input polling stays real-time even during PostGoalScored slow motion (RL MR-6.6)
+    const controls = input.poll(sim.state.isOnGround);
 
     const tSim0 = performance.now();
-    if (!drawer.isOpen) {
-      sim.setControls(controls);
-      accumulator += rawDt * timeScale;
+    // Exact RL ScoreSlomoCurve time dilation during PostGoalScored (0.1875x peak slow-mo!)
+    const slomo = sim.state.goalScoredTeam !== -1 ? sim.state.postGoalTimeDilation : 1.0;
+    const worldDt = drawer.isOpen ? 0 : rawDt * timeScale * slomo;
 
-      // Batch all fixed 120Hz physics ticks into a SINGLE WASM call & state read per frame!
+    if (!drawer.isOpen) {
+      sim.setAirPitchSafety(input.airPitchSafetyActive);
+      accumulator += worldDt;
+
+      // Batch fixed 120Hz physics ticks into minimal WASM calls per frame!
       const maxStepsPerFrame = 10;
       const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
       if (steps > 0) {
-        sim.step(steps);
+        if (input.hasJumpLatch()) {
+          // Exact RL sub-frame jump tap latch (FUN_140f1c190): fire jump on tick 0, then restore live button state
+          latchedControls.throttle = controls.throttle;
+          latchedControls.steer = controls.steer;
+          latchedControls.pitch = controls.pitch;
+          latchedControls.yaw = controls.yaw;
+          latchedControls.roll = controls.roll;
+          latchedControls.jump = true;
+          latchedControls.boost = controls.boost;
+          latchedControls.handbrake = controls.handbrake;
+          sim.setControls(latchedControls);
+          sim.step(1);
+          input.consumeJumpLatch();
+          if (steps > 1) {
+            sim.setControls(controls);
+            sim.step(steps - 1);
+          }
+        } else {
+          sim.setControls(controls);
+          sim.step(steps);
+        }
         accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
       }
 
@@ -519,33 +736,28 @@ async function bootstrap(): Promise<void> {
       prevHasSecond = hasSecond;
       prevSupersonic = st.isSupersonic;
 
-      // Auto-reset after goal scored (2.2s celebration with Goal Explosion VFX & camera shake)
+      // Exact RL PostGoalScored flow: 3.0 game s (360 ticks) with ScoreSlomoCurve & Explosion_Large shake
       if (st.goalScoredTeam !== -1 && prevGoalTeam === -1) {
         prevGoalTeam = st.goalScoredTeam;
-        goalResetTimer = 2.2;
         sound.playGoal();
         vfxManager.triggerGoalExplosion(st);
-        cameraController.triggerShake(15);
+        cameraController.triggerGoalExplosionShake(st.goalExplosionOriginRL);
       }
-      if (goalResetTimer > 0) {
-        goalResetTimer -= rawDt;
-        if (goalResetTimer <= 0) {
-          resetFreePlay(5);
-        }
+      if (st.goalScoredTeam !== -1 && st.postGoalTicks >= 360) {
+        resetFreePlay(5);
       }
     }
     const simMs = performance.now() - tSim0;
 
     const st = sim.state;
-    const renderDt = drawer.isOpen ? 0 : rawDt * timeScale;
     const isBraking =
       controls.throttle < -0.05 && (st.forwardSpeedUU > 30 || controls.throttle < -0.5);
 
     const tRen0 = performance.now();
-    carRenderer.update(st, cameraController.ballCam, renderDt, isBraking);
-    ballRenderer.update(st);
-    arenaRenderer.updateBoostPads(st.boostPads, renderDt);
-    vfxManager.update(st, carRenderer, renderDt);
+    carRenderer.update(st, cameraController.ballCam, worldDt, isBraking);
+    ballRenderer.update(st, drawer.isOpen ? 0 : rawDt);
+    arenaRenderer.updateBoostPads(st.boostPads, worldDt);
+    vfxManager.update(st, carRenderer, worldDt);
 
     // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)
     if (vfxManager.goalFlashIntensity > 0.05) {
@@ -570,15 +782,17 @@ async function bootstrap(): Promise<void> {
       sunLight.position.set(mx - 2200, 3400, mz - 2100);
     }
 
+    // Camera follow & shake use dilated worldDt; camera swivel uses real rawDt (RL MR-6.6)
     cameraController.update(
       st,
       camera,
-      rawDt,
+      drawer.isOpen ? 0 : worldDt,
       input.swivelX,
       input.swivelY,
-      input.rearView
+      input.rearView,
+      drawer.isOpen ? 0 : rawDt
     );
-    hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, timeScale, now);
+    hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, timeScale * slomo, now);
 
     renderer.render(scene, camera);
     perfStats.calls = renderer.info.render.calls;

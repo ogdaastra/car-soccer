@@ -35,10 +35,16 @@ struct CarConfig {
 
 	// (|yaw| + |pitch| + |roll|) will need to be >= this in order to flip
 	float dodgeDeadzone = 0.5f;
+
+	// Player preferences applied only to steer angle and air control torque (FUN_140396ca0),
+	// NOT dodge deadzone, dodge direction, or flip cancel.
+	float steeringSensitivity = 1.0f;
+	float airControlSensitivity = 1.0f;
 };
 
 #define CAR_CONFIG_SERIALIZATION_FIELDS(name) \
-name.dodgeDeadzone, name.hitboxPosOffset, name.hitboxSize, \
+name.dodgeDeadzone, name.steeringSensitivity, name.airControlSensitivity, \
+name.hitboxPosOffset, name.hitboxSize, \
 WHEEL_PAIR_CONFIG_SERIALIZATION_FIELDS(name.frontWheels), \
 WHEEL_PAIR_CONFIG_SERIALIZATION_FIELDS(name.backWheels) \
 

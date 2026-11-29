@@ -81,6 +81,15 @@ export interface SimSnapshot {
   worldContactNormalRL: [number, number, number];
   lastBallHitRelPosRL: [number, number, number];
   supersonicTime: number;
+  ballExploded: boolean;
+  goalExplosionActive: boolean;
+  goalExplosionOriginRL: [number, number, number];
+  goalExplosionRadius: number;
+  goalExplosionLifeTime: number;
+  goalExplosionHitCar: boolean;
+  postGoalTicks: number;
+  postGoalTimeDilation: number;
+  groundNormalRL: [number, number, number];
 }
 
 // Coordinate conversion: Rocket League (X left, Y orange-forward, Z up)
@@ -127,6 +136,8 @@ interface EmscriptenModule {
     boost: number,
     handbrake: number
   ) => void;
+  _sim_set_sensitivities?: (steerSens: number, aerialSens: number) => void;
+  _sim_set_air_pitch_safety?: (enabled: number) => void;
   _sim_set_infinite_boost: (enabled: number) => void;
   _sim_set_dodge_deadzone: (dz: number) => void;
   _sim_set_car_body: (bodyIndex: number) => void;
@@ -145,7 +156,7 @@ interface EmscriptenModule {
 export class RocketSimClient {
   private mod!: EmscriptenModule;
   private statePtr = 0;
-  private stateFloats = 256;
+  private stateFloats = 272;
   public readonly state: SimSnapshot;
 
   constructor() {
@@ -209,6 +220,15 @@ export class RocketSimClient {
       worldContactNormalRL: [0, 0, 1],
       lastBallHitRelPosRL: [0, 0, 0],
       supersonicTime: 0,
+      ballExploded: false,
+      goalExplosionActive: false,
+      goalExplosionOriginRL: [0, 0, 0],
+      goalExplosionRadius: 0,
+      goalExplosionLifeTime: 0,
+      goalExplosionHitCar: false,
+      postGoalTicks: 0,
+      postGoalTimeDilation: 1.0,
+      groundNormalRL: [0, 0, 1],
     };
   }
 
@@ -257,6 +277,14 @@ export class RocketSimClient {
       c.boost ? 1 : 0,
       c.handbrake ? 1 : 0
     );
+  }
+
+  setSensitivities(steerSens: number, aerialSens: number): void {
+    this.mod._sim_set_sensitivities?.(steerSens, aerialSens);
+  }
+
+  setAirPitchSafety(enabled: boolean): void {
+    this.mod._sim_set_air_pitch_safety?.(enabled ? 1 : 0);
   }
 
   step(ticks: number): void {
@@ -408,6 +436,22 @@ export class RocketSimClient {
       s.lastBallHitRelPosRL[1] = f[o + 253];
       s.lastBallHitRelPosRL[2] = f[o + 254];
       s.supersonicTime = f[o + 255];
+    }
+
+    if (this.stateFloats >= 272) {
+      s.ballExploded = f[o + 256] > 0.5;
+      s.goalExplosionActive = f[o + 257] > 0.5;
+      s.goalExplosionOriginRL[0] = f[o + 258];
+      s.goalExplosionOriginRL[1] = f[o + 259];
+      s.goalExplosionOriginRL[2] = f[o + 260];
+      s.goalExplosionRadius = f[o + 261];
+      s.goalExplosionLifeTime = f[o + 262];
+      s.goalExplosionHitCar = f[o + 263] > 0.5;
+      s.postGoalTicks = Math.round(f[o + 264]);
+      s.postGoalTimeDilation = f[o + 265];
+      s.groundNormalRL[0] = f[o + 266];
+      s.groundNormalRL[1] = f[o + 267];
+      s.groundNormalRL[2] = f[o + 268];
     }
   }
 }

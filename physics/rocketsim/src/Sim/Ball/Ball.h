@@ -46,6 +46,9 @@ struct BallState : public PhysState {
 	};
 	DropshotInfo dsInfo;
 
+	// True once Ball_TA.Explode triggers on goal entry until next SetState/reset
+	bool isExploded = false;
+
 	BallState() : PhysState() {
 		pos.z = RLConst::BALL_REST_Z;
 	}
@@ -57,7 +60,7 @@ struct BallState : public PhysState {
 };
 
 #define BALLSTATE_SERIALIZATION_FIELDS \
-pos, rotMat, vel, angVel, \
+pos, rotMat, vel, angVel, isExploded, \
 hsInfo.yTargetDir, hsInfo.curTargetSpeed, hsInfo.timeSinceHit, \
 dsInfo.chargeLevel, dsInfo.accumulatedHitForce, dsInfo.yTargetDir, dsInfo.hasDamaged, dsInfo.lastDamageTick \
 
@@ -67,6 +70,7 @@ public:
 	BallState _internalState;
 	BallState GetState();
 	void SetState(const BallState& state);
+	void _ApplyExploded();
 
 	btRigidBody _rigidBody;
 	btCollisionShape* _collisionShape;

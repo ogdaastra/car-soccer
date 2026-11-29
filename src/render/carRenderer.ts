@@ -798,9 +798,10 @@ export class CarRenderer {
       (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowAlpha;
     }
 
-    // Ball-Cam directional indicator arrow (zero allocations!)
-    this.ballArrowGroup.visible = !ballCam;
-    if (!ballCam) {
+    // Ball-Cam directional indicator arrow (zero allocations; hidden when ball has exploded)
+    const showArrow = !ballCam && !state.ballExploded;
+    this.ballArrowGroup.visible = showArrow;
+    if (showArrow) {
       rlPosToThree(state.ballPosRL[0], state.ballPosRL[1], state.ballPosRL[2], this.tmpBallPos);
       this.tmpLocalBall.subVectors(this.tmpBallPos, this.tmpPos);
       this.tmpInvQuat.copy(this.group.quaternion).invert();

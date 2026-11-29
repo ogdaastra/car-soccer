@@ -208,6 +208,8 @@ void Arena::ResetToRandomKickoff(int seed) {
 		ballState.vel.z = FLT_EPSILON;
 	}
 	ball->SetState(ballState);
+	goalExplosion = GoalExplosion();
+	goalBallSpeed = 0.0f;
 
 	// Reset boost pads
 	for (BoostPad* boostPad : _boostPads)
@@ -826,6 +828,8 @@ Arena* Arena::Clone(bool copyCallbacks) {
 
 	newArena->tickCount = this->tickCount;
 	newArena->_lastCarID = this->_lastCarID;
+	newArena->goalExplosion = this->goalExplosion;
+	newArena->goalBallSpeed = this->goalBallSpeed;
 
 	return newArena;
 }
@@ -859,18 +863,83 @@ int Arena::_GetRespawnPosIndex(Car* car) const {
 	return (int)(h % RLConst::CAR_RESPAWN_LOCATION_AMOUNT);
 }
 
+void Arena::_UpdateGoalExplosion() {
+	using namespace RLConst;
+	GoalExplosion& ex = goalExplosion;
+	if (!ex.active)
+		return;
+
+	constexpr float SPEED = 10000.0f;
+	constexpr float END_RADIUS = 3000.0f;
+	constexpr float FALLOFF = 0.1f;
+	constexpr float VEL_CHANGE = 5000.0f;
+	constexpr float BOX_XY = 48.0f;
+	constexpr float BOX_Z = 32.0f;
+
+	// Exact UE3 ExplosionComponent_X::Tick (FUN_140e5dcb0): radius evaluated before advancing lifeTime
+	float radius = ex.lifeTime * SPEED;
+	ex.lifeTime += tickTime;
+	if (radius > END_RADIUS) {
+		ex.active = false;
+		return;
+	}
+
+	float t = radius / END_RADIUS;
+	float scale = (t < 1.0f) ? powf(1.0f - t, FALLOFF) : 0.0f;
+	if (scale <= 0.0f)
+		return;
+
+	// MomentumOrigin is 500 uu deeper into the goal and 500 uu below the ball (Ball_Default.ExplosionArchetype)
+	Vec momentumOrigin = ex.origin + Vec(0.0f, 500.0f * ex.goalDir, -500.0f);
+
+	for (auto& idCar : _carIDMap) {
+		Car* car = idCar.second;
+		if (car->_internalState.isDemoed)
+			continue;
+		if (std::find(ex.hitCars.begin(), ex.hitCars.end(), car->id) != ex.hitCars.end())
+			continue;
+
+		// Point-to-AABB overlap test against car's lagged actor Location +- (48, 48, 32) (KNB-6 / KNB-9)
+		const Vec at = car->_startPos;
+		Vec gap(
+			RS_MAX(fabsf(ex.origin.x - at.x) - BOX_XY, 0.0f),
+			RS_MAX(fabsf(ex.origin.y - at.y) - BOX_XY, 0.0f),
+			RS_MAX(fabsf(ex.origin.z - at.z) - BOX_Z, 0.0f)
+		);
+		if (gap.LengthSq() > radius * radius)
+			continue;
+
+		ex.hitCars.push_back(car->id);
+
+		Vec dir = (at - momentumOrigin).Normalized();
+		// bVelChange=true -> linear impulse J = m * dV (BT units), applied at lagged actor Location for spin lever arm
+		btVector3 impulse = (btVector3)(dir * (VEL_CHANGE * scale)) * (UU_TO_BT / car->_rigidBody.getInvMass());
+		btVector3 relPos = (btVector3)(at * UU_TO_BT) - car->_rigidBody.getCenterOfMassPosition();
+		car->_rigidBody.applyImpulse(impulse, relPos);
+		car->_rigidBody.activate(true);
+
+		// Cap immediately so next tick integrates at <= 2300 uu/s & <= 5.5 rad/s (KNB-5 / RV-231)
+		car->_LimitVelocities();
+	}
+}
+
 void Arena::Step(int ticksToSimulate) {
 	for (int i = 0; i < ticksToSimulate; i++) {
 
 		_bulletWorld.setWorldUserInfo(this);
 
+		// Capture ball's start-of-tick position (1 tick short of crossing goal line: KNB-7)
+		const Vec ballAtStart = ball->_rigidBody.getWorldTransform().m_origin * BT_TO_UU;
+
 		// The game limits and rounds every body's state at the start of the tick
-		ball->_TickStartUpdate(_mutatorConfig);
+		if (!ball->_internalState.isExploded)
+			ball->_TickStartUpdate(_mutatorConfig);
 		for (auto& idCar : _carIDMap)
 			idCar.second->_TickStartUpdate(tickTime);
 
-		// The game never puts a still ball to sleep
-		ball->_rigidBody.setActivationState(ACTIVE_TAG);
+		// The game never puts a still active ball to sleep; an exploded ball stays disabled
+		if (!ball->_internalState.isExploded)
+			ball->_rigidBody.setActivationState(ACTIVE_TAG);
 
 		bool ballOnly = _cars.empty();
 
@@ -888,7 +957,8 @@ void Arena::Step(int ticksToSimulate) {
 		}
 
 		// Update ball
-		ball->_PreTickUpdate(gameMode, tickTime);
+		if (!ball->_internalState.isExploded)
+			ball->_PreTickUpdate(gameMode, tickTime);
 
 		// The game also clamps each car's speed at the start of the physics step, after the pre-tick impulses
 		for (Car* car : _cars) {
@@ -922,7 +992,8 @@ void Arena::Step(int ticksToSimulate) {
 			for (BoostPad* pad : _boostPads)
 				pad->_PostTickUpdate(tickTime, _mutatorConfig);
 
-		ball->_FinishPhysicsTick(_mutatorConfig);
+		if (!ball->_internalState.isExploded)
+			ball->_FinishPhysicsTick(_mutatorConfig);
 
 		// Sync tiles state after the tick ends.
 		// We don't want to sync the state on tile damage, 
@@ -931,11 +1002,25 @@ void Arena::Step(int ticksToSimulate) {
 			if (ball->_internalState.dsInfo.lastDamageTick && ball->_internalState.dsInfo.lastDamageTick == tickCount)
 				SetDropshotTilesState(_dropshotTilesState);
 
-		if (_goalScoreCallback.func != NULL) { // Potentially fire goal score callback
-			if (IsBallScored()) {
+		// Exact Rocket League Ball_TA.Explode & ExplosionComponent_X trigger on scoring tick
+		if (hasArenaStuff && !ball->_internalState.isExploded && IsBallScored()) {
+			goalBallSpeed = ball->_rigidBody.getLinearVelocity().length() * BT_TO_UU;
+			ball->_internalState.isExploded = true;
+			ball->_ApplyExploded();
+
+			goalExplosion = GoalExplosion();
+			goalExplosion.active = true;
+			goalExplosion.origin = ballAtStart;
+			goalExplosion.goalDir = (ballAtStart.y >= 0.0f) ? 1.0f : -1.0f;
+			goalExplosion.lifeTime = 0.0f;
+
+			if (_goalScoreCallback.func != NULL) {
 				_goalScoreCallback.func(this, RS_TEAM_FROM_Y(-ball->_rigidBody.getWorldTransform().m_origin.y()), _goalScoreCallback.userInfo);
 			}
 		}
+
+		// Advance expanding goal explosion wave between ticks (KNB-5)
+		_UpdateGoalExplosion();
 
 		tickCount++;
 	}
@@ -1016,7 +1101,7 @@ bool Arena::IsBallProbablyGoingIn(float maxTime, float extraMargin, Team* goalTe
 		{
 			float g = _mutatorConfig.gravity.z;
 			if (g > -FLT_EPSILON)
-				return false; 
+				return false;
 
 			float v = ballVel.z;
 			float h = ballPos.z - minHeight;
@@ -1082,8 +1167,11 @@ bool Arena::IsBallScored() const {
 	case GameMode::HEATSEEKER:
 	case GameMode::SNOWDAY:
 	{
-		float ballPosY = ball->_rigidBody.getWorldTransform().m_origin.y() * BT_TO_UU;
-		return abs(ballPosY) > (_mutatorConfig.goalBaseThresholdY + _mutatorConfig.ballRadius);
+		Vec ballPos = ball->_rigidBody.getWorldTransform().m_origin * BT_TO_UU;
+		return abs(ballPos.y) > (_mutatorConfig.goalBaseThresholdY + _mutatorConfig.ballRadius) &&
+			abs(ballPos.x) <= 960.0f &&
+			ballPos.z >= -64.0f &&
+			ballPos.z <= 688.0f;
 	}
 	case GameMode::HOOPS:
 	{
