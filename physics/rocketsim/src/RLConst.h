@@ -95,6 +95,7 @@ namespace RLConst {
 		JUMP_IMMEDIATE_FORCE = 875.f / 3.f,
 		JUMP_MIN_TIME = 0.0249f, // Exact RL jump min hold duration
 		JUMP_RESET_TIME_PAD = (1 / 40.f),
+		JUMP_LEAVE_GROUND_TIME = 0.125f, // Exact CarComponent_Jump_TA.JumpLeaveGroundTime
 		JUMP_MAX_TIME = 0.2f,
 		DOUBLEJUMP_MAX_DELAY = 1.25f, // Can be at most 1.25 seconds after the jump is finished
 
@@ -125,6 +126,7 @@ namespace RLConst {
 
 		CAR_AUTOFLIP_IMPULSE = 200,
 		CAR_AUTOFLIP_TORQUE = 50,
+		CAR_AUTOFLIP_ANGVEL_CHANGE = 1000, // Exact FlipCarTorque angular velocity change per tick
 		CAR_AUTOFLIP_TIME = 0.4f,
 		CAR_AUTOFLIP_NORMZ_THRESH = M_SQRT1_2,
 		CAR_AUTOFLIP_ROLL_THRESH = 2.8f,
@@ -162,9 +164,10 @@ namespace RLConst {
 			SUSPENSION_STIFFNESS = 500.f,
 			WHEELS_DAMPING_COMPRESSION = 25.f,
 			WHEELS_DAMPING_RELAXATION = 40.f,
-			MAX_SUSPENSION_TRAVEL = 12.f, // TODO: Are we sure this is the same for all cars?
-			SUSPENSION_TRAVEL_LIMIT = 14.5f, // How far the suspension can actually compress or extend
-			SUSPENSION_SUBTRACTION = 0.05f;
+			MAX_SUSPENSION_TRAVEL = 12.f,
+			SUSPENSION_TRAVEL_LIMIT = 14.5f,
+			SUSPENSION_SUBTRACTION = 0.05f,
+			WHEEL_PUSH_IMPULSE = 1.f;
 	}
 
 	namespace Heatseeker {
@@ -513,25 +516,25 @@ namespace RLConst {
 
 	const static LinearPieceCurve BUMP_VEL_AMOUNT_GROUND_CURVE = {
 		{
-			{0.f, (5.f / 6.f)},
-			{1400.f, 1100.f},
-			{2200.f, 1530.f},
+			{0.f, 150.f / 180.f},
+			{1400.f, 200000.f / 180.f},
+			{2200.f, 275000.f / 180.f},
 		}
 	};
 
 	const static LinearPieceCurve BUMP_VEL_AMOUNT_AIR_CURVE = {
 		{
-			{0.f, (5.f / 6.f)},
-			{1400.f, 1390.f},
-			{2200.f, 1945.f},
+			{0.f, 150.f / 180.f},
+			{1400.f, 250000.f / 180.f},
+			{2200.f, 350000.f / 180.f},
 		}
 	};
 
 	const static LinearPieceCurve BUMP_UPWARD_VEL_AMOUNT_CURVE = {
 		{
-			{0.f, (2.f / 6.f)},
-			{1400.f, 278.f},
-			{2200.f, 417.f},
+			{0.f, 50.f / 180.f},
+			{1400.f, 50000.f / 180.f},
+			{2200.f, 75000.f / 180.f},
 		}
 	};
 }

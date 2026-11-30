@@ -56,10 +56,12 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  const g = ctx.createRadialGradient(size / 2, size / 2, 8, size / 2, size / 2, size / 2);
-  g.addColorStop(0, 'rgba(3, 8, 16, 0.78)');
-  g.addColorStop(0.58, 'rgba(3, 8, 16, 0.38)');
-  g.addColorStop(1, 'rgba(3, 8, 16, 0)');
+  // Crisp, dark grounded under-chassis shadow so the car feels weighty and planted on the turf
+  const g = ctx.createRadialGradient(size / 2, size / 2, 10, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(2, 6, 12, 0.92)');
+  g.addColorStop(0.42, 'rgba(2, 6, 12, 0.72)');
+  g.addColorStop(0.72, 'rgba(2, 6, 12, 0.28)');
+  g.addColorStop(1, 'rgba(2, 6, 12, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   return new THREE.CanvasTexture(canvas);
@@ -76,6 +78,9 @@ export class CarRenderer {
   private suspensionArms: THREE.Mesh[] = [];
   private boostFlameL!: THREE.Mesh;
   private boostFlameR!: THREE.Mesh;
+  private boostAnimTime = 0;
+  private frontVisualRadius = 15.8;
+  private backVisualRadius = 18.4;
   private brakeLightMat!: THREE.MeshBasicMaterial;
   private ballArrowGroup = new THREE.Group();
   private contactShadow!: THREE.Mesh;
@@ -201,25 +206,26 @@ export class CarRenderer {
   }
 
   private buildBoostFlames(): void {
-    const outerGeo = new THREE.ConeGeometry(9.5, 62, 8);
+    // Sleek tapered RL rocket-jet plume: orange outer sheath + hot golden-white inner diamond core
+    const outerGeo = new THREE.ConeGeometry(7.2, 54, 10);
     outerGeo.rotateX(Math.PI / 2);
-    outerGeo.translate(0, 0, 31);
+    outerGeo.translate(0, 0, 27);
 
-    const innerGeo = new THREE.ConeGeometry(5.2, 42, 6);
+    const innerGeo = new THREE.ConeGeometry(3.8, 34, 8);
     innerGeo.rotateX(Math.PI / 2);
-    innerGeo.translate(0, 0, 21);
+    innerGeo.translate(0, 0, 17);
 
     const outerMat = new THREE.MeshBasicMaterial({
-      color: 0xff7b00,
+      color: 0xff6d00,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.78,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const innerMat = new THREE.MeshBasicMaterial({
-      color: 0xfff3b0,
+      color: 0xfff8d6,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.94,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -253,12 +259,12 @@ export class CarRenderer {
   }
 
   private buildContactShadow(scene: THREE.Scene): void {
-    const geo = new THREE.PlaneGeometry(126, 162);
+    const geo = new THREE.PlaneGeometry(132, 170);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
       map: createContactShadowTexture(),
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.9,
       depthWrite: false,
     });
     this.contactShadow = new THREE.Mesh(geo, mat);
@@ -429,245 +435,283 @@ export class CarRenderer {
       pushGeo(bucket, new THREE.BoxGeometry(w, h, d), x, y, z, rx, ry, rz);
     };
 
-    // 1. Sculpted silhouette profile per hitbox (strictly aligned 1:1 to Bullet hitbox bounds!)
+    // 1. Sculpted RL-accurate silhouette per hitbox with planted low ground clearance
+    // (Visual skirts drop cleanly to ~8.5-9.5 UU off the turf like real RL, while hitboxWireframe stays 1:1 Bullet!)
+    const bellyDrop = Math.max(4.5, oz - halfH + 8.2);
+    const botY = -halfH - bellyDrop;
+
     let profile: Array<[number, number]>;
-    let bodyWidth = wid * 0.72;
+    let bodyWidth = wid * 0.74;
     let cabinWidth = wid * 0.54;
-    let spoilerY = halfH + 3;
+    let spoilerY = halfH + 3.5;
     let spoilerZ = halfL - 10;
     let spoilerW = wid * 0.84;
-    let exhaustSpacing = 12;
+    let exhaustSpacing = 12.5;
+    let frontWheelW = 14.8;
+    let backWheelW = 18.2;
 
     if (bodyIndex === 0) {
-      bodyWidth = wid * 0.56;
-      cabinWidth = wid * 0.50;
+      // Iconic RL Octane: open-wheel nose, sculpted buggy hood, angled greenhouse, chunky rear engine + high wide wing
+      bodyWidth = wid * 0.48; // narrow open-wheel nose (~40.4 UU) clearing front tires!
+      cabinWidth = wid * 0.52;
       profile = [
-        [-halfL + 1, -halfH + 2],
-        [-halfL + 3, -halfH + 11],
-        [-halfL + 22, -halfH + 16],
-        [-halfL + 44, halfH - 1],
-        [halfL * 0.28, halfH],
-        [halfL - 12, halfH - 9],
-        [halfL - 2, -halfH + 13],
-        [halfL - 4, -halfH + 2],
+        [-halfL + 1.5, botY + 2.0],
+        [-halfL + 2.5, botY + 12.5],
+        [-halfL + 24, botY + 18.5],
+        [-halfL + 42, halfH - 0.5],
+        [halfL * 0.16, halfH + 1.5],
+        [halfL - 16, halfH - 7.5],
+        [halfL - 3, botY + 18.0],
+        [halfL - 5, botY + 1.5],
       ];
-      spoilerY = halfH + 4;
-      spoilerZ = halfL - 8;
-      spoilerW = wid * 0.82;
-      exhaustSpacing = 13;
+      spoilerY = halfH + 5.5;
+      spoilerZ = halfL - 6.5;
+      spoilerW = wid * 0.86;
+      exhaustSpacing = 12.8;
+      frontWheelW = 15.2;
+      backWheelW = 19.2;
     } else if (bodyIndex === 1) {
-      bodyWidth = wid * 0.84;
+      // Iconic RL Dominus: long low-slung muscle hood, crisp fastback deck, wide low lip spoiler
+      bodyWidth = wid * 0.86;
       cabinWidth = wid * 0.66;
       profile = [
-        [-halfL + 1, -halfH + 2],
-        [-halfL + 2, -halfH + 14],
-        [-halfL + 46, -halfH + 17],
-        [-halfL + 64, halfH],
-        [halfL * 0.36, halfH - 1],
-        [halfL - 16, -halfH + 17],
-        [halfL - 1, -halfH + 15],
-        [halfL - 2, -halfH + 2],
+        [-halfL + 1, botY + 1.5],
+        [-halfL + 2, botY + 17.5],
+        [-halfL + 50, botY + 21.0],
+        [-halfL + 68, halfH + 0.5],
+        [halfL * 0.36, halfH - 0.5],
+        [halfL - 14, botY + 20.5],
+        [halfL - 1, botY + 18.5],
+        [halfL - 2, botY + 1.5],
       ];
-      spoilerY = halfH - 4;
+      spoilerY = halfH - 3.5;
       spoilerZ = halfL - 5;
-      spoilerW = wid * 0.88;
-      exhaustSpacing = 15;
+      spoilerW = wid * 0.9;
+      exhaustSpacing = 15.5;
     } else if (bodyIndex === 2) {
-      bodyWidth = wid * 0.76;
+      // Plank / Batmobile: ultra-low wedged interceptor nose + rear stabilizer fins
+      bodyWidth = wid * 0.78;
       cabinWidth = wid * 0.44;
       profile = [
-        [-halfL + 1, -halfH + 2],
-        [-halfL + 6, -halfH + 10],
-        [-halfL + 42, -halfH + 14],
-        [-halfL + 60, halfH],
-        [halfL * 0.25, halfH - 1],
-        [halfL - 14, -halfH + 13],
-        [halfL - 2, -halfH + 10],
-        [halfL - 4, -halfH + 2],
+        [-halfL + 1, botY + 1.0],
+        [-halfL + 6, botY + 11.5],
+        [-halfL + 44, botY + 16.5],
+        [-halfL + 62, halfH + 0.5],
+        [halfL * 0.26, halfH - 0.5],
+        [halfL - 12, botY + 16.0],
+        [halfL - 2, botY + 12.5],
+        [halfL - 4, botY + 1.5],
       ];
       spoilerY = halfH - 2;
       spoilerZ = halfL - 9;
       spoilerW = wid * 0.88;
-      exhaustSpacing = 9;
+      exhaustSpacing = 9.5;
     } else if (bodyIndex === 3) {
-      bodyWidth = wid * 0.82;
+      // Breakout: sharp wedged JDM coupe with low nose & steep windshield
+      bodyWidth = wid * 0.84;
       cabinWidth = wid * 0.62;
       profile = [
-        [-halfL + 1, -halfH + 2],
-        [-halfL + 4, -halfH + 10],
-        [-halfL + 50, -halfH + 16],
-        [-halfL + 68, halfH],
-        [halfL * 0.38, halfH - 2],
-        [halfL - 6, -halfH + 16],
-        [halfL - 2, -halfH + 12],
-        [halfL - 3, -halfH + 2],
+        [-halfL + 1, botY + 1.5],
+        [-halfL + 4, botY + 12.5],
+        [-halfL + 52, botY + 19.5],
+        [-halfL + 70, halfH + 0.5],
+        [halfL * 0.38, halfH - 1.5],
+        [halfL - 5, botY + 19.5],
+        [halfL - 2, botY + 14.5],
+        [halfL - 3, botY + 1.5],
       ];
-      spoilerY = halfH - 3;
+      spoilerY = halfH - 2.5;
       spoilerZ = halfL - 6;
-      spoilerW = wid * 0.86;
-      exhaustSpacing = 14;
+      spoilerW = wid * 0.88;
+      exhaustSpacing = 14.5;
     } else if (bodyIndex === 4) {
-      bodyWidth = wid * 0.8;
-      cabinWidth = wid * 0.62;
+      // Hybrid (Skyline / Endo): balanced GT coupe silhouette
+      bodyWidth = wid * 0.82;
+      cabinWidth = wid * 0.64;
       profile = [
-        [-halfL + 1, -halfH + 2],
-        [-halfL + 3, -halfH + 14],
-        [-halfL + 38, -halfH + 18],
-        [-halfL + 56, halfH],
-        [halfL * 0.34, halfH],
-        [halfL - 16, -halfH + 20],
-        [halfL - 2, -halfH + 16],
-        [halfL - 3, -halfH + 2],
+        [-halfL + 1, botY + 1.5],
+        [-halfL + 3, botY + 16.5],
+        [-halfL + 40, botY + 22.0],
+        [-halfL + 58, halfH + 0.5],
+        [halfL * 0.34, halfH + 0.5],
+        [halfL - 15, botY + 23.0],
+        [halfL - 2, botY + 19.0],
+        [halfL - 3, botY + 1.5],
       ];
-      spoilerY = halfH + 2;
+      spoilerY = halfH + 2.5;
       spoilerZ = halfL - 7;
       spoilerW = wid * 0.86;
       exhaustSpacing = 14;
     } else {
-      bodyWidth = wid * 0.86;
-      cabinWidth = wid * 0.78;
+      // Merc: boxy armored battle van with tall windshield & roof lightbar
+      bodyWidth = wid * 0.88;
+      cabinWidth = wid * 0.80;
       profile = [
-        [-halfL + 1, -halfH + 2],
-        [-halfL + 2, -halfH + 22],
-        [-halfL + 18, -halfH + 25],
-        [-halfL + 28, halfH],
-        [halfL - 4, halfH],
-        [halfL - 1, -halfH + 18],
-        [halfL - 2, -halfH + 2],
+        [-halfL + 1, botY + 1.5],
+        [-halfL + 2, botY + 26.0],
+        [-halfL + 18, botY + 29.5],
+        [-halfL + 28, halfH + 1.0],
+        [halfL - 4, halfH + 1.0],
+        [halfL - 1, botY + 22.0],
+        [halfL - 2, botY + 1.5],
       ];
-      spoilerY = halfH + 2;
+      spoilerY = halfH + 3;
       spoilerZ = halfL - 6;
-      spoilerW = wid * 0.78;
+      spoilerW = wid * 0.8;
       exhaustSpacing = 16;
     }
 
     paintGeos.push(buildProfileExtrusion(profile, bodyWidth, 2.8));
 
-    // Sidebody fenders / skirts
-    const sidePodW = (wid * 0.92 - bodyWidth) * 0.5;
-    if (sidePodW > 2.5) {
-      const podLen = bodyIndex === 0 ? len * 0.58 : len * 0.72;
-      const podH = hgt * 0.34;
+    // Sidebody fenders / side-pods / wheel arches
+    if (bodyIndex === 0) {
+      // Octane signature tapered side-pods tucked cleanly between front & rear open wheels + over-wheel rear haunches
       for (const side of [-1, 1]) {
-        pushBox(
-          bodyIndex === 0 ? secondaryGeos : paintGeos,
-          sidePodW,
-          podH,
-          podLen,
-          side * (bodyWidth * 0.5 + sidePodW * 0.42),
-          -halfH + podH * 0.55 + 1.5,
-          bodyIndex === 0 ? 4 : 0
-        );
-        pushBox(
-          accentGeos,
-          2.2,
-          2.6,
-          podLen * 0.86,
-          side * (bodyWidth * 0.5 + sidePodW * 0.9),
-          -halfH + podH * 0.45 + 1.5,
-          bodyIndex === 0 ? 4 : 0
-        );
+        // Low angled side-pod intake between front and rear axles
+        pushBox(paintGeos, 14.5, 13.5, 42, side * (bodyWidth * 0.5 + 6.4), botY + 9.2, 4.5, 0, side * -0.08, 0);
+        pushBox(carbonGeos, 11.5, 8.5, 4.5, side * (bodyWidth * 0.5 + 6.2), botY + 9.5, -16.2, 0, side * -0.08, 0);
+        pushBox(accentGeos, 2.4, 2.6, 36, side * (bodyWidth * 0.5 + 13.2), botY + 8.5, 5.0);
+        // Sculpted rear wheel-arch haunch flaring over the larger rear tires
+        pushBox(secondaryGeos, 15.5, 6.2, 34, side * (bodyWidth * 0.5 + 6.8), botY + 24.5, halfL - 22, 0.12, 0, side * -0.14);
+        // Aggressive front nose bumper & carbon splitter lip
+        pushBox(carbonGeos, 26, 3.2, 10, 0, botY + 2.4, -halfL + 3.5);
+        pushBox(secondaryGeos, 4.5, 7.5, 9, side * (bodyWidth * 0.5 - 1), botY + 6.2, -halfL + 4.5);
       }
+      // Octane curved roof roll-cage rails
+      for (const side of [-1, 1]) {
+        pushBox(secondaryGeos, 3.4, 3.4, 46, side * (cabinWidth * 0.48), halfH - 1.2, -2, -0.06, 0, 0);
+      }
+    } else {
+      const sidePodW = (wid * 0.94 - bodyWidth) * 0.5;
+      if (sidePodW > 2.0) {
+        const podLen = len * 0.76;
+        const podH = (hgt + bellyDrop) * 0.38;
+        for (const side of [-1, 1]) {
+          pushBox(
+            paintGeos,
+            sidePodW,
+            podH,
+            podLen,
+            side * (bodyWidth * 0.5 + sidePodW * 0.42),
+            botY + podH * 0.5 + 1.5,
+            0
+          );
+          pushBox(
+            accentGeos,
+            2.2,
+            2.8,
+            podLen * 0.88,
+            side * (bodyWidth * 0.5 + sidePodW * 0.92),
+            botY + podH * 0.35 + 1.5,
+            0
+          );
+        }
+      }
+      // Front chin splitter across all street/muscle/GT bodies
+      pushBox(carbonGeos, bodyWidth * 0.94, 3.4, 11, 0, botY + 2.2, -halfL + 4);
     }
 
     // Center dark chassis undertray & racing center hood stripe
-    pushBox(carbonGeos, wid * 0.72, 4.5, len * 0.96, 0, -halfH + 2.25, 0);
-    const hoodStripeLen = bodyIndex === 5 ? len * 0.24 : len * 0.44;
+    pushBox(carbonGeos, bodyIndex === 0 ? bodyWidth * 1.15 : wid * 0.78, 4.2, len * 0.94, 0, botY + 2.1, 0);
+    const hoodStripeLen = bodyIndex === 5 ? len * 0.24 : len * 0.42;
     pushBox(
       secondaryGeos,
-      bodyWidth * 0.24,
-      1.4,
+      bodyWidth * 0.26,
+      1.6,
       hoodStripeLen,
       0,
-      -halfH + (bodyIndex === 5 ? 25.5 : 16.5),
-      -halfL + hoodStripeLen * 0.5 + 4
+      botY + (bodyIndex === 5 ? 29.8 : bodyIndex === 0 ? 19.6 : 21.2),
+      -halfL + hoodStripeLen * 0.5 + 5,
+      bodyIndex === 0 ? 0.18 : 0.04
     );
 
     // Smoked-glass windshield, side greenhouse & rear fastback window
-    const glassZ = bodyIndex === 5 ? -halfL + 23 : -halfL + len * 0.41;
-    const glassH = hgt * 0.34;
+    const glassZ = bodyIndex === 5 ? -halfL + 23 : bodyIndex === 0 ? -halfL + len * 0.37 : -halfL + len * 0.42;
+    const glassH = hgt * 0.36;
     const glassLen = bodyIndex === 5 ? 16 : len * 0.26;
-    pushBox(glassGeos, cabinWidth * 0.96, glassH, glassLen, 0, halfH - glassH * 0.56, glassZ, bodyIndex === 5 ? 0.32 : 0.48);
-    pushBox(glassGeos, cabinWidth * 1.03, glassH * 0.75, bodyIndex === 5 ? len * 0.48 : len * 0.32, 0, halfH - glassH * 0.56, bodyIndex === 5 ? 4 : 6);
+    pushBox(glassGeos, cabinWidth * 0.94, glassH, glassLen, 0, halfH - glassH * 0.52, glassZ, bodyIndex === 5 ? 0.30 : 0.50);
+    pushBox(glassGeos, cabinWidth * 1.02, glassH * 0.76, bodyIndex === 5 ? len * 0.48 : len * 0.30, 0, halfH - glassH * 0.50, bodyIndex === 5 ? 4 : 3);
     pushBox(
       glassGeos,
-      cabinWidth * 0.88,
+      cabinWidth * 0.86,
       glassH * 0.52,
       bodyIndex === 5 ? 6 : 16,
       0,
-      halfH - glassH * 0.46,
-      bodyIndex === 5 ? halfL - 5 : halfL * 0.44,
-      bodyIndex === 5 ? 0.08 : -0.45
+      halfH - glassH * 0.42,
+      bodyIndex === 5 ? halfL - 5 : halfL * 0.38,
+      bodyIndex === 5 ? 0.08 : -0.46
     );
 
     // Body-specific iconic details
     if (bodyIndex === 0) {
-      pushBox(chromeGeos, 22, 11, 24, 0, halfH - 9, halfL - 22);
-      pushGeo(secondaryGeos, new THREE.CylinderGeometry(5, 6, 16, 8), 0, halfH - 3, halfL - 22, Math.PI / 2);
+      // Exposed rear twin-turbo V8 block, intake plenum & chrome header pipes
+      pushBox(chromeGeos, 24, 13, 25, 0, halfH - 8.5, halfL - 21);
+      pushGeo(secondaryGeos, new THREE.CylinderGeometry(5.5, 6.5, 18, 10), 0, halfH - 2, halfL - 21, Math.PI / 2);
       for (const side of [-1, 1]) {
-        pushGeo(chromeGeos, new THREE.CylinderGeometry(2.0, 2.0, 28, 6), side * 15, halfH - 6, halfL - 20, 0.65);
+        pushGeo(chromeGeos, new THREE.CylinderGeometry(2.2, 2.2, 30, 8), side * 15, halfH - 6.5, halfL - 19, 0.62);
       }
     } else if (bodyIndex === 1) {
-      pushBox(chromeGeos, 20, 8, 22, 0, -halfH + 19, -halfL + 28);
-      pushBox(accentGeos, 16, 4, 3, 0, -halfH + 20, -halfL + 17);
+      pushBox(chromeGeos, 22, 9, 24, 0, botY + 23.5, -halfL + 30);
+      pushBox(accentGeos, 17, 4.5, 3, 0, botY + 24.5, -halfL + 18);
     } else if (bodyIndex === 2) {
       for (const side of [-1, 1]) {
-        pushBox(secondaryGeos, 3.2, 16, 36, side * (wid * 0.39), halfH - 3, halfL - 20, 0, 0, side * -0.22);
+        pushBox(secondaryGeos, 3.2, 17, 38, side * (wid * 0.40), halfH - 2.5, halfL - 20, 0, 0, side * -0.22);
       }
     } else if (bodyIndex === 5) {
-      pushBox(carbonGeos, wid * 0.62, 4.5, 6, 0, halfH + 2.5, -halfL + 34);
-      pushBox(headlightGeos, wid * 0.54, 2.6, 2, 0, halfH + 2.5, -halfL + 30.8);
+      pushBox(carbonGeos, wid * 0.64, 4.8, 6.5, 0, halfH + 3.0, -halfL + 34);
+      pushBox(headlightGeos, wid * 0.56, 2.8, 2.2, 0, halfH + 3.0, -halfL + 30.8);
     }
 
-    // Front headlights & grille
-    const hlW = Math.min(18, bodyWidth * 0.26);
-    const hlSpread = bodyWidth * 0.34;
+    // Front headlights & aggressive recessed grille
+    const hlW = Math.min(16, bodyWidth * 0.28);
+    const hlSpread = bodyWidth * 0.33;
+    const hlY = bodyIndex === 0 ? botY + 11.2 : botY + 12.2;
     for (const side of [-1, 1]) {
-      pushBox(headlightGeos, hlW, 4.5, 3, side * hlSpread, -halfH + 9.5, -halfL + 1.2);
+      pushBox(headlightGeos, hlW, 4.4, 3.2, side * hlSpread, hlY, -halfL + 1.8);
     }
-    pushBox(carbonGeos, hlSpread * 1.4, 3.2, 2.4, 0, -halfH + 6.5, -halfL + 0.8);
+    pushBox(carbonGeos, hlSpread * 1.45, 4.2, 2.6, 0, hlY - 3.2, -halfL + 1.4);
 
     // Sculpted rear diffuser + recessed taillight fascia
-    const rearFasciaW = bodyWidth * 0.94;
-    pushBox(carbonGeos, rearFasciaW, 8.5, 6.5, 0, -halfH + 6.2, halfL - 2.6);
+    const rearFasciaW = bodyIndex === 0 ? bodyWidth * 1.05 : bodyWidth * 0.94;
+    pushBox(carbonGeos, rearFasciaW, 10.5, 7.2, 0, botY + 7.2, halfL - 2.6);
     for (const sx of [-rearFasciaW * 0.34, 0, rearFasciaW * 0.34]) {
-      pushBox(secondaryGeos, 2.0, 6.5, 4.0, sx, -halfH + 5.2, halfL + 0.4);
+      pushBox(secondaryGeos, 2.2, 7.5, 4.4, sx, botY + 6.2, halfL + 0.6);
     }
 
-    const tlY = bodyIndex === 0 ? -halfH + 17.2 : -halfH + 13.8;
-    const tlZ = bodyIndex === 0 ? halfL - 3.6 : halfL - 0.6;
-    pushBox(carbonGeos, rearFasciaW * 0.96, 6.2, 4.2, 0, tlY, tlZ - 0.6);
+    const tlY = bodyIndex === 0 ? botY + 20.5 : botY + 16.5;
+    const tlZ = bodyIndex === 0 ? halfL - 3.2 : halfL - 0.6;
+    pushBox(carbonGeos, rearFasciaW * 0.96, 6.4, 4.4, 0, tlY, tlZ - 0.6);
 
-    const tlW = Math.min(16, rearFasciaW * 0.28);
-    const tlSpread = rearFasciaW * 0.31;
+    const tlW = Math.min(17, rearFasciaW * 0.30);
+    const tlSpread = rearFasciaW * 0.32;
     for (const side of [-1, 1]) {
-      pushBox(brakeGeos, tlW, 3.6, 2.6, side * tlSpread, tlY, tlZ + 1.0);
+      pushBox(brakeGeos, tlW, 3.8, 2.8, side * tlSpread, tlY, tlZ + 1.1);
     }
-    pushBox(accentGeos, 6.5, 2.2, 1.8, 0, tlY, tlZ + 0.9);
+    pushBox(accentGeos, 7.0, 2.4, 1.8, 0, tlY, tlZ + 1.0);
 
-    // Rear spoiler wing + struts + endplates
+    // Rear spoiler wing + dual swept struts + sculpted endplates
     if (bodyIndex !== 2) {
-      pushBox(secondaryGeos, spoilerW, 3.2, 13, 0, spoilerY, spoilerZ, 0.14);
-      pushBox(accentGeos, spoilerW * 0.96, 1.4, 2.2, 0, spoilerY + 1.1, spoilerZ + 6);
+      pushBox(secondaryGeos, spoilerW, 3.4, 14.5, 0, spoilerY, spoilerZ, 0.16);
+      pushBox(accentGeos, spoilerW * 0.96, 1.6, 2.4, 0, spoilerY + 1.3, spoilerZ + 6.8);
       for (const side of [-1, 1]) {
-        pushBox(paintGeos, 2.4, 9.5, 15, side * (spoilerW * 0.5), spoilerY - 0.5, spoilerZ);
+        pushBox(paintGeos, 2.6, 10.5, 16.5, side * (spoilerW * 0.5), spoilerY - 0.6, spoilerZ);
       }
-      const strutH = Math.max(6, spoilerY - (halfH - 9));
+      const strutH = Math.max(7, spoilerY - (halfH - 9.5));
       for (const side of [-1, 1]) {
-        pushBox(carbonGeos, 3.2, strutH, 6, side * (spoilerW * 0.28), spoilerY - strutH * 0.5, spoilerZ - 1);
+        pushBox(carbonGeos, 3.4, strutH, 6.5, side * (spoilerW * 0.27), spoilerY - strutH * 0.5, spoilerZ - 1.2, -0.14);
       }
     }
 
-    // Dual recessed chrome rocket exhausts
-    const exhaustY = -halfH + 8.6;
-    const exhaustZ = halfL + 1.6;
+    // Dual recessed chrome rocket boosters
+    const exhaustY = botY + 11.4;
+    const exhaustZ = halfL + 1.8;
     for (const side of [-1, 1]) {
-      pushGeo(chromeGeos, new THREE.CylinderGeometry(5.6, 6.6, 14, 10), side * exhaustSpacing, exhaustY, exhaustZ - 4.5, Math.PI / 2);
-      pushGeo(carbonGeos, new THREE.CylinderGeometry(4.3, 4.3, 3, 10), side * exhaustSpacing, exhaustY, exhaustZ + 1.4, Math.PI / 2);
-      pushGeo(pilotGeos, new THREE.TorusGeometry(3.6, 0.75, 6, 12), side * exhaustSpacing, exhaustY, exhaustZ + 2.6);
+      pushGeo(chromeGeos, new THREE.CylinderGeometry(5.8, 6.8, 15, 12), side * exhaustSpacing, exhaustY, exhaustZ - 4.5, Math.PI / 2);
+      pushGeo(carbonGeos, new THREE.CylinderGeometry(4.4, 4.4, 3.2, 12), side * exhaustSpacing, exhaustY, exhaustZ + 1.6, Math.PI / 2);
+      pushGeo(pilotGeos, new THREE.TorusGeometry(3.8, 0.85, 6, 14), side * exhaustSpacing, exhaustY, exhaustZ + 2.8);
     }
 
-    // Build merged chassis group (only 8 draw calls for the entire detailed car body!)
+    // Build merged chassis group (only 9 draw calls for the entire detailed car body!)
     const chassisGroup = new THREE.Group();
     chassisGroup.position.copy(c);
 
@@ -691,8 +735,8 @@ export class CarRenderer {
     this.bodyMeshGroup.add(chassisGroup);
 
     // Exhaust anchors for boost flames & particles
-    this.exhaustLocalLeft.set(c.x - exhaustSpacing, c.y + exhaustY, c.z + exhaustZ + 3);
-    this.exhaustLocalRight.set(c.x + exhaustSpacing, c.y + exhaustY, c.z + exhaustZ + 3);
+    this.exhaustLocalLeft.set(c.x - exhaustSpacing, c.y + exhaustY, c.z + exhaustZ + 3.2);
+    this.exhaustLocalRight.set(c.x + exhaustSpacing, c.y + exhaustY, c.z + exhaustZ + 3.2);
     this.boostFlameL.position.copy(this.exhaustLocalLeft);
     this.boostFlameR.position.copy(this.exhaustLocalRight);
 
@@ -712,26 +756,43 @@ export class CarRenderer {
     this.hitboxWireframe.renderOrder = 997;
     this.bodyMeshGroup.add(this.hitboxWireframe);
 
-    // 3. Detailed 4 Wheels (merged 5-spoke rim + tire = only 2 draw calls per wheel instead of 9!)
+    // 3. Authentic Chunky RL Wheels (bottom-aligned 1:1 to exact Bullet ground contact!)
+    this.frontVisualRadius = bodyIndex === 0 ? 16.0 : Math.max(spec.frontWheelRadius * 1.2, 15.2);
+    this.backVisualRadius = bodyIndex === 0 ? 18.8 : Math.max(spec.backWheelRadius * 1.2, 17.6);
+
     const buildWheelGeos = (rad: number, wheelW: number) => {
       const tireParts: THREE.BufferGeometry[] = [];
-      const tireCyl = new THREE.CylinderGeometry(rad, rad, wheelW, 14);
-      tireCyl.rotateZ(Math.PI / 2);
-      tireParts.push(tireCyl);
-      const dish = new THREE.CylinderGeometry(rad * 0.56, rad * 0.56, wheelW + 1.0, 12);
+      // Main chunky rubber barrel + slightly chamfered shoulder treads
+      const tireCore = new THREE.CylinderGeometry(rad, rad, wheelW * 0.78, 18);
+      tireCore.rotateZ(Math.PI / 2);
+      tireParts.push(tireCore);
+      for (const s of [-1, 1]) {
+        const shoulder = new THREE.CylinderGeometry(
+          s > 0 ? rad * 0.94 : rad,
+          s > 0 ? rad : rad * 0.94,
+          wheelW * 0.14,
+          18
+        );
+        shoulder.rotateZ(Math.PI / 2);
+        shoulder.translate(s * wheelW * 0.45, 0, 0);
+        tireParts.push(shoulder);
+      }
+      // Deep recessed inner brake drum
+      const dish = new THREE.CylinderGeometry(rad * 0.56, rad * 0.56, wheelW * 0.85, 14);
       dish.rotateZ(Math.PI / 2);
       tireParts.push(dish);
 
       const rimParts: THREE.BufferGeometry[] = [];
-      const rimBarrel = new THREE.CylinderGeometry(rad * 0.66, rad * 0.66, wheelW + 0.6, 12);
+      // Outer metallic lip + deep concave 5-spoke star alloy + center lug cap
+      const rimBarrel = new THREE.CylinderGeometry(rad * 0.67, rad * 0.67, wheelW + 0.5, 16);
       rimBarrel.rotateZ(Math.PI / 2);
       rimParts.push(rimBarrel);
       for (let s = 0; s < 5; s++) {
-        const spoke = new THREE.BoxGeometry(wheelW + 1.5, rad * 1.16, 2.5);
+        const spoke = new THREE.BoxGeometry(wheelW + 1.4, rad * 1.18, 2.8);
         spoke.rotateX((s * Math.PI) / 5);
         rimParts.push(spoke);
       }
-      const hub = new THREE.CylinderGeometry(rad * 0.22, rad * 0.22, wheelW + 2.0, 8);
+      const hub = new THREE.CylinderGeometry(rad * 0.24, rad * 0.24, wheelW + 2.2, 10);
       hub.rotateZ(Math.PI / 2);
       rimParts.push(hub);
 
@@ -741,8 +802,8 @@ export class CarRenderer {
       };
     };
 
-    const frontGeos = buildWheelGeos(spec.frontWheelRadius, 13.5);
-    const backGeos = buildWheelGeos(spec.backWheelRadius, 16.5);
+    const frontGeos = buildWheelGeos(this.frontVisualRadius, frontWheelW);
+    const backGeos = buildWheelGeos(this.backVisualRadius, backWheelW);
 
     for (let i = 0; i < 4; i++) {
       const isFront = i < 2;
@@ -759,17 +820,21 @@ export class CarRenderer {
       steerGroup.add(spinGroup);
 
       const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
+      const visOffset = isFront
+        ? this.frontVisualRadius - spec.frontWheelRadius
+        : this.backVisualRadius - spec.backWheelRadius;
       const localX = isLeft ? -offset[1] : offset[1];
-      const localY = offset[2] - 20;
+      const localY = offset[2] - 8 + visOffset;
       const localZ = -offset[0];
       steerGroup.position.set(localX, localY, localZ);
       this.bodyMeshGroup.add(steerGroup);
       this.wheelMeshes.push(steerGroup);
       this.wheelSpins.push(spinGroup);
 
-      const armGeo = new THREE.BoxGeometry(Math.abs(localX) * 0.85, 3.2, 4.2);
+      // Beefy sculpted suspension wishbone control arm
+      const armGeo = new THREE.BoxGeometry(Math.abs(localX) * 0.88, 3.6, 5.4);
       const arm = new THREE.Mesh(armGeo, armMat);
-      arm.position.set(localX * 0.5, localY + 4, localZ);
+      arm.position.set(localX * 0.5, localY + 2, localZ);
       this.bodyMeshGroup.add(arm);
       this.suspensionArms.push(arm);
     }
@@ -802,8 +867,9 @@ export class CarRenderer {
       .add(this.tmpPos);
 
     // Animate 4 wheels using exact live Bullet suspension lengths & steer angles
+    // Bottom of visual tire stays 1:1 locked to Bullet wheel contact point (no clipping, no floating!)
     const spec = CAR_BODIES[state.carBodyIndex] ?? CAR_BODIES[0];
-    this.wheelSpinAngle += (state.forwardSpeedUU / 14) * dt;
+    this.wheelSpinAngle += (state.forwardSpeedUU / Math.max(this.backVisualRadius, 12)) * dt;
 
     for (let i = 0; i < 4; i++) {
       const wMesh = this.wheelMeshes[i];
@@ -814,27 +880,31 @@ export class CarRenderer {
       const isLeft = i % 2 === 1;
       const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
       const wState = state.wheels[i];
+      const visRadiusLift = isFront
+        ? this.frontVisualRadius - spec.frontWheelRadius
+        : this.backVisualRadius - spec.backWheelRadius;
 
       const localX = isLeft ? -offset[1] : offset[1];
-      const localY = offset[2] - wState.suspensionLength;
+      const localY = offset[2] - wState.suspensionLength + visRadiusLift;
       const localZ = -offset[0];
       wMesh.position.set(localX, localY, localZ);
       wMesh.rotation.y = isFront ? -wState.steerAngle : 0;
       wSpin.rotation.x = -this.wheelSpinAngle;
 
       if (arm) {
-        arm.position.set(localX * 0.5, (offset[2] - 8 + localY) * 0.5, localZ);
-        arm.rotation.z = Math.atan2(localY - (offset[2] - 8), localX);
+        const innerAnchorY = offset[2] - 4.5;
+        arm.position.set(localX * 0.48, (innerAnchorY + localY) * 0.5, localZ);
+        arm.rotation.z = Math.atan2(localY - innerAnchorY, localX);
       }
 
       if (i === 2) {
         this.rearWheelWorldRight
-          .set(localX, localY - spec.backWheelRadius * 0.65, localZ)
+          .set(localX, localY - this.backVisualRadius * 0.72, localZ)
           .applyQuaternion(this.group.quaternion)
           .add(this.tmpPos);
       } else if (i === 3) {
         this.rearWheelWorldLeft
-          .set(localX, localY - spec.backWheelRadius * 0.65, localZ)
+          .set(localX, localY - this.backVisualRadius * 0.72, localZ)
           .applyQuaternion(this.group.quaternion)
           .add(this.tmpPos);
       }
@@ -845,19 +915,24 @@ export class CarRenderer {
       this.brakeLightMat.color.copy(braking ? this.brakeHotColor : this.brakeIdleColor);
     }
 
-    // Dual boost flames
+    // Smooth harmonic dual boost jet flames
     this.boostFlameL.visible = state.isBoosting;
     this.boostFlameR.visible = state.isBoosting;
     if (state.isBoosting) {
-      const pL = 0.85 + Math.random() * 0.36;
-      const pR = 0.85 + Math.random() * 0.36;
-      this.boostFlameL.scale.set(pL, pL, 0.85 + Math.random() * 0.55);
-      this.boostFlameR.scale.set(pR, pR, 0.85 + Math.random() * 0.55);
+      this.boostAnimTime += dt;
+      const w1 = Math.sin(this.boostAnimTime * 54);
+      const w2 = Math.cos(this.boostAnimTime * 89 + 1.1);
+      const rL = 0.94 + w1 * 0.08 + w2 * 0.05;
+      const rR = 0.94 - w1 * 0.08 + w2 * 0.05;
+      const lenL = 1.02 + w1 * 0.16 + w2 * 0.10;
+      const lenR = 1.02 - w1 * 0.14 + w2 * 0.12;
+      this.boostFlameL.scale.set(rL, rL, lenL);
+      this.boostFlameR.scale.set(rR, rR, lenR);
     }
 
-    // Grounded soft contact shadow directly under car when near turf
+    // Deep, crisp grounded contact shadow directly under car when near turf
     const heightAboveFloor = Math.max(0, state.carPosRL[2] - 17);
-    const shadowAlpha = Math.max(0, 0.78 * (1 - heightAboveFloor / 320));
+    const shadowAlpha = Math.max(0, 0.92 * (1 - heightAboveFloor / 360));
     this.contactShadow.visible = shadowAlpha > 0.03;
     if (this.contactShadow.visible) {
       this.contactShadow.position.set(this.tmpPos.x, 1.8, this.tmpPos.z);
@@ -939,7 +1014,7 @@ export class CarRenderer {
     this.exhaustWorldRight.copy(this.exhaustLocalRight).applyQuaternion(this.group.quaternion).add(this.tmpPos);
 
     const spec = CAR_BODIES[car.bodyIndex] ?? CAR_BODIES[0];
-    this.wheelSpinAngle += (car.forwardSpeedUU / 14) * dt;
+    this.wheelSpinAngle += (car.forwardSpeedUU / Math.max(this.backVisualRadius, 12)) * dt;
     for (let i = 0; i < 4; i++) {
       const wMesh = this.wheelMeshes[i];
       const wSpin = this.wheelSpins[i];
@@ -948,29 +1023,36 @@ export class CarRenderer {
       const isFront = i < 2;
       const isLeft = i % 2 === 1;
       const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
+      const visRadiusLift = isFront
+        ? this.frontVisualRadius - spec.frontWheelRadius
+        : this.backVisualRadius - spec.backWheelRadius;
       const localX = isLeft ? -offset[1] : offset[1];
-      const localY = offset[2] - car.wheelSusp[i];
+      const localY = offset[2] - car.wheelSusp[i] + visRadiusLift;
       const localZ = -offset[0];
       wMesh.position.set(localX, localY, localZ);
       wMesh.rotation.y = isFront ? -car.wheelSteer[i] : 0;
       wSpin.rotation.x = -this.wheelSpinAngle;
       if (arm) {
-        arm.position.set(localX * 0.5, (offset[2] - 8 + localY) * 0.5, localZ);
-        arm.rotation.z = Math.atan2(localY - (offset[2] - 8), localX);
+        const innerAnchorY = offset[2] - 4.5;
+        arm.position.set(localX * 0.48, (innerAnchorY + localY) * 0.5, localZ);
+        arm.rotation.z = Math.atan2(localY - innerAnchorY, localX);
       }
     }
 
     this.boostFlameL.visible = car.isBoosting;
     this.boostFlameR.visible = car.isBoosting;
     if (car.isBoosting) {
-      const pL = 0.85 + Math.random() * 0.36;
-      const pR = 0.85 + Math.random() * 0.36;
-      this.boostFlameL.scale.set(pL, pL, 0.85 + Math.random() * 0.55);
-      this.boostFlameR.scale.set(pR, pR, 0.85 + Math.random() * 0.55);
+      this.boostAnimTime += dt;
+      const w1 = Math.sin(this.boostAnimTime * 54);
+      const w2 = Math.cos(this.boostAnimTime * 89 + 1.1);
+      const rL = 0.94 + w1 * 0.08 + w2 * 0.05;
+      const rR = 0.94 - w1 * 0.08 + w2 * 0.05;
+      this.boostFlameL.scale.set(rL, rL, 1.02 + w1 * 0.16 + w2 * 0.10);
+      this.boostFlameR.scale.set(rR, rR, 1.02 - w1 * 0.14 + w2 * 0.12);
     }
 
     const heightAboveFloor = Math.max(0, car.posRL[2] - 17);
-    const shadowAlpha = Math.max(0, 0.78 * (1 - heightAboveFloor / 320));
+    const shadowAlpha = Math.max(0, 0.92 * (1 - heightAboveFloor / 360));
     this.contactShadow.visible = shadowAlpha > 0.03;
     if (this.contactShadow.visible) {
       this.contactShadow.position.set(this.tmpPos.x, 1.8, this.tmpPos.z);

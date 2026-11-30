@@ -468,14 +468,16 @@ export class CameraController {
     let fy = cfY - dotUF * uy;
     let fz = cfZ - dotUF * uz;
     const fLen = Math.hypot(fx, fy, fz);
-    if (fLen > 1e-5) {
+    if (fLen > 0.18) {
       fx /= fLen;
       fy /= fLen;
       fz /= fLen;
     } else {
-      fx = cfX;
-      fy = cfY;
-      fz = cfZ;
+      // Near-vertical pitch (e.g. mid-flip or nose straight up): hold current camera yaw instead of 180-deg whipping
+      rotToForward(inRot, this.tmpFwd);
+      fx = this.tmpFwd.x;
+      fy = this.tmpFwd.y;
+      fz = this.tmpFwd.z;
     }
 
     vecToRotSafe(fx, fy, fz, inRot.yaw, this.tmpRotA);
@@ -576,8 +578,8 @@ export class CameraController {
     const viewPitchUE = this.settings.angleDeg * DEG_TO_UE;
     const baseDist = this.settings.distance;
 
-    // 3. Air / Ground blend
-    const onGround = state.isOnGround && !state.isJumping;
+    // 3. Air / Ground blend (immediately release ground-heading lock when flipping in mid-air so Car Cam never whips 180 deg)
+    const onGround = state.isOnGround && !state.isJumping && !state.isFlipping;
     if (onGround && !this.wasOnGround) {
       this.groundNormal.x = state.groundNormalRL[0];
       this.groundNormal.y = state.groundNormalRL[1];
@@ -586,8 +588,11 @@ export class CameraController {
     this.wasOnGround = onGround;
     if (onGround) {
       this.airGroundBlend = Math.min(1.0, this.airGroundBlend + CAR_CAM.interpToGroundRate * dt);
+    } else if (state.isFlipping) {
+      this.airGroundBlend = 0.0;
     } else {
-      this.airGroundBlend = Math.max(0.0, this.airGroundBlend - CAR_CAM.interpToAirRate * dt);
+      const airRate = state.carUpRL[2] < 0.45 ? CAR_CAM.interpToAirRate * 4.0 : CAR_CAM.interpToAirRate;
+      this.airGroundBlend = Math.max(0.0, this.airGroundBlend - airRate * dt);
     }
 
     // 4. Focus world offset (Ball Cam is world Z-up with zero lag; Car Cam tilts with car up on ground)

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import { RL_CONST } from './physics/constants';
-import { RocketSimClient, CarControlsInput } from './physics/simClient';
+import { RocketSimClient, CarControlsInput, SimSnapshot } from './physics/simClient';
 import { InputManager } from './input/inputManager';
 import {
   KeybindMap,
@@ -307,6 +307,8 @@ async function bootstrap(): Promise<void> {
   let lastHitTickSeen = 0;
   let prevHasJumped = false;
   let prevHasSecond = false;
+  let prevOnGround = true;
+  const prevCarVelRL: [number, number, number] = [0, 0, 0];
   let prevSupersonic = false;
   let prevGoalTeam = -1;
   let prevMatchPhase = 'lobby';
@@ -315,6 +317,206 @@ async function bootstrap(): Promise<void> {
   let cachedEnvMap: THREE.Texture | null = stadiumEnvMap;
   let activeEnvMap: THREE.Texture | null = stadiumEnvMap;
   const currentEnvMapRef = () => activeEnvMap;
+
+  // Zero-GC fixed-timestep render interpolation (120Hz physics -> silky-smooth 60/75/120/144Hz flips!)
+  const interpMat = new THREE.Matrix4();
+  const currCarQuat = new THREE.Quaternion();
+  const currBallQuat = new THREE.Quaternion();
+  const tmpCarQuat = new THREE.Quaternion();
+  const tmpBallQuat = new THREE.Quaternion();
+
+  const basisRLToQuat = (
+    fwd: [number, number, number],
+    right: [number, number, number],
+    up: [number, number, number],
+    outQ: THREE.Quaternion
+  ) => {
+    interpMat.set(
+      fwd[0], right[0], up[0], 0,
+      fwd[1], right[1], up[1], 0,
+      fwd[2], right[2], up[2], 0,
+      0, 0, 0, 1
+    );
+    outQ.setFromRotationMatrix(interpMat);
+  };
+
+  const quatToBasisRL = (
+    q: THREE.Quaternion,
+    fwd: [number, number, number],
+    right: [number, number, number],
+    up: [number, number, number]
+  ) => {
+    interpMat.makeRotationFromQuaternion(q);
+    const e = interpMat.elements;
+    fwd[0] = e[0]; fwd[1] = e[1]; fwd[2] = e[2];
+    right[0] = e[4]; right[1] = e[5]; right[2] = e[6];
+    up[0] = e[8]; up[1] = e[9]; up[2] = e[10];
+  };
+
+  const prevPose = {
+    valid: false,
+    carPos: [0, 0, 0] as [number, number, number],
+    carQuat: new THREE.Quaternion(),
+    ballPos: [0, 0, 0] as [number, number, number],
+    ballQuat: new THREE.Quaternion(),
+    wheelSusp: [0, 0, 0, 0],
+    wheelSteer: [0, 0, 0, 0],
+  };
+
+  const capturePrevPose = (s: SimSnapshot) => {
+    prevPose.valid = true;
+    prevPose.carPos[0] = s.carPosRL[0];
+    prevPose.carPos[1] = s.carPosRL[1];
+    prevPose.carPos[2] = s.carPosRL[2];
+    basisRLToQuat(s.carFwdRL, s.carRightRL, s.carUpRL, prevPose.carQuat);
+    prevPose.ballPos[0] = s.ballPosRL[0];
+    prevPose.ballPos[1] = s.ballPosRL[1];
+    prevPose.ballPos[2] = s.ballPosRL[2];
+    basisRLToQuat(s.ballFwdRL, s.ballRightRL, s.ballUpRL, prevPose.ballQuat);
+    for (let i = 0; i < 4; i++) {
+      prevPose.wheelSusp[i] = s.wheels[i].suspensionLength;
+      prevPose.wheelSteer[i] = s.wheels[i].steerAngle;
+    }
+  };
+
+  // Reusable interpolated snapshot (allocated once; mutated in-place per frame!)
+  const renderSnap: SimSnapshot = {
+    ...sim.state,
+    carPosRL: [...sim.state.carPosRL] as [number, number, number],
+    carFwdRL: [...sim.state.carFwdRL] as [number, number, number],
+    carRightRL: [...sim.state.carRightRL] as [number, number, number],
+    carUpRL: [...sim.state.carUpRL] as [number, number, number],
+    ballPosRL: [...sim.state.ballPosRL] as [number, number, number],
+    ballFwdRL: [...sim.state.ballFwdRL] as [number, number, number],
+    ballRightRL: [...sim.state.ballRightRL] as [number, number, number],
+    ballUpRL: [...sim.state.ballUpRL] as [number, number, number],
+    wheels: sim.state.wheels.map((w) => ({
+      ...w,
+      hardPointRL: [...w.hardPointRL] as [number, number, number],
+      contactPointRL: [...w.contactPointRL] as [number, number, number],
+    })) as SimSnapshot['wheels'],
+  };
+
+  const buildInterpolatedRenderState = (curr: SimSnapshot, alpha: number): SimSnapshot => {
+    renderSnap.tickCount = curr.tickCount;
+    renderSnap.carVelRL = curr.carVelRL;
+    renderSnap.carAngVelRL = curr.carAngVelRL;
+    renderSnap.carBoost = curr.carBoost;
+    renderSnap.isOnGround = curr.isOnGround;
+    renderSnap.isSupersonic = curr.isSupersonic;
+    renderSnap.isBoosting = curr.isBoosting;
+    renderSnap.isJumping = curr.isJumping;
+    renderSnap.hasJumped = curr.hasJumped;
+    renderSnap.hasDoubleJumped = curr.hasDoubleJumped;
+    renderSnap.hasFlipped = curr.hasFlipped;
+    renderSnap.isFlipping = curr.isFlipping;
+    renderSnap.handbrakeVal = curr.handbrakeVal;
+    renderSnap.worldContact = curr.worldContact;
+    renderSnap.isDemoed = curr.isDemoed;
+    renderSnap.demoRespawnTimer = curr.demoRespawnTimer;
+    renderSnap.carBodyIndex = curr.carBodyIndex;
+    renderSnap.forwardSpeedUU = curr.forwardSpeedUU;
+    renderSnap.groundNormalRL = curr.groundNormalRL;
+    renderSnap.ballVelRL = curr.ballVelRL;
+    renderSnap.ballAngVelRL = curr.ballAngVelRL;
+    renderSnap.lastBallHitTick = curr.lastBallHitTick;
+    renderSnap.lastBallHitRelPosRL = curr.lastBallHitRelPosRL;
+    renderSnap.lastBallHitExtraVel = curr.lastBallHitExtraVel;
+    renderSnap.goalScoredTeam = curr.goalScoredTeam;
+    renderSnap.goalSpeedKmh = curr.goalSpeedKmh;
+    renderSnap.ballExploded = curr.ballExploded;
+    renderSnap.goalExplosionActive = curr.goalExplosionActive;
+    renderSnap.goalExplosionOriginRL = curr.goalExplosionOriginRL;
+    renderSnap.goalExplosionRadius = curr.goalExplosionRadius;
+    renderSnap.goalExplosionLifeTime = curr.goalExplosionLifeTime;
+    renderSnap.goalExplosionHitCar = curr.goalExplosionHitCar;
+    renderSnap.postGoalTicks = curr.postGoalTicks;
+    renderSnap.postGoalTimeDilation = curr.postGoalTimeDilation;
+    renderSnap.boostPads = curr.boostPads;
+    renderSnap.carCount = curr.carCount;
+    renderSnap.cars = curr.cars;
+
+    const useInterp = prevPose.valid && alpha < 0.999 && !curr.isDemoed;
+    let carA = 1.0;
+    let ballA = 1.0;
+    if (useInterp) {
+      const cdx = curr.carPosRL[0] - prevPose.carPos[0];
+      const cdy = curr.carPosRL[1] - prevPose.carPos[1];
+      const cdz = curr.carPosRL[2] - prevPose.carPos[2];
+      if (cdx * cdx + cdy * cdy + cdz * cdz < 340 * 340) carA = alpha;
+
+      const bdx = curr.ballPosRL[0] - prevPose.ballPos[0];
+      const bdy = curr.ballPosRL[1] - prevPose.ballPos[1];
+      const bdz = curr.ballPosRL[2] - prevPose.ballPos[2];
+      if (!curr.ballExploded && bdx * bdx + bdy * bdy + bdz * bdz < 500 * 500) ballA = alpha;
+    }
+
+    if (carA < 0.999) {
+      const inv = 1 - carA;
+      renderSnap.carPosRL[0] = prevPose.carPos[0] * inv + curr.carPosRL[0] * carA;
+      renderSnap.carPosRL[1] = prevPose.carPos[1] * inv + curr.carPosRL[1] * carA;
+      renderSnap.carPosRL[2] = prevPose.carPos[2] * inv + curr.carPosRL[2] * carA;
+      basisRLToQuat(curr.carFwdRL, curr.carRightRL, curr.carUpRL, currCarQuat);
+      tmpCarQuat.copy(prevPose.carQuat).slerp(currCarQuat, carA);
+      quatToBasisRL(tmpCarQuat, renderSnap.carFwdRL, renderSnap.carRightRL, renderSnap.carUpRL);
+      for (let i = 0; i < 4; i++) {
+        const wOut = renderSnap.wheels[i];
+        const wCur = curr.wheels[i];
+        wOut.inContact = wCur.inContact;
+        wOut.suspensionLength = prevPose.wheelSusp[i] * inv + wCur.suspensionLength * carA;
+        wOut.steerAngle = prevPose.wheelSteer[i] * inv + wCur.steerAngle * carA;
+        wOut.hardPointRL = wCur.hardPointRL;
+        wOut.contactPointRL = wCur.contactPointRL;
+      }
+    } else {
+      renderSnap.carPosRL[0] = curr.carPosRL[0];
+      renderSnap.carPosRL[1] = curr.carPosRL[1];
+      renderSnap.carPosRL[2] = curr.carPosRL[2];
+      renderSnap.carFwdRL[0] = curr.carFwdRL[0];
+      renderSnap.carFwdRL[1] = curr.carFwdRL[1];
+      renderSnap.carFwdRL[2] = curr.carFwdRL[2];
+      renderSnap.carRightRL[0] = curr.carRightRL[0];
+      renderSnap.carRightRL[1] = curr.carRightRL[1];
+      renderSnap.carRightRL[2] = curr.carRightRL[2];
+      renderSnap.carUpRL[0] = curr.carUpRL[0];
+      renderSnap.carUpRL[1] = curr.carUpRL[1];
+      renderSnap.carUpRL[2] = curr.carUpRL[2];
+      for (let i = 0; i < 4; i++) {
+        const wOut = renderSnap.wheels[i];
+        const wCur = curr.wheels[i];
+        wOut.inContact = wCur.inContact;
+        wOut.suspensionLength = wCur.suspensionLength;
+        wOut.steerAngle = wCur.steerAngle;
+        wOut.hardPointRL = wCur.hardPointRL;
+        wOut.contactPointRL = wCur.contactPointRL;
+      }
+    }
+
+    if (ballA < 0.999) {
+      const inv = 1 - ballA;
+      renderSnap.ballPosRL[0] = prevPose.ballPos[0] * inv + curr.ballPosRL[0] * ballA;
+      renderSnap.ballPosRL[1] = prevPose.ballPos[1] * inv + curr.ballPosRL[1] * ballA;
+      renderSnap.ballPosRL[2] = prevPose.ballPos[2] * inv + curr.ballPosRL[2] * ballA;
+      basisRLToQuat(curr.ballFwdRL, curr.ballRightRL, curr.ballUpRL, currBallQuat);
+      tmpBallQuat.copy(prevPose.ballQuat).slerp(currBallQuat, ballA);
+      quatToBasisRL(tmpBallQuat, renderSnap.ballFwdRL, renderSnap.ballRightRL, renderSnap.ballUpRL);
+    } else {
+      renderSnap.ballPosRL[0] = curr.ballPosRL[0];
+      renderSnap.ballPosRL[1] = curr.ballPosRL[1];
+      renderSnap.ballPosRL[2] = curr.ballPosRL[2];
+      renderSnap.ballFwdRL[0] = curr.ballFwdRL[0];
+      renderSnap.ballFwdRL[1] = curr.ballFwdRL[1];
+      renderSnap.ballFwdRL[2] = curr.ballFwdRL[2];
+      renderSnap.ballRightRL[0] = curr.ballRightRL[0];
+      renderSnap.ballRightRL[1] = curr.ballRightRL[1];
+      renderSnap.ballRightRL[2] = curr.ballRightRL[2];
+      renderSnap.ballUpRL[0] = curr.ballUpRL[0];
+      renderSnap.ballUpRL[1] = curr.ballUpRL[1];
+      renderSnap.ballUpRL[2] = curr.ballUpRL[2];
+    }
+
+    return renderSnap;
+  };
 
   const defaultPersisted: PersistedLabSettingsV1 = {
     version: 1,
@@ -459,6 +661,10 @@ async function bootstrap(): Promise<void> {
     if (online?.isInMatch) return;
     prevGoalTeam = -1;
     prevSupersonic = false;
+    prevHasJumped = false;
+    prevHasSecond = false;
+    prevOnGround = true;
+    prevPose.valid = false;
     sim.resetKickoff(preset);
     vfxManager.clearTrails();
     carRenderer.update(sim.state, cameraController.ballCam, 0, false);
@@ -469,6 +675,7 @@ async function bootstrap(): Promise<void> {
   const triggerFreeplayAction = (actionId: number) => {
     if (online?.isInMatch) return;
     prevGoalTeam = -1;
+    prevPose.valid = false;
     sim.freeplayAction(actionId);
     ballRenderer.update(sim.state, 0);
     if (actionId === 5 || actionId === 6) {
@@ -808,6 +1015,7 @@ async function bootstrap(): Promise<void> {
           handbrake: ctrl.handbrake ?? false,
         });
       }
+      prevPose.valid = false;
       sim.step(ticks);
     },
     stats: () => ({ ...perfStats }),
@@ -888,23 +1096,46 @@ async function bootstrap(): Promise<void> {
     const simPaused = !isOnlineMatch && (drawer.isOpen || onlineModal.isOpen);
     const worldDt = simPaused ? 0 : rawDt * effectiveTimeScale * slomo;
 
+    let usedLocalSim = false;
+    let sawJumpBurstThisFrame = false;
+    let sawSecondBurstThisFrame = false;
+
+    const recordStepJumpEvents = () => {
+      const cur = sim.state;
+      if (cur.hasJumped && !prevHasJumped) {
+        sawJumpBurstThisFrame = true;
+      }
+      const curSecond = cur.hasDoubleJumped || cur.hasFlipped;
+      if (curSecond && !prevHasSecond) {
+        sawSecondBurstThisFrame = true;
+      }
+      prevHasJumped = cur.hasJumped;
+      prevHasSecond = curSecond;
+    };
+
+    const fillLatched = (jumpVal: boolean) => {
+      latchedControls.throttle = controls.throttle;
+      latchedControls.steer = controls.steer;
+      latchedControls.pitch = controls.pitch;
+      latchedControls.yaw = controls.yaw;
+      latchedControls.roll = controls.roll;
+      latchedControls.jump = jumpVal;
+      latchedControls.boost = controls.boost;
+      latchedControls.handbrake = controls.handbrake;
+    };
+
     let prevSnap: ReturnType<typeof online.tickRemoteClient> = null;
     if (isRemoteClient && online.roomState && online.roomState.phase !== 'lobby') {
+      prevPose.valid = false;
       // Guest (WebRTC P2P or Dedicated WS): send 60Hz binary inputs & hydrate interpolated state
-      if (input.hasJumpLatch()) {
-        latchedControls.throttle = controls.throttle;
-        latchedControls.steer = controls.steer;
-        latchedControls.pitch = controls.pitch;
-        latchedControls.yaw = controls.yaw;
-        latchedControls.roll = controls.roll;
-        latchedControls.jump = true;
-        latchedControls.boost = controls.boost;
-        latchedControls.handbrake = controls.handbrake;
+      if (input.hasJumpQueue()) {
+        const jVal = input.shiftJumpTickOverride();
+        fillLatched(jVal ?? controls.jump);
         prevSnap = online.tickRemoteClient(latchedControls, input.airPitchSafetyActive, sim.state, now);
-        input.consumeJumpLatch();
       } else {
         prevSnap = online.tickRemoteClient(controls, input.airPitchSafetyActive, sim.state, now);
       }
+      recordStepJumpEvents();
       if (prevSnap && prevSnap.phase === 'countdown' && prevRemoteSnapPhase !== 'countdown') {
         vfxManager.clearTrails();
         ballRenderer.update(sim.state, 0);
@@ -912,58 +1143,67 @@ async function bootstrap(): Promise<void> {
       }
       if (prevSnap) prevRemoteSnapPhase = prevSnap.phase;
     } else if (online.mode === 'p2p_host' && online.roomState && online.roomState.phase !== 'lobby') {
+      usedLocalSim = true;
       // Authoritative WebRTC P2P Host: run 120Hz RocketSim match + broadcast 60Hz binary snapshots
       accumulator += worldDt;
       const maxStepsPerFrame = 10;
       const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
       if (steps > 0) {
-        if (input.hasJumpLatch()) {
-          latchedControls.throttle = controls.throttle;
-          latchedControls.steer = controls.steer;
-          latchedControls.pitch = controls.pitch;
-          latchedControls.yaw = controls.yaw;
-          latchedControls.roll = controls.roll;
-          latchedControls.jump = true;
-          latchedControls.boost = controls.boost;
-          latchedControls.handbrake = controls.handbrake;
-          online.stepHostMatch(1, rawDt, latchedControls, input.airPitchSafetyActive, now);
-          input.consumeJumpLatch();
-          if (steps > 1) {
-            online.stepHostMatch(steps - 1, 0, controls, input.airPitchSafetyActive, now);
+        if (input.hasJumpQueue()) {
+          for (let s = 0; s < steps; s++) {
+            if (s === steps - 1) capturePrevPose(sim.state);
+            const jOverride = input.shiftJumpTickOverride();
+            if (jOverride !== undefined) {
+              fillLatched(jOverride);
+              online.stepHostMatch(1, s === 0 ? rawDt : 0, latchedControls, input.airPitchSafetyActive, now);
+            } else {
+              online.stepHostMatch(1, s === 0 ? rawDt : 0, controls, input.airPitchSafetyActive, now);
+            }
+            recordStepJumpEvents();
           }
         } else {
-          online.stepHostMatch(steps, rawDt, controls, input.airPitchSafetyActive, now);
+          if (steps > 1) {
+            online.stepHostMatch(steps - 1, rawDt, controls, input.airPitchSafetyActive, now);
+            recordStepJumpEvents();
+          }
+          capturePrevPose(sim.state);
+          online.stepHostMatch(1, steps === 1 ? rawDt : 0, controls, input.airPitchSafetyActive, now);
+          recordStepJumpEvents();
         }
         accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
       } else {
         online.stepHostMatch(0, rawDt, controls, input.airPitchSafetyActive, now);
       }
     } else if (!simPaused) {
-      // Single-player Free Play (100% original 120Hz loop)
+      usedLocalSim = true;
+      // Single-player Free Play (120Hz authoritative Bullet/RocketSim with sub-frame jump edge queue)
       sim.setAirPitchSafety(input.airPitchSafetyActive);
       accumulator += worldDt;
       const maxStepsPerFrame = 10;
       const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
       if (steps > 0) {
-        if (input.hasJumpLatch()) {
-          latchedControls.throttle = controls.throttle;
-          latchedControls.steer = controls.steer;
-          latchedControls.pitch = controls.pitch;
-          latchedControls.yaw = controls.yaw;
-          latchedControls.roll = controls.roll;
-          latchedControls.jump = true;
-          latchedControls.boost = controls.boost;
-          latchedControls.handbrake = controls.handbrake;
-          sim.setControls(latchedControls);
-          sim.step(1);
-          input.consumeJumpLatch();
-          if (steps > 1) {
-            sim.setControls(controls);
-            sim.step(steps - 1);
+        if (input.hasJumpQueue()) {
+          for (let s = 0; s < steps; s++) {
+            if (s === steps - 1) capturePrevPose(sim.state);
+            const jOverride = input.shiftJumpTickOverride();
+            if (jOverride !== undefined) {
+              fillLatched(jOverride);
+              sim.setControls(latchedControls);
+            } else {
+              sim.setControls(controls);
+            }
+            sim.step(1);
+            recordStepJumpEvents();
           }
         } else {
           sim.setControls(controls);
-          sim.step(steps);
+          if (steps > 1) {
+            sim.step(steps - 1);
+            recordStepJumpEvents();
+          }
+          capturePrevPose(sim.state);
+          sim.step(1);
+          recordStepJumpEvents();
         }
         accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
       }
@@ -987,20 +1227,31 @@ async function bootstrap(): Promise<void> {
           cameraController.triggerShake(intensity * 6.5);
         }
       }
-      if (st.hasJumped && !prevHasJumped) {
+      if (sawJumpBurstThisFrame) {
         sound.playJump(false);
+        vfxManager.triggerJumpBurst(st, false);
       }
-      const hasSecond = st.hasDoubleJumped || st.hasFlipped;
-      if (hasSecond && !prevHasSecond) {
+      if (sawSecondBurstThisFrame) {
         sound.playJump(true);
+        vfxManager.triggerJumpBurst(st, true);
+      }
+      if (st.isOnGround && !prevOnGround && !st.isDemoed) {
+        const gn = st.groundNormalRL;
+        const impactSpd = -(prevCarVelRL[0] * gn[0] + prevCarVelRL[1] * gn[1] + prevCarVelRL[2] * gn[2]);
+        if (impactSpd > 165) {
+          vfxManager.triggerLandingDust(st, impactSpd);
+        }
       }
       if (st.isSupersonic && !prevSupersonic) {
         sound.playSupersonicBoom();
+        vfxManager.triggerSupersonicBurst(st);
       }
       sound.setBoosting(st.isBoosting && !st.isDemoed);
-      prevHasJumped = st.hasJumped;
-      prevHasSecond = hasSecond;
       prevSupersonic = st.isSupersonic;
+      prevOnGround = st.isOnGround;
+      prevCarVelRL[0] = st.carVelRL[0];
+      prevCarVelRL[1] = st.carVelRL[1];
+      prevCarVelRL[2] = st.carVelRL[2];
 
       // Kickoff 3-2-1-GO audio cue in online matches
       if (isOnlineMatch && online.roomState) {
@@ -1033,11 +1284,15 @@ async function bootstrap(): Promise<void> {
     }
     const simMs = performance.now() - tSim0;
 
+    // Interpolate pose between prevTick and currTick for butter-smooth 60/75/120/144Hz flips!
+    const alpha = usedLocalSim && !simPaused ? Math.min(1, Math.max(0, accumulator / RL_CONST.DT)) : 1.0;
+    const renderSt = usedLocalSim ? buildInterpolatedRenderState(st, alpha) : st;
+
     const isBraking =
       controls.throttle < -0.05 && (st.forwardSpeedUU > 30 || controls.throttle < -0.5);
 
     const tRen0 = performance.now();
-    carRenderer.update(st, cameraController.ballCam, worldDt, isBraking);
+    carRenderer.update(renderSt, cameraController.ballCam, worldDt, isBraking);
 
     // Update remote multiplayer cars + floating 3D team nameplates (zero overhead in Free Play!)
     const localSlot = isOnlineActive ? (online.roomState?.yourSlot ?? 0) : 0;
@@ -1060,9 +1315,9 @@ async function bootstrap(): Promise<void> {
       remoteCarRenderers[i].setVisible(false);
     }
 
-    ballRenderer.update(st, simPaused ? 0 : rawDt);
+    ballRenderer.update(renderSt, simPaused ? 0 : rawDt);
     arenaRenderer.updateBoostPads(st.boostPads, worldDt);
-    vfxManager.update(st, carRenderer, worldDt);
+    vfxManager.update(renderSt, carRenderer, worldDt);
 
     // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)
     if (vfxManager.goalFlashIntensity > 0.05) {
@@ -1089,7 +1344,7 @@ async function bootstrap(): Promise<void> {
 
     // Camera follow & shake use dilated worldDt; camera swivel uses real rawDt (RL MR-6.6)
     cameraController.update(
-      st,
+      renderSt,
       camera,
       simPaused ? 0 : worldDt,
       input.swivelX,

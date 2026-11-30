@@ -45,8 +45,10 @@ struct CarState : public PhysState {
 	// Forward flip will have positive Y
 	Vec flipRelTorque = { 0, 0, 0 };
 
-	float jumpTime = 0; // When currently jumping, the time since we started jumping, else 0
-	float flipTime = 0; // When currently flipping, the time since we started flipping, else 0
+	float jumpTime = 0; // When currently jumping, time since jump started; after jump ends, time since jump ended
+	bool jumpReleased = false; // True once jump button has been released during current jump
+	float flipTime = 0; // Time active in current flip (or since flip started)
+	float dodgePitchLockTime = 0; // 0.3s extra pitch lock after landing mid-flip (wavedash)
 
 	// True during a flip (not an auto-flip, and not after a flip)
 	bool isFlipping = false;
@@ -197,17 +199,12 @@ public:
 	// The car's position at the start of the tick (UU), matching UE3 Actor.Location (1 tick behind post-step COM)
 	Vec _startPos = { 0,0,0 };
 
-	// The game's jump bookkeeping (Car_TA bJumped, bDoubleJumped, its cached bOnGround, and how long the jump has been inactive)
-	bool _gameJumped = false, _gameDoubleJumped = false, _gameOnGround = false, _jumpHoldBroken = false;
-	float _jumpInactiveTime = 0;
-
 	// Per-body Ackermann-adjusted steering curves computed from exact wheelbase and front track
 	LinearPieceCurve _steerCurve = RLConst::STEER_ANGLE_FROM_SPEED_CURVE;
 	LinearPieceCurve _powerslideSteerCurve = RLConst::POWERSLIDE_STEER_ANGLE_FROM_SPEED_CURVE;
 
-	// Last tick's wheels in contact with the world, and the sum of their contact normals
-	int _prevWorldWheels = 0;
-	btVector3 _prevWorldWheelNormalSum = { 0,0,0 };
+	// Input throttle after Car_TA.SetVehicleInput ground-boost override
+	float _inputThrottle = 0;
 
 	// The arena tick on which this car was demolished by another car, and that car's id
 	uint64_t _demoTick = UINT64_MAX;
@@ -240,17 +237,16 @@ public:
 	~Car() {}
 
 private:
-	void _UpdateHandbrakeAndSteering(float tickTime, float absForwardSpeed_UU);
-	void _UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsInContact, float forwardSpeed_UU,
-		int prevWorldWheels, const btVector3& prevWorldWheelNormalSum, float inputThrottle, float rawInputThrottle);
+	void _UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsInContact, float forwardSpeed_UU);
+	void _UpdateStickyForce(float forwardSpeed_UU);
 	void _UpdateBoost(float tickTime, const MutatorConfig& mutatorConfig, float forwardSpeed_UU);
-	void _StartJump(const MutatorConfig& mutatorConfig);
 	void _UpdateJump(float tickTime, const MutatorConfig& mutatorConfig, bool jumpPressed);
-	void _UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, bool doAirControl, float rawPitch, float pitchLockRestartTime);
+	void _UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, bool updateAirControl, float rawPitch);
 	void _UpdateDoubleJumpOrFlip(float tickTime, const MutatorConfig& mutatorConfig, bool jumpPressed, float forwardSpeed_UU, float rawPitch);
-	float _GetFlipRestartTime(float tickTime) const;
+	void _UpdateFlipTime(float tickTime);
 	void _UpdateAutoFlip(float tickTime, const MutatorConfig& mutatorConfig, bool jumpPressed);
-	void _UpdateAutoRoll(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsInContact, const btVector3& wheelNormalSum);
+	void _UpdateAutoFlipTorque(float tickTime);
+	void _UpdateAutoRoll(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsOnWorld);
 
 	Car() {}
 };

@@ -60,10 +60,11 @@ export class InputManager {
   private boundKeyCodes = new Set<string>();
   private boundMouseButtons = new Set<number>();
 
-  // Sub-frame jump latch (RL FUN_140f1c190 / Controls Audit C-6):
-  // Ensures rapid jump double-taps (< 1 render frame) during speedflips are never dropped,
-  // and clears after 1 physics tick so short taps are not stretched at 60 FPS.
-  private jumpPressLatch = false;
+  // Sub-frame jump edge queue (RL FUN_140f1c190 / Controls Audit C-6):
+  // Records exact release/press transitions occurring between render frames so rapid double-taps
+  // (< 16.6ms at 60 FPS) during speedflips, walldashes, and zapdashes ALWAYS deliver a clean
+  // false -> true edge to the 120Hz physics engine and short taps are never stretched.
+  private jumpTickQueue: boolean[] = [];
   // Sub-frame edge action latch so fast taps on Ball Cam (F/C), Reset (R), etc. never drop between frames
   private pendingEdgeActions = new Set<ActionId>();
 
@@ -143,20 +144,42 @@ export class InputManager {
   flushInputs(): void {
     this.keys.clear();
     this.mouseButtons.clear();
-    this.jumpPressLatch = false;
+    this.jumpTickQueue.length = 0;
     this.pendingEdgeActions.clear();
     for (const def of ACTION_DEFS) {
       this.prevActionPressed[def.id] = false;
     }
   }
 
-  // Returns true if a sub-frame jump tap occurred since the last physics tick, and consumes the latch
+  private pushJumpEdge(pressed: boolean): void {
+    const q = this.jumpTickQueue;
+    if (q.length > 0 && q[q.length - 1] === pressed) return;
+    if (q.length >= 4) q.shift();
+    q.push(pressed);
+  }
+
+  private isAnyKbmJumpHeld(): boolean {
+    const s = this.keybinds.jump;
+    return this.readKbmToken(s.kbmPrimary) > 0.5 || this.readKbmToken(s.kbmSecondary) > 0.5;
+  }
+
+  // Returns true if sub-frame jump transitions are queued for the next 120Hz physics ticks
+  hasJumpQueue(): boolean {
+    return this.jumpTickQueue.length > 0;
+  }
+
+  // Pops the next sub-frame jump state (true = press, false = release) for one 120Hz tick
+  shiftJumpTickOverride(): boolean | undefined {
+    return this.jumpTickQueue.shift();
+  }
+
+  // Backwards-compatible helpers for online remote client polling
   hasJumpLatch(): boolean {
-    return this.jumpPressLatch;
+    return this.jumpTickQueue.includes(true);
   }
 
   consumeJumpLatch(): void {
-    this.jumpPressLatch = false;
+    this.jumpTickQueue.length = 0;
   }
 
   // Interactive key / mouse / gamepad rebind capture mode (Esc cancels without closing drawer!)
@@ -276,7 +299,7 @@ export class InputManager {
 
   private latchEdgeActionsForToken(token: InputToken): void {
     if (this.tokenMatchesAction('jump', token)) {
-      this.jumpPressLatch = true;
+      this.pushJumpEdge(true);
     }
     const edgeIds: readonly ActionId[] = [
       'ballCam',
@@ -331,13 +354,22 @@ export class InputManager {
     });
 
     window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
+      const wasHeld = this.keys.delete(e.code);
+      if (
+        wasHeld &&
+        !this.isCapturing &&
+        !this.controlsLocked &&
+        this.tokenMatchesAction('jump', { kind: 'key', code: e.code }) &&
+        !this.isAnyKbmJumpHeld()
+      ) {
+        this.pushJumpEdge(false);
+      }
     });
 
     window.addEventListener('blur', () => {
       this.keys.clear();
       this.mouseButtons.clear();
-      this.jumpPressLatch = false;
+      this.jumpTickQueue.length = 0;
       this.pendingEdgeActions.clear();
     });
 
@@ -360,7 +392,19 @@ export class InputManager {
     });
 
     window.addEventListener('mouseup', (e) => {
-      this.mouseButtons.delete(e.button);
+      const wasHeld = this.mouseButtons.delete(e.button);
+      if (
+        wasHeld &&
+        !this.isCapturing &&
+        !this.controlsLocked &&
+        this.settings.mouseButtonsEnabled &&
+        e.button >= 0 &&
+        e.button <= 4 &&
+        this.tokenMatchesAction('jump', { kind: 'mouse', button: e.button as 0 | 1 | 2 | 3 | 4 }) &&
+        !this.isAnyKbmJumpHeld()
+      ) {
+        this.pushJumpEdge(false);
+      }
     });
 
     this.canvas.addEventListener('contextmenu', (e) => {

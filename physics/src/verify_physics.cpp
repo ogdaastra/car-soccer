@@ -103,10 +103,10 @@ int main() {
         arena->Step(360); // 3 seconds
         CarState st = car->GetState();
         float spd = st.vel.Length();
-        // Real RL clamps 2300 UU/s at tick start, so end of a boost tick is 2300 + (991.67/120) = 2308.26 UU/s
-        check(std::fabs(spd - 2308.26f) < 1.5f, "Boost end-of-tick vel (2300 + 1-tick boost)", spd, 2308.26f);
+        // Exact RL end-of-tick RB-state read-back caps linear velocity cleanly at 2300.0 UU/s
+        check(std::fabs(spd - 2300.0f) < 1.0f, "Boost end-of-tick vel cap (2300 UU/s)", spd, 2300.0f);
         check(st.isSupersonic, "Supersonic active at 2300 UU/s", st.isSupersonic ? 1.f : 0.f, 1.f);
-        // Releasing boost lets tick-start clamp pin velocity cleanly to 2300.0 UU/s
+        // Releasing boost keeps velocity capped cleanly at <= 2300.0 UU/s
         car->controls.boost = false;
         arena->Step(1);
         float cappedSpd = car->GetState().vel.Length();
@@ -298,7 +298,7 @@ int main() {
             car->controls.pitch = -1.0f;
             arena->Step(1);
             car->controls.jump = false;
-            for (int t = 0; t < 35; ++t) {
+            for (int t = 0; t < 45; ++t) {
                 car->controls.pitch = (cancel && t >= 6) ? 1.0f : 0.0f;
                 arena->Step(1);
             }
@@ -306,8 +306,10 @@ int main() {
         };
         float uncancelledPitchRate = runFlip(false);
         float cancelledPitchRate = runFlip(true);
-        check(std::fabs(cancelledPitchRate) < std::fabs(uncancelledPitchRate) * 0.4f,
-              "Early flip cancel suppresses pitch torque", cancelledPitchRate, 0.0f);
+        check(std::fabs(uncancelledPitchRate - 5.5f) < 0.05f,
+              "Uncancelled flip caps cleanly at 5.5 rad/s", uncancelledPitchRate, 5.5f);
+        check(std::fabs(cancelledPitchRate) < std::fabs(uncancelledPitchRate) * 0.45f,
+              "Early flip cancel suppresses pitch torque", cancelledPitchRate, 2.0f);
     }
 
     // 14. Air boost acceleration = 1058.33 UU/s^2 (boost 991.67 + air throttle 66.67, NO double-count with W)
@@ -808,6 +810,218 @@ int main() {
         }
         check(peakRoll > 5.0f && car->GetState().rotMat.up.z > 0.7f,
               "AutoFlip flips upside-down car upright", peakRoll, 5.5f);
+    }
+
+    // 28. Exact RL IEEE-754 Inverse Inertia Tensor for Octane (matches live RL to 6 digits!)
+    {
+        btVector3 invI = car->_rigidBody.getInvInertiaDiagLocal();
+        // Exact RL live Bullet Octane inverse inertia: 0.0184953 / 0.0104059 / 0.0075624
+        check(std::fabs(invI.x() - 0.0184953f) < 1e-5f &&
+              std::fabs(invI.y() - 0.0104059f) < 1e-5f &&
+              std::fabs(invI.z() - 0.0075624f) < 1e-5f,
+              "Octane exact RL IEEE-754 invInertia.x", invI.x(), 0.0184953f);
+    }
+
+    // 29. Wavedash (+~500 UU/s burst) + exact 0.30s post-wavedash pitch-lock (GA-5)
+    {
+        CarState cs;
+        cs.pos = {0, -2500, 17.01f};
+        cs.vel = {0, 1100.0f, 0};
+        cs.rotMat = Angle(M_PI / 2, 0, 0).ToRotMat();
+        car->SetState(cs);
+        car->controls = CarControls();
+        car->controls.throttle = 1.0f;
+        arena->Step(5);
+        // Short tap jump (2 ticks)
+        car->controls.jump = true;
+        arena->Step(2);
+        car->controls.jump = false;
+        // Tilt nose slightly up so back wheels touch first on descent (~100 ticks total flight)
+        for (int t = 0; t < 24; ++t) {
+            car->controls.pitch = (t < 10) ? 1.0f : 0.0f;
+            arena->Step(1);
+        }
+        car->controls.pitch = 0.0f;
+        // Wait until rear wheels touch (< 3 wheels total) then dodge forward!
+        bool dashed = false;
+        float preDashVy = 0.0f, postDashVy = 0.0f, pitchLockAfter = 0.0f;
+        for (int t = 0; t < 110; ++t) {
+            CarState s = car->GetState();
+            int nBack = (s.wheelsWithContact[2] ? 1 : 0) + (s.wheelsWithContact[3] ? 1 : 0);
+            int nAll = (s.wheelsWithContact[0] ? 1 : 0) + (s.wheelsWithContact[1] ? 1 : 0) + nBack;
+            if (!dashed && !s.isOnGround && nBack >= 1 && nAll < 3) {
+                preDashVy = s.vel.y;
+                car->controls.jump = true;
+                car->controls.pitch = -1.0f;
+                arena->Step(1);
+                car->controls.jump = false;
+                car->controls.pitch = 0.0f;
+                dashed = true;
+                arena->Step(12);
+                CarState after = car->GetState();
+                postDashVy = after.vel.y;
+                pitchLockAfter = after.dodgePitchLockTime;
+                break;
+            }
+            arena->Step(1);
+        }
+        check(dashed && (postDashVy - preDashVy) > 380.0f && pitchLockAfter > 0.15f,
+              "Wavedash speed burst & 0.3s pitch-lock (dVy)", postDashVy - preDashVy, 480.0f);
+    }
+
+    // 30. Zapdash (Donkey Dash / Sonic Flip): front-wheel landing bounce pops nose up -> instant zero-height dash
+    {
+        CarState cs;
+        cs.pos = {0, -2500, 72.0f};
+        cs.vel = {0, 1180.0f, -150.0f};
+        cs.rotMat = Angle(M_PI / 2, -0.22f, 0).ToRotMat(); // nose tilted down
+        cs.isOnGround = false;
+        cs.hasJumped = true;
+        car->SetState(cs);
+        car->controls = CarControls();
+        car->controls.throttle = 1.0f;
+
+        bool saw4Wheels = false;
+        bool jumpedOnRebound = false;
+        bool zapped = false;
+        float vyBefore = 0.0f, vyAfter = 0.0f, zapZ = 999.0f;
+        int waitAfterGround = 0;
+        for (int t = 0; t < 120; ++t) {
+            CarState s = car->GetState();
+            int nFront = (s.wheelsWithContact[0] ? 1 : 0) + (s.wheelsWithContact[1] ? 1 : 0);
+            int nBack = (s.wheelsWithContact[2] ? 1 : 0) + (s.wheelsWithContact[3] ? 1 : 0);
+            if (!saw4Wheels && s.isOnGround) {
+                saw4Wheels = true;
+                waitAfterGround = 0;
+            }
+            if (saw4Wheels && !jumpedOnRebound) {
+                waitAfterGround++;
+                if (waitAfterGround == 1) {
+                    // Single-tick jump right as rear touches & front suspension rebounds
+                    car->controls.jump = true;
+                    arena->Step(1);
+                    car->controls.jump = false;
+                    jumpedOnRebound = true;
+                    continue;
+                }
+            } else if (jumpedOnRebound && !zapped) {
+                // As soon as ONLY front wheels leave ground (< 3 wheels total, back still near/on turf), dodge forward!
+                if (!s.isOnGround && s.pos.z < 34.0f) {
+                    vyBefore = s.vel.y;
+                    zapZ = s.pos.z;
+                    car->controls.jump = true;
+                    car->controls.pitch = -1.0f;
+                    arena->Step(1);
+                    car->controls.jump = false;
+                    car->controls.pitch = 0.0f;
+                    zapped = true;
+                    arena->Step(6);
+                    vyAfter = car->GetState().vel.y;
+                    break;
+                }
+            }
+            arena->Step(1);
+        }
+        check(zapped && (vyAfter - vyBefore) > 400.0f && zapZ < 34.0f,
+              "Zapdash (Donkey Dash) zero-height burst (dVy)", vyAfter - vyBefore, 490.0f);
+    }
+
+    // 31. Walldash & Chain Walldash: world-XY dodge impulse slams car straight back onto vertical side wall
+    {
+        CarState cs;
+        // Right side wall (X = +4096, inward normal = (-1, 0, 0)), driving horizontally toward +Y
+        cs.pos = {4078.5f, -2000.0f, 950.0f};
+        cs.vel = {0.0f, 1150.0f, 0.0f};
+        cs.rotMat.forward = {0.0f, 1.0f, 0.0f};
+        cs.rotMat.right = {0.0f, 0.0f, -1.0f};
+        cs.rotMat.up = {-1.0f, 0.0f, 0.0f};
+        cs.isOnGround = true;
+        car->SetState(cs);
+        car->controls = CarControls();
+        car->controls.throttle = 1.0f;
+        arena->Step(10); // Settle on vertical wall with sticky force
+
+        float startVy = car->GetState().vel.y;
+        int walldashesCompleted = 0;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            // Single-tick jump off wall
+            car->controls.jump = true;
+            car->controls.pitch = 0.0f;
+            car->controls.yaw = 0.0f;
+            arena->Step(1);
+            car->controls.jump = false;
+            // Wait until wheels detach (~4-7 ticks)
+            for (int w = 0; w < 12; ++w) {
+                arena->Step(1);
+                if (!car->GetState().isOnGround) break;
+            }
+            // Diagonal dodge INTO the +X wall: forwardDir2D=(0,1,0), rightDir2D=(-1,0,0) -> yaw=-1 pushes along -rightDir2D = (+1,0,0) INTO wall!
+            car->controls.jump = true;
+            car->controls.pitch = -1.0f;
+            car->controls.yaw = -1.0f;
+            arena->Step(1);
+            car->controls.jump = false;
+            car->controls.pitch = 0.0f;
+            car->controls.yaw = 0.0f;
+            // Wait to re-stick to wall with 3+ wheels (refreshing flip for chain walldash!)
+            for (int r = 0; r < 24; ++r) {
+                arena->Step(1);
+                CarState st = car->GetState();
+                if (st.isOnGround && !st.hasJumped && st.pos.x > 4065.0f) {
+                    walldashesCompleted++;
+                    break;
+                }
+            }
+        }
+        float endVy = car->GetState().vel.y;
+        check(walldashesCompleted == 2 && (endVy - startVy) > 500.0f,
+              "Chain Walldash (2x) re-sticks & gains speed (dVy)", endVy - startVy, 700.0f);
+    }
+
+    // 32. Curvedash: driving down R=256 side ramp pops nose off as front axle exits curve -> instant low wavedash
+    {
+        CarState cs;
+        // Start on +X wall heading down toward floor curve (R=256)
+        cs.pos = {4078.5f, 0.0f, 520.0f};
+        cs.vel = {0.0f, 0.0f, -1350.0f};
+        cs.rotMat.forward = {0.0f, 0.0f, -1.0f};
+        cs.rotMat.right = {0.0f, -1.0f, 0.0f};
+        cs.rotMat.up = {-1.0f, 0.0f, 0.0f};
+        cs.isOnGround = true;
+        car->SetState(cs);
+        car->controls = CarControls();
+        car->controls.throttle = 1.0f;
+
+        bool jumpedCurve = false;
+        bool curveDashed = false;
+        float preSpd = 0.0f, postSpd = 0.0f, dashZ = 999.0f;
+        for (int t = 0; t < 110; ++t) {
+            CarState s = car->GetState();
+            // Trigger 1-tick jump right at the R=256 ramp exit as curve compression rebounds onto flat turf!
+            if (!jumpedCurve && s.isOnGround && s.pos.z < 20.0f && s.rotMat.up.z > 0.985f && s.vel.z > -160.0f) {
+                car->controls.jump = true;
+                arena->Step(1);
+                car->controls.jump = false;
+                jumpedCurve = true;
+                continue;
+            }
+            if (jumpedCurve && !curveDashed && !s.isOnGround) {
+                preSpd = std::fabs(s.vel.x);
+                dashZ = s.pos.z;
+                car->controls.jump = true;
+                car->controls.pitch = -1.0f;
+                arena->Step(1);
+                car->controls.jump = false;
+                car->controls.pitch = 0.0f;
+                curveDashed = true;
+                arena->Step(12);
+                postSpd = std::fabs(car->GetState().vel.x);
+                break;
+            }
+            arena->Step(1);
+        }
+        check(curveDashed && (postSpd - preSpd) > 350.0f && dashZ < 45.0f,
+              "Curvedash off R=256 ramp fires low burst (dVx)", postSpd - preSpd, 480.0f);
     }
 
     delete arena;

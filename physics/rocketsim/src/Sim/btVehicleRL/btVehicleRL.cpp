@@ -121,13 +121,6 @@ void btVehicleRL::updateWheelTransformsWS(btWheelInfoRL& wheel) {
 	wheel.m_raycastInfo.m_wheelAxleWS = chassisTrans.getBasis() * wheel.m_wheelAxleCS;
 }
 
-// The game resolves the wheel pushback with a 1/60 s solver timestep
-static btContactSolverInfo PushbackSolverInfo(const btContactSolverInfo& worldInfo) {
-	btContactSolverInfo info = worldInfo;
-	info.m_timeStep = 1.f / 60.f;
-	return info;
-}
-
 // The fixed body the wheel side impulse is solved against (btActionInterface::getFixedBody() writes its shared body on
 // every call, a data race between arenas on different threads)
 static btRigidBody& GetFixedBody() {
@@ -422,13 +415,19 @@ btCollisionObject* btVehicleRL::castWheelRay(const btVector3& from, const btVect
 	return NULL;
 }
 
+float btVehicleRL::rayLength(const btWheelInfoRL& wheel) const {
+	// RL PATCH: full radius + rest + travel (12 UU travel; do NOT subtract 2.5 UU max raise from ray reach!)
+	return wheel.getSuspensionRestLength() + wheel.m_maxSuspensionTravelCm / 100 + wheel.m_wheelsRadius;
+}
+
 float btVehicleRL::rayCast(btWheelInfoRL& wheel) {
-	// (updateVehicleFirst has just updated the wheel's world transforms)
+	updateWheelTransformsWS(wheel);
 
 	float depth = -1;
+	wheel.m_extraPushback = 0; // RL PATCH: recomputed every tick
 
 	float suspensionTravel = wheel.m_maxSuspensionTravelCm / 100;
-	float realRayLength = wheel.getSuspensionRestLength() + suspensionTravel + wheel.m_wheelsRadius - RLConst::BTVehicle::SUSPENSION_SUBTRACTION;
+	float realRayLength = rayLength(wheel);
 
 	// See: I21
 	btVector3 source = wheel.m_raycastInfo.m_hardPointWS;
@@ -456,7 +455,7 @@ float btVehicleRL::rayCast(btWheelInfoRL& wheel) {
 		float wheelTraceLenSq = (wheel.m_raycastInfo.m_hardPointWS - wheel.m_raycastInfo.m_contactPointWS).dot(getUpVector());
 		wheel.m_raycastInfo.m_suspensionLength = wheelTraceLenSq - wheel.m_wheelsRadius;
 
-		// The game doesn't clamp the suspension length to the travel
+		// RL PATCH: suspension length is unclamped (bounded naturally by ray length and minimum hit distance)
 
 		float denominator = wheel.m_raycastInfo.m_contactNormalWS.dot(getUpVector());
 
@@ -475,40 +474,42 @@ float btVehicleRL::rayCast(btWheelInfoRL& wheel) {
 			wheel.m_clippedInvContactDotSuspension = 10;
 		}
 
-		wheel.m_extraPushback = 0;
-
-		// The game also pushes back from other cars, resolved against that car
+		// The game pushes back on static world geometry and other cars (mask excludes RBCC_Ball)
 		const bool carHit = object->getUserIndex() == BT_USERINFO_TYPE_CAR;
-		float fullPushback = 0;
-		if (object->isStaticObject() || carHit) { // Compute m_extraPushback when colliding with static object or car
+		if (object->isStaticObject() || carHit) {
 			float rayPushbackThresh = (wheel.m_suspensionRestLength1 + wheel.m_wheelsRadius) - RLConst::BTVehicle::SUSPENSION_SUBTRACTION;
 			if (wheelTraceLenSq < rayPushbackThresh) {
 
 				float wheelTraceDistDelta = wheelTraceLenSq - rayPushbackThresh;
+				static const btContactSolverInfo gameSolverInfo; // 1/60s, erp 0.2
 				float collisionResult = resolveSingleCollision(
 					m_chassisBody,
 					object,
 					rayResults.m_hitPointInWorld,
 					rayResults.m_hitNormalInWorld,
-					PushbackSolverInfo(m_dynamicsWorld->getSolverInfo()),
+					gameSolverInfo,
 					wheelTraceDistDelta,
 					false
 				);
 
 				wheel.m_extraPushback = collisionResult / getNumWheels();
-				fullPushback = collisionResult;
+				if (carHit) {
+					btRigidBody* groundBody = btRigidBody::upcast(object);
+					if (groundBody && groundBody->getInvMass() != 0) {
+						groundBody->applyImpulse(-rayResults.m_hitNormalInWorld * collisionResult,
+							rayResults.m_hitPointInWorld - groundBody->getCenterOfMassPosition());
+						groundBody->activate();
+					}
+				}
 			}
 		}
-		if (!object->isStaticObject()) {
-			// The game pushes a dynamic body under a touching wheel down with a 1.0 impulse at the contact point,
-			// and a car under it also takes the full pushback, before the next wheel reads its velocity
-			btRigidBody* groundBody = btRigidBody::upcast(object);
-			if (groundBody && groundBody->getInvMass() != 0) {
-				groundBody->applyImpulse(-wheel.m_raycastInfo.m_contactNormalWS,
-					rayResults.m_hitPointInWorld - groundBody->getCenterOfMassPosition());
-				if (carHit && fullPushback > 0)
-					groundBody->applyImpulse(-wheel.m_raycastInfo.m_contactNormalWS * fullPushback,
-						rayResults.m_hitPointInWorld - groundBody->getCenterOfMassPosition());
+
+		// RL PATCH: touching a dynamic body (ball or another car) pushes it along -normal with WHEEL_PUSH_IMPULSE (1.0) and wakes it immediately
+		if (btRigidBody* groundBody = btRigidBody::upcast(object)) {
+			if (!groundBody->isStaticOrKinematicObject()) {
+				groundBody->applyImpulse(-wheel.m_raycastInfo.m_contactNormalWS * RLConst::BTVehicle::WHEEL_PUSH_IMPULSE,
+					wheel.m_raycastInfo.m_contactPointWS - groundBody->getCenterOfMassPosition());
+				groundBody->activate();
 			}
 		}
 
@@ -517,7 +518,6 @@ float btVehicleRL::rayCast(btWheelInfoRL& wheel) {
 		wheel.m_suspensionRelativeVelocity = 0;
 		wheel.m_raycastInfo.m_contactNormalWS = -wheel.m_raycastInfo.m_wheelDirectionWS;
 		wheel.m_clippedInvContactDotSuspension = 1;
-		wheel.m_extraPushback = 0;
 	}
 
 	return depth;
@@ -533,16 +533,31 @@ void btVehicleRL::updateVehicleFirst(float step) {
 		updateWheelTransform(i);
 
 	//
-	// simulate suspension
+	// simulate suspension (in RL's wheel order: FL, FR, BL, BR)
 	//
 
-	for (int i = 0; i < m_wheelInfo.size(); i++)
-		rayCast(m_wheelInfo[i]);
+	const int numWheels = m_wheelInfo.size();
+	for (int k = 0; k < numWheels; k++) {
+		int idx = (numWheels == 4) ? GameWheel(k) : k;
+		rayCast(m_wheelInfo[idx]);
+	}
+}
+
+void btVehicleRL::updateWheelBases() {
+	for (int i = 0; i < getNumWheels(); i++) {
+		btWheelInfoRL& wheel = m_wheelInfo[i];
+		bool contact = wheel.m_raycastInfo.m_isInContact;
+		bool world = wheel.m_isInContactWithWorld;
+		updateWheelTransform(i);
+		wheel.m_raycastInfo.m_isInContact = contact;
+		wheel.m_isInContactWithWorld = world;
+	}
 }
 
 void btVehicleRL::updateVehicleSecond(float step) {
+	// RL PATCH: rebuild wheel bases for this tick's steering, apply suspension, then compute & apply wheel friction
+	updateWheelBases();
 	updateSuspension(step);
-	// The game computes the friction impulses after the suspension impulses
 	calcFrictionImpulses(step);
 	applyFrictionImpulses(step);
 }
@@ -606,8 +621,10 @@ void btVehicleRL::updateSuspension(float deltaTime) {
 		}
 	}
 
-	for (int i = 0; i < getNumWheels(); i++) {
-		btWheelInfoRL& wheel = m_wheelInfo[i];
+	const int numWheels = getNumWheels();
+	for (int k = 0; k < numWheels; k++) {
+		int idx = (numWheels == 4) ? GameWheel(k) : k;
+		btWheelInfoRL& wheel = m_wheelInfo[idx];
 		if (wheel.m_wheelsSuspensionForce != 0) {
 			btVector3 contactPointOffset = wheel.m_raycastInfo.m_contactPointWS - getRigidBody()->getCenterOfMassPosition();
 			float baseForceScale = (wheel.m_wheelsSuspensionForce * deltaTime) + wheel.m_extraPushback;
@@ -628,29 +645,18 @@ void btVehicleRL::calcFrictionImpulses(float timeStep) {
 
 		btRigidBody* groundObject = (btRigidBody*)wheel.m_raycastInfo.m_groundObject;
 		if (groundObject) {
-			// Axle direction (includes steering turn)
+			// Axle direction (includes steering turn); RL uses the unprojected wheel axle directly
 			btVector3 axleDir = wheel.m_worldTransform.getBasis().getColumn(m_indexRightAxis);
-
 			btVector3 surfNormalWS = wheel.m_raycastInfo.m_contactNormalWS;
-			btVector3 wheelAxleDir = axleDir;
-			float proj = axleDir.dot(surfNormalWS);
-			axleDir -= surfNormalWS * proj;
-			axleDir = axleDir.safeNormalized();
 
 			// Wheel forwards direction
 			btVector3 forwardDir = surfNormalWS.cross(axleDir).safeNormalized();
 
-			// The game solves and applies the side impulse along the wheel's own axle, against a fixed
-			// body (the ground body's velocity and mass are ignored)
-			axleDir = wheelAxleDir;
-			groundObject = &GetFixedBody();
-
+			// Solve sideways friction against a fixed motionless body (RL treats ground as static for friction)
 			float sideImpulse;
-
-			// Get sideways friction force
 			resolveSingleBilateral(
 				*m_chassisBody, wheel.m_raycastInfo.m_contactPointWS,
-				*groundObject, wheel.m_raycastInfo.m_contactPointWS,
+				GetFixedBody(), wheel.m_raycastInfo.m_contactPointWS,
 				0,
 				axleDir,
 				sideImpulse,
@@ -660,35 +666,22 @@ void btVehicleRL::calcFrictionImpulses(float timeStep) {
 			float rollingFriction;
 			if (wheel.m_engineForce == 0) {
 				if (wheel.m_brake) {
-					// Simplified variation of calcRollingFriction()
-					btVector3 contactPoint = wheel.m_raycastInfo.m_contactPointWS;
-					btVector3 carRelContactPoint = contactPoint - m_chassisBody->getCenterOfMassPosition();
-					btVector3 groundObRelContactPoint = contactPoint - groundObject->getCenterOfMassPosition();
+					// Chassis contact velocity captured during the ray pass (before suspension impulse), ground vel ignored
+					float relVel = wheel.m_velAtContactPoint.dot(forwardDir);
 
-					btVector3
-						v1 = wheel.m_velAtContactPoint, // The contact velocity from before the suspension impulses
-						v2 = groundObject->getVelocityInLocalPoint(carRelContactPoint);
-					btVector3 contactVel = v1 - v2;
-					float relVel = contactVel.dot(forwardDir);
-
-					// This will round off small rolling friction amounts when at sub-80 TPS to prevent stuttering (to an extent)
-					// TODO: Improve and clarify
 					if (timeStep > (1 / 80.f)) {
 						float threshold = -(1 / (timeStep * 150.f)) + 0.8f;
 						if (abs(relVel) < threshold)
 							relVel = 0;
 					}
 
-					// TODO: No idea where this number comes from or how it was calculated lol
 					constexpr float ROLLING_FRICTION_SCALE_MAGIC = 113.73963f;
 
 					rollingFriction = RS_CLAMP(-relVel * ROLLING_FRICTION_SCALE_MAGIC, -wheel.m_brake, wheel.m_brake);
 				} else {
-					// Don't apply friction when driving with no brake
 					rollingFriction = 0;
 				}
 			} else {
-				// Engine force already accounts for our mass, so we will cancel out the friction scale multiplication at the end
 				rollingFriction = -wheel.m_engineForce / frictionScale;
 			}
 
@@ -702,10 +695,12 @@ void btVehicleRL::calcFrictionImpulses(float timeStep) {
 
 // See: I25
 void btVehicleRL::applyFrictionImpulses(float timeStep) {
-	// Apply impulses
+	// Apply impulses in RL's wheel order (FL, FR, BL, BR)
 	btVector3 upDir = m_chassisBody->getWorldTransform().getBasis().getColumn(m_indexUpAxis);
-	for (int i = 0; i < m_wheelInfo.size(); i++) {
-		btWheelInfoRL& wheel = m_wheelInfo[i];
+	const int numWheels = m_wheelInfo.size();
+	for (int k = 0; k < numWheels; k++) {
+		int idx = (numWheels == 4) ? GameWheel(k) : k;
+		btWheelInfoRL& wheel = m_wheelInfo[idx];
 		if (!wheel.m_impulse.isZero()) {
 			btVector3 wheelContactOffset = wheel.m_raycastInfo.m_contactPointWS - m_chassisBody->getWorldTransform().getOrigin();
 			float contactUpDot = upDir.dot(wheelContactOffset);
@@ -716,17 +711,25 @@ void btVehicleRL::applyFrictionImpulses(float timeStep) {
 }
 
 btVector3 btVehicleRL::getUpwardsDirFromWheelContacts() {
+	// RL PATCH: world-geometry wheels only (never ball or cars), summed in RL wheel order & UE3 SafeNormal
 	btVector3 sumContactDir = btVector3(0, 0, 0);
-	for (int i = 0; i < m_wheelInfo.size(); i++)
-		if (m_wheelInfo[i].m_raycastInfo.m_isInContact)
-			sumContactDir += m_wheelInfo[i].m_raycastInfo.m_contactNormalWS;
+	const int numWheels = m_wheelInfo.size();
+	for (int k = 0; k < numWheels; k++) {
+		int idx = (numWheels == 4) ? GameWheel(k) : k;
+		const btWheelInfoRL& w = m_wheelInfo[idx];
+		if (w.m_raycastInfo.m_isInContact && w.m_isInContactWithWorld)
+			sumContactDir += w.m_raycastInfo.m_contactNormalWS;
+	}
 
 	if (sumContactDir == btVector3(0, 0, 0)) {
-		// No wheels had world contact, just return basic upward direction
 		return this->getUpVector();
 	} else {
-		// Average normal of contact
-		return sumContactDir.safeNormalized();
+		float lengthSq = sumContactDir.length2();
+		if (lengthSq == 1.f)
+			return sumContactDir;
+		if (lengthSq < 1e-8f)
+			return btVector3(0, 0, 0);
+		return sumContactDir * (1.f / sqrtf(lengthSq));
 	}
 }
 

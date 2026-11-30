@@ -126,29 +126,60 @@ function createPitchTexture(): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  // Lush DFH Stadium alternating mowed grass bands
-  const stripeCount = 18;
+  // Higher-contrast DFH Stadium alternating mowed grass bands (enhances ground speed & distance perception!)
+  const stripeCount = 20;
   const stripeH = h / stripeCount;
   for (let i = 0; i < stripeCount; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#1d6640' : '#24784b';
+    ctx.fillStyle = i % 2 === 0 ? '#185b37' : '#268150';
     ctx.fillRect(0, i * stripeH, w, stripeH + 1);
   }
 
-  // Cross-mowed subtle checkered sheen
-  for (let i = 0; i < 12; i++) {
+  // Subtle cross-mowed longitudinal lanes (16 lanes across width) so lateral depth & speed read cleanly
+  const laneCount = 16;
+  for (let i = 0; i < laneCount; i++) {
     if (i % 2 === 0) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.026)';
-      ctx.fillRect((i * w) / 12, 0, w / 12, h);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+      ctx.fillRect((i * w) / laneCount, 0, w / laneCount, h);
+    } else {
+      ctx.fillStyle = 'rgba(4, 24, 12, 0.035)';
+      ctx.fillRect((i * w) / laneCount, 0, w / laneCount, h);
     }
   }
 
-  // Organic grass-blade micro-texture
-  for (let i = 0; i < 14000; i++) {
+  // Fine organic grass-blade micro-texture (adds ground motion parallax at close range!)
+  for (let i = 0; i < 20000; i++) {
     const x = (i * 2657 + (i % 7) * 13) % w;
     const y = (i * 4423 + (i % 11) * 17) % h;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.032)' : 'rgba(6, 30, 16, 0.05)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.048)' : 'rgba(4, 24, 12, 0.068)';
     ctx.fillRect(x, y, 2, 2);
   }
+
+  // Subtle darkened ramp-transition apron along arena perimeter so wall-curve distance reads effortlessly
+  const rampApronX = (280 / 8192) * w;
+  const rampApronY = (200 / 10240) * h;
+  const leftShade = ctx.createLinearGradient(0, 0, rampApronX * 1.4, 0);
+  leftShade.addColorStop(0, 'rgba(4, 18, 12, 0.34)');
+  leftShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
+  ctx.fillStyle = leftShade;
+  ctx.fillRect(0, 0, rampApronX * 1.4, h);
+
+  const rightShade = ctx.createLinearGradient(w, 0, w - rampApronX * 1.4, 0);
+  rightShade.addColorStop(0, 'rgba(4, 18, 12, 0.34)');
+  rightShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
+  ctx.fillStyle = rightShade;
+  ctx.fillRect(w - rampApronX * 1.4, 0, rampApronX * 1.4, h);
+
+  const topShade = ctx.createLinearGradient(0, 0, 0, rampApronY * 1.5);
+  topShade.addColorStop(0, 'rgba(4, 18, 12, 0.28)');
+  topShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
+  ctx.fillStyle = topShade;
+  ctx.fillRect(0, 0, w, rampApronY * 1.5);
+
+  const botShade = ctx.createLinearGradient(0, h, 0, h - rampApronY * 1.5);
+  botShade.addColorStop(0, 'rgba(4, 18, 12, 0.28)');
+  botShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
+  ctx.fillStyle = botShade;
+  ctx.fillRect(0, h - rampApronY * 1.5, w, rampApronY * 1.5);
 
   // Subtle turf wear around penalty boxes & kickoff spot
   const wearSpots: Array<[number, number, number]> = [
@@ -168,24 +199,50 @@ function createPitchTexture(): THREE.CanvasTexture {
 
   // Team half turf washes (Orange at top -Z / +Y_rl, Blue at bottom +Z / -Y_rl)
   const orangeGrad = ctx.createLinearGradient(0, 0, 0, h * 0.25);
-  orangeGrad.addColorStop(0, 'rgba(249, 115, 22, 0.30)');
-  orangeGrad.addColorStop(0.55, 'rgba(249, 115, 22, 0.09)');
+  orangeGrad.addColorStop(0, 'rgba(249, 115, 22, 0.28)');
+  orangeGrad.addColorStop(0.55, 'rgba(249, 115, 22, 0.08)');
   orangeGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
   ctx.fillStyle = orangeGrad;
   ctx.fillRect(0, 0, w, h * 0.25);
 
   const blueGrad = ctx.createLinearGradient(0, h, 0, h * 0.75);
-  blueGrad.addColorStop(0, 'rgba(14, 165, 233, 0.32)');
-  blueGrad.addColorStop(0.55, 'rgba(14, 165, 233, 0.09)');
+  blueGrad.addColorStop(0, 'rgba(14, 165, 233, 0.30)');
+  blueGrad.addColorStop(0.55, 'rgba(14, 165, 233, 0.08)');
   blueGrad.addColorStop(1, 'rgba(14, 165, 233, 0)');
   ctx.fillStyle = blueGrad;
   ctx.fillRect(0, h * 0.75, w, h * 0.25);
+
+  // Subtle quarter-field & yardage depth lines (faint translucent tactical markings for spatial distance!)
+  const padX = (256 / 8192) * w;
+  const padY = (160 / 10240) * h;
+  ctx.strokeStyle = 'rgba(235, 250, 242, 0.16)';
+  ctx.lineWidth = 2.5;
+  for (const frac of [0.25, 0.75]) {
+    const y = h * frac;
+    ctx.beginPath();
+    ctx.moveTo(padX + 18, y);
+    ctx.lineTo(w - padX - 18, y);
+    ctx.stroke();
+  }
+  // Subtle flank hash ticks along sidelines every 1/8 field length
+  ctx.strokeStyle = 'rgba(235, 250, 242, 0.28)';
+  ctx.lineWidth = 3;
+  for (let i = 1; i < 8; i++) {
+    if (i === 4) continue;
+    const y = (h * i) / 8;
+    ctx.beginPath();
+    ctx.moveTo(padX + 4, y);
+    ctx.lineTo(padX + 26, y);
+    ctx.moveTo(w - padX - 26, y);
+    ctx.lineTo(w - padX - 4, y);
+    ctx.stroke();
+  }
 
   // Subtle geometric center-pitch stadium crest
   const centerR = (1024 / 8192) * w;
   ctx.save();
   ctx.translate(w / 2, h / 2);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.arc(0, 0, centerR * 0.62, 0, Math.PI * 2);
@@ -199,17 +256,14 @@ function createPitchTexture(): THREE.CanvasTexture {
     else ctx.lineTo(px, py);
   }
   ctx.closePath();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
   ctx.fill();
   ctx.stroke();
   ctx.restore();
 
   // Crisp regulation white field markings
-  ctx.strokeStyle = 'rgba(244, 253, 248, 0.88)';
+  ctx.strokeStyle = 'rgba(244, 253, 248, 0.90)';
   ctx.lineWidth = 6;
-
-  const padX = (256 / 8192) * w;
-  const padY = (160 / 10240) * h;
 
   const cornerX = (2944 / 4096) * (w / 2);
   const cornerY = (3968 / 5120) * (h / 2);
@@ -238,7 +292,7 @@ function createPitchTexture(): THREE.CanvasTexture {
   ctx.beginPath();
   ctx.arc(w / 2, h / 2, 15, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = 'rgba(248, 253, 250, 0.95)';
+  ctx.fillStyle = 'rgba(248, 253, 250, 0.96)';
   ctx.beginPath();
   ctx.arc(w / 2, h / 2, 7, 0, Math.PI * 2);
   ctx.fill();
@@ -294,11 +348,11 @@ function createHexGlassWallTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   ctx.clearRect(0, 0, size, size);
-  ctx.fillStyle = 'rgba(18, 38, 68, 0.34)';
+  ctx.fillStyle = 'rgba(16, 36, 66, 0.36)';
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(176, 218, 255, 0.38)';
-  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = 'rgba(182, 222, 255, 0.44)';
+  ctx.lineWidth = 2.4;
   const r = 32;
   const dx = r * 1.5;
   const dy = r * Math.sqrt(3);
@@ -320,16 +374,90 @@ function createHexGlassWallTexture(): THREE.CanvasTexture {
     }
   }
 
-  ctx.strokeStyle = 'rgba(204, 230, 255, 0.50)';
-  ctx.lineWidth = 4.5;
-  ctx.strokeRect(2.25, 2.25, size - 4.5, size - 4.5);
+  // Crisp structural glass bay frame (gives clear distance parallax along walls & ramps!)
+  ctx.strokeStyle = 'rgba(212, 236, 255, 0.62)';
+  ctx.lineWidth = 5.0;
+  ctx.strokeRect(2.5, 2.5, size - 5.0, size - 5.0);
+
+  // Subtle horizontal mid-tile altitude hairline
+  ctx.strokeStyle = 'rgba(196, 228, 255, 0.24)';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(0, size * 0.5);
+  ctx.lineTo(size, size * 0.5);
+  ctx.stroke();
 
   const sheen = ctx.createLinearGradient(0, 0, 0, size);
-  sheen.addColorStop(0, 'rgba(255,255,255,0.08)');
+  sheen.addColorStop(0, 'rgba(255,255,255,0.09)');
   sheen.addColorStop(0.5, 'rgba(255,255,255,0.0)');
-  sheen.addColorStop(1, 'rgba(148,197,255,0.07)');
+  sheen.addColorStop(1, 'rgba(148,197,255,0.08)');
   ctx.fillStyle = sheen;
   ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Dedicated clearly legible Rocket League ceiling glass grid texture so ceiling height (2048 UU)
+ * is easy to read from anywhere on the pitch during aerials & ceiling shots without blocking the sky!
+ */
+function createCeilingHexTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, size, size);
+  // Subtle translucent blue-white glass pane fill so ceiling surface plane reads immediately
+  ctx.fillStyle = 'rgba(56, 128, 204, 0.22)';
+  ctx.fillRect(0, 0, size, size);
+
+  // Crisp luminous hex mesh
+  ctx.strokeStyle = 'rgba(210, 240, 255, 0.78)';
+  ctx.lineWidth = 3.2;
+  const r = 32;
+  const dx = r * 1.5;
+  const dy = r * Math.sqrt(3);
+
+  for (let row = -1; row <= Math.ceil(size / dy) + 1; row++) {
+    for (let col = -1; col <= Math.ceil(size / dx) + 1; col++) {
+      const cx = col * dx;
+      const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2);
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3;
+        const px = cx + r * Math.cos(a);
+        const py = cy + r * Math.sin(a);
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+
+  // Bold structural glass-tile border & subtle corner nodes for unmistakable aerial depth cues
+  ctx.strokeStyle = 'rgba(232, 248, 255, 0.92)';
+  ctx.lineWidth = 6.0;
+  ctx.strokeRect(3, 3, size - 6, size - 6);
+
+  ctx.fillStyle = 'rgba(240, 250, 255, 0.95)';
+  for (const [nx, ny] of [
+    [6, 6],
+    [size - 6, 6],
+    [6, size - 6],
+    [size - 6, size - 6],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(nx, ny, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
@@ -423,7 +551,8 @@ export class ArenaRenderer {
   }
 
   public setPerformanceMode(fast: boolean): void {
-    if (this.ceilMesh) this.ceilMesh.visible = !fast;
+    // Always keep ceiling visible so aerial / ceiling height stays readable in all quality modes!
+    if (this.ceilMesh) this.ceilMesh.visible = true;
     if (this.crowdPoints) this.crowdPoints.visible = !fast;
     for (const h of this.pylonHalos) h.visible = !fast;
     if (this.haloInst) this.haloInst.visible = !fast;
@@ -779,7 +908,7 @@ export class ArenaRenderer {
       map: createPitchTexture(),
     });
 
-    // Ultra-fast Basic translucent hex glass walls & ceiling (zero light loops on 80% of screen!)
+    // Ultra-fast Basic translucent hex glass walls & clearly legible RL ceiling (zero light loops!)
     const hexWallTex = createHexGlassWallTexture();
     const wallMat = new THREE.MeshBasicMaterial({
       map: hexWallTex,
@@ -789,11 +918,13 @@ export class ArenaRenderer {
       depthWrite: false,
     });
 
+    const ceilingHexTex = createCeilingHexTexture();
     const ceilingMat = new THREE.MeshBasicMaterial({
-      map: hexWallTex,
-      color: 0x93c5fd,
+      map: ceilingHexTex,
+      color: 0xdbeafe,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.48,
+      side: THREE.FrontSide,
       depthWrite: false,
     });
 
@@ -837,8 +968,8 @@ export class ArenaRenderer {
   }
 
   /**
-   * Builds all 3 circular-filleted illuminated perimeter speed-bands merged into
-   * just 2 static draw calls (1 Blue, 1 Orange — down from 240 separate meshes!).
+   * Builds circular-filleted illuminated perimeter speed-bands, subtle crossbar/wall depth cues,
+   * and crisp overhead ceiling ribs & perimeter frame (only 3 static draw calls total!).
    */
   private buildPerimeterNeonTrim(): void {
     const EXT_X = RL_CONST.ARENA_EXTENT_X;
@@ -880,13 +1011,19 @@ export class ArenaRenderer {
 
     const blueGeos: THREE.BufferGeometry[] = [];
     const orangeGeos: THREE.BufferGeometry[] = [];
+    const cueGeos: THREE.BufferGeometry[] = [];
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const p = new THREE.Vector3();
     const s = new THREE.Vector3(1, 1, 1);
     const e = new THREE.Euler();
 
-    const addBand = (yHeight: number, thickness: number, skipGoal: boolean) => {
+    const addBand = (
+      yHeight: number,
+      thickness: number,
+      skipGoal: boolean,
+      neutralTarget?: THREE.BufferGeometry[]
+    ) => {
       const qPts = buildQuadrantPts(skipGoal ? GW : 0);
       const pushPolyline = (sx: number, sz: number, bucket: THREE.BufferGeometry[]) => {
         for (let i = 0; i < qPts.length - 1; i++) {
@@ -904,20 +1041,101 @@ export class ArenaRenderer {
           bucket.push(g);
         }
       };
-      pushPolyline(1, 1, blueGeos);
-      pushPolyline(-1, 1, blueGeos);
-      pushPolyline(1, -1, orangeGeos);
-      pushPolyline(-1, -1, orangeGeos);
+      pushPolyline(1, 1, neutralTarget ?? blueGeos);
+      pushPolyline(-1, 1, neutralTarget ?? blueGeos);
+      pushPolyline(1, -1, neutralTarget ?? orangeGeos);
+      pushPolyline(-1, -1, neutralTarget ?? orangeGeos);
     };
 
+    // Team-colored wall elevation bands (ramp top = 258, mid-wall = 1024, ceiling curve start = 1536)
     addBand(258, 12, true);
     addBand(1024, 8, false);
     addBand(1536, 10, false);
+
+    // Subtle crossbar-height altitude reference hairline (643 UU) around entire arena for aerial depth reading
+    addBand(RL_CONST.GOAL_HEIGHT, 5.5, true, cueGeos);
+
+    const pushAxisBox = (
+      bucket: THREE.BufferGeometry[],
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number
+    ) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      g.translate(x, y, z);
+      bucket.push(g);
+    };
+
+    // Subtle vertical side-wall distance mullions at midfield (Z=0) and quarter-field (Z=+-2560)
+    for (const side of [-1, 1]) {
+      for (const zMark of [-2560, 0, 2560]) {
+        const thick = zMark === 0 ? 12 : 7;
+        pushAxisBox(cueGeos, thick, 1272, thick, side * (EXT_X - 7), 896, zMark);
+      }
+    }
+
+    // Clearly legible structural ceiling ribs & closed octagon perimeter frame flush on flat ceiling (Y = 2042 UU)
+    // Flat ceiling sits inset 512 UU from walls (X in [-3584..3584], Z in [-4608..4608]) with 45-deg corner bevels
+    const ceilY = RL_CONST.ARENA_HEIGHT - 6;
+    const flatX = EXT_X - 524; // 3572
+    const flatZ = EXT_Y - 524; // 4596
+    const cornerZ = 3740;
+    const cornerX = 2716;
+    // Transverse ceiling ribs across pitch width (every 1280 UU, matching quarter/midfield lines!)
+    for (const zRib of [-3840, -2560, -1280, 0, 1280, 2560, 3840]) {
+      const halfSpan = Math.abs(zRib) > cornerZ ? flatX - (Math.abs(zRib) - cornerZ) : flatX;
+      const wThick = zRib === 0 ? 18 : 11;
+      pushAxisBox(cueGeos, halfSpan * 2, 8, wThick, 0, ceilY, zRib);
+    }
+    // Longitudinal ceiling ribs along pitch length (centerline + outer flank rails)
+    for (const xRib of [-2560, -1280, 0, 1280, 2560]) {
+      const halfLen = Math.abs(xRib) > cornerX ? flatZ - (Math.abs(xRib) - cornerX) : flatZ;
+      const wThick = xRib === 0 ? 16 : 10;
+      pushAxisBox(cueGeos, wThick, 8, halfLen * 2, xRib, ceilY, 0);
+    }
+    // Seamless 8-sided flat-ceiling outer border frame (sides, ends, and all 4 diagonal corners!)
+    const borderThick = 14;
+    pushAxisBox(cueGeos, borderThick, 10, cornerZ * 2, -flatX, ceilY, 0);
+    pushAxisBox(cueGeos, borderThick, 10, cornerZ * 2, flatX, ceilY, 0);
+    pushAxisBox(cueGeos, cornerX * 2, 10, borderThick, 0, ceilY, -flatZ);
+    pushAxisBox(cueGeos, cornerX * 2, 10, borderThick, 0, ceilY, flatZ);
+    const diagLenC = Math.hypot(flatX - cornerX, flatZ - cornerZ) + borderThick * 0.5;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const g = new THREE.BoxGeometry(diagLenC, 10, borderThick);
+        const mx = sx * (flatX + cornerX) * 0.5;
+        const mz = sz * (flatZ + cornerZ) * 0.5;
+        const ang = -Math.atan2(sz * (flatZ - cornerZ), sx * (cornerX - flatX));
+        e.set(0, ang, 0);
+        q.setFromEuler(e);
+        p.set(mx, ceilY, mz);
+        m4.compose(p, q, s);
+        g.applyMatrix4(m4);
+        cueGeos.push(g);
+      }
+    }
 
     const bMerged = mergeStaticGeos(blueGeos);
     if (bMerged) this.group.add(new THREE.Mesh(bMerged, new THREE.MeshBasicMaterial({ color: 0x38bdf8 })));
     const oMerged = mergeStaticGeos(orangeGeos);
     if (oMerged) this.group.add(new THREE.Mesh(oMerged, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
+    const cMerged = mergeStaticGeos(cueGeos);
+    if (cMerged) {
+      const cueMesh = new THREE.Mesh(
+        cMerged,
+        new THREE.MeshBasicMaterial({
+          color: 0xcbe9ff,
+          transparent: true,
+          opacity: 0.36,
+          depthWrite: false,
+        })
+      );
+      cueMesh.renderOrder = 3;
+      this.group.add(cueMesh);
+    }
   }
 
   private buildGoalFrames(): void {

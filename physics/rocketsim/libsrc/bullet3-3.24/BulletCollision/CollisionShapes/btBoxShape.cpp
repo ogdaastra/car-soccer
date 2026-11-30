@@ -19,10 +19,11 @@ btBoxShape::btBoxShape(const btVector3& boxHalfExtents)
 {
 	m_shapeType = BOX_SHAPE_PROXYTYPE;
 
+	// RL PATCH: compute safe margin first (Bullet 2.82 / Rocket League) so inner dimensions subtract the margin the box keeps
+	setSafeMargin(boxHalfExtents);
+
 	btVector3 margin(getMargin(), getMargin(), getMargin());
 	m_implicitShapeDimensions = boxHalfExtents - margin;
-
-	setSafeMargin(boxHalfExtents);
 };
 
 void btBoxShape::getAabb(const btTransform& t, btVector3& aabbMin, btVector3& aabbMax) const

@@ -91,9 +91,14 @@ public:
 	const btTransform& getChassisWorldTransform() const;
 
 	btCollisionObject* castWheelRay(const btVector3& from, const btVector3& to, btVehicleRaycaster::btVehicleRaycasterResult& result);
+	float rayLength(const btWheelInfoRL& wheel) const;
 	float rayCast(btWheelInfoRL& wheel);
 
+	// Exact RL wheel processing order: FL(1), FR(0), BL(3), BR(2)
+	static inline int GameWheel(int k) { return k ^ 1; }
+
 	void updateVehicleFirst(float step);
+	void updateWheelBases();
 	void updateVehicleSecond(float step);
 
 	void resetSuspension();

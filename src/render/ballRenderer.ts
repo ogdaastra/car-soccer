@@ -141,10 +141,11 @@ function createSoftShadowTex(): THREE.CanvasTexture {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  const g = ctx.createRadialGradient(size / 2, size / 2, 6, size / 2, size / 2, size / 2);
-  g.addColorStop(0, 'rgba(3, 10, 18, 0.78)');
-  g.addColorStop(0.55, 'rgba(3, 10, 18, 0.36)');
-  g.addColorStop(1, 'rgba(3, 10, 18, 0)');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 8, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(2, 7, 14, 0.88)');
+  g.addColorStop(0.48, 'rgba(2, 7, 14, 0.56)');
+  g.addColorStop(0.76, 'rgba(2, 7, 14, 0.20)');
+  g.addColorStop(1, 'rgba(2, 7, 14, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   return new THREE.CanvasTexture(canvas);
@@ -154,6 +155,7 @@ export class BallRenderer {
   public readonly ballMesh: THREE.Mesh;
   public readonly groundIndicator = new THREE.Group();
   private ballMat: THREE.MeshStandardMaterial;
+  private outerHalo: THREE.Mesh;
   private outerRing: THREE.Mesh;
   private innerDot: THREE.Mesh;
   private groundShadow: THREE.Mesh;
@@ -186,42 +188,57 @@ export class BallRenderer {
     this.ballMesh.receiveShadow = false;
     scene.add(this.ballMesh);
 
-    const shadowGeo = new THREE.PlaneGeometry(210, 210);
+    const shadowGeo = new THREE.PlaneGeometry(224, 224);
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = new THREE.MeshBasicMaterial({
       map: createSoftShadowTex(),
       transparent: true,
-      opacity: 0.74,
+      opacity: 0.86,
       depthWrite: false,
     });
     this.groundShadow = new THREE.Mesh(shadowGeo, shadowMat);
-    this.groundShadow.position.y = -0.6;
+    this.groundShadow.position.y = -0.8;
     this.groundIndicator.add(this.groundShadow);
 
-    const outerGeo = new THREE.RingGeometry(83, 93, 36);
+    // Subtle dark contrast backing halo so the crisp white RL ball ring pops on every turf surface
+    const haloGeo = new THREE.RingGeometry(80, 97, 36);
+    haloGeo.rotateX(-Math.PI / 2);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0x050c18,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.outerHalo = new THREE.Mesh(haloGeo, haloMat);
+    this.outerHalo.position.y = -0.2;
+
+    const outerGeo = new THREE.RingGeometry(84, 93, 36);
     outerGeo.rotateX(-Math.PI / 2);
     const outerMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.94,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.outerRing = new THREE.Mesh(outerGeo, outerMat);
 
-    const innerGeo = new THREE.CircleGeometry(18, 20);
+    // Height-shrinking inner RL depth disc (full radius on turf -> tight dot near ceiling)
+    const innerGeo = new THREE.CircleGeometry(19, 24);
     innerGeo.rotateX(-Math.PI / 2);
     const innerMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
+      color: 0xf8fafc,
       transparent: true,
-      opacity: 0.74,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.innerDot = new THREE.Mesh(innerGeo, innerMat);
+    this.innerDot.position.y = 0.2;
 
-    this.groundIndicator.add(this.outerRing, this.innerDot);
-    this.groundIndicator.renderOrder = 1;
+    this.groundIndicator.add(this.outerHalo, this.outerRing, this.innerDot);
+    this.groundIndicator.renderOrder = 2;
     scene.add(this.groundIndicator);
 
     this.velArrow = new THREE.ArrowHelper(
@@ -285,18 +302,22 @@ export class BallRenderer {
     const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
     this.ballMat.emissiveIntensity = 0.85 + Math.min(ballSpeed / 2600, 1.0) * 1.15;
 
-    this.groundIndicator.position.set(this.tmpPos.x, 2.4, this.tmpPos.z);
+    this.groundIndicator.position.set(this.tmpPos.x, 2.5, this.tmpPos.z);
 
+    // Exact RL height-encoded inner circle: shrinks nonlinearly across 0..1950 UU so low & high aerial heights read clearly
     const heightAboveRest = Math.max(0, state.ballPosRL[2] - RL_CONST.BALL_REST_Z);
-    const t = Math.max(0.18, 1.0 - heightAboveRest / 1400);
-    this.innerDot.scale.setScalar(t * 4.25);
+    const heightNorm = Math.min(heightAboveRest / 1850, 1.0);
+    const innerScale = Math.max(0.42, (1.0 - heightNorm * 0.86) * 4.35);
+    this.innerDot.scale.setScalar(innerScale);
 
     const outerMat = this.outerRing.material as THREE.MeshBasicMaterial;
-    outerMat.opacity = Math.max(0.35, 0.9 - heightAboveRest / 2500);
+    outerMat.opacity = Math.max(0.55, 0.96 - heightNorm * 0.36);
+    const haloMat = this.outerHalo.material as THREE.MeshBasicMaterial;
+    haloMat.opacity = Math.max(0.28, 0.56 - heightNorm * 0.24);
 
     const shadowMat = this.groundShadow.material as THREE.MeshBasicMaterial;
-    shadowMat.opacity = Math.max(0.08, 0.78 * (1 - heightAboveRest / 1400));
-    const shadowScale = 1.0 + heightAboveRest / 900;
+    shadowMat.opacity = Math.max(0.12, 0.88 * (1 - heightAboveRest / 1600));
+    const shadowScale = 1.0 + heightAboveRest / 850;
     this.groundShadow.scale.set(shadowScale, 1, shadowScale);
 
     if (this.velArrow.visible) {

@@ -1,5 +1,6 @@
 #include "Car.h"
 #include "../../RLConst.h"
+#include <cstring>
 
 #include "../../../libsrc/bullet3-3.24/BulletDynamics/Dynamics/btDynamicsWorld.h"
 #include "../CollisionMasks.h"
@@ -34,6 +35,20 @@ void Car::SetState(const CarState& state) {
 
 	_internalState = state;
 	_internalState.tickCountSinceUpdate = 0;
+
+	// Keep wheel ray contact state consistent with SetState's isOnGround/wheelsWithContact
+	int anyWheel = 0;
+	for (int i = 0; i < 4; i++) anyWheel += _internalState.wheelsWithContact[i] ? 1 : 0;
+	if (_internalState.isOnGround && anyWheel == 0) {
+		for (int i = 0; i < 4; i++) _internalState.wheelsWithContact[i] = true;
+	}
+	for (int i = 0; i < _bulletVehicle.m_wheelInfo.size() && i < 4; i++) {
+		bool c = _internalState.wheelsWithContact[i];
+		_bulletVehicle.m_wheelInfo[i].m_raycastInfo.m_isInContact = c;
+		_bulletVehicle.m_wheelInfo[i].m_isInContactWithWorld = c;
+		_bulletVehicle.m_wheelInfo[i].m_raycastInfo.m_contactNormalWS = c ? (btVector3)state.rotMat.up : btVector3(0, 0, 1);
+		_bulletVehicle.m_wheelInfo[i].m_extraPushback = 0;
+	}
 }
 
 void Car::Demolish(float respawnDelay) {
@@ -149,157 +164,81 @@ void Car::_PreTickUpdate(GameMode gameMode, float tickTime, const MutatorConfig&
 		}
 	}
 
-	// Last tick's wheel contacts
-	int prevNumWheels = 0;
-	for (int i = 0; i < _bulletVehicle.m_wheelInfo.size(); i++)
-		prevNumWheels += _internalState.wheelsWithContact[i] ? 1 : 0;
-	const bool wasOnGround = prevNumWheels >= 3;
-
 	bool jumpPressed = controls.jump && !_internalState.lastControls.jump;
-
-	// The game's jump availability: a jump needs the car on the ground (last tick's wheel contacts) and bJumped clear,
-	// a dodge or double jump needs it off the ground. bJumped clears when the car lands, or on the ground once the
-	// jump has been inactive for 0.125 s
-	const bool wasJumping = _internalState.isJumping;
-	const bool airJumpUsedBefore = _internalState.hasDoubleJumped || _internalState.hasFlipped;
-	if (_internalState.tickCountSinceUpdate == 0) {
-		_gameJumped = _internalState.hasJumped;
-		_gameDoubleJumped = _internalState.hasDoubleJumped || _internalState.hasFlipped;
-		_gameOnGround = wasOnGround;
-		_jumpInactiveTime = _internalState.isJumping ? 0 : _internalState.jumpTime;
-	}
-	if (wasOnGround && !_gameOnGround)
-		_gameJumped = _gameDoubleJumped = false;
-	_gameOnGround = wasOnGround;
-	if (_gameJumped && wasOnGround && !_internalState.isJumping && _jumpInactiveTime >= 0.125f)
-		_gameJumped = _gameDoubleJumped = false;
-	// The dodge window closes after a double jump or dodge, or once the jump has been inactive for DOUBLEJUMP_MAX_DELAY
-	const bool airJumpWindowClosed = _gameDoubleJumped || (_gameJumped && _jumpInactiveTime > DOUBLEJUMP_MAX_DELAY);
-	const bool airJumpPressed = jumpPressed && !wasOnGround && !airJumpWindowClosed;
-
-	// The game starts the jump before the wheel pass, from last tick's ground state
-	bool jumpStarted = false;
-	if (jumpPressed && _internalState.isOnGround && !_internalState.isJumping && !_gameJumped) {
-		_StartJump(mutatorConfig);
-		jumpStarted = true;
-	}
-
-	// Last tick's world-contact wheels and their normals (on the first tick after a state set, this tick's, below)
-	int prevWorldWheels = 0;
-	btVector3 prevWorldWheelNormalSum = btVector3(0, 0, 0);
-	if (_internalState.tickCountSinceUpdate != 0) {
-		prevWorldWheels = _prevWorldWheels;
-		prevWorldWheelNormalSum = _prevWorldWheelNormalSum;
-	}
-
-	const bool hasFlippedAtStart = _internalState.hasFlipped;
-	// With no flip active, the game locks air pitch until the flip restart timer reaches FLIP_PITCHLOCK_EXTRA_TIME (a zero
-	// timer means unknown: no lock)
-	const float pitchLockRestartTime = (!_internalState.hasFlipped && !_internalState.isFlipping && _internalState.flipTime > 0) ?
-		_internalState.flipTime : -1.f;
-
-	// The game updates the dodge and double jump before the wheels, with the start-of-tick forward speed
-	float forwardSpeed_UU = _bulletVehicle.getForwardSpeed() * BT_TO_UU;
-	_UpdateDoubleJumpOrFlip(tickTime, mutatorConfig, airJumpPressed && !jumpStarted, forwardSpeed_UU, rawControls.pitch);
-
-	// This tick's handbrake and steer angle go into the wheel transforms
-	_UpdateHandbrakeAndSteering(tickTime, abs(forwardSpeed_UU));
-
-	// Do first part of the btVehicleRL update (update wheel transforms, do traces)
-	_bulletVehicle.updateVehicleFirst(tickTime);
-
-	// Update wheelsWithContact
-	int numWheelsInContact = 0;
-	for (int i = 0; i < _bulletVehicle.m_wheelInfo.size(); i++) {
-		bool inContact = _bulletVehicle.m_wheelInfo[i].m_raycastInfo.m_isInContact;
-		_internalState.wheelsWithContact[i] = inContact;
-		numWheelsInContact += inContact;
-	}
-
-	{ // This tick's world-contact wheels and normals, for the next tick
-		btVector3 sum = btVector3(0, 0, 0);
-		int worldWheels = 0;
-		for (int i = 0; i < _bulletVehicle.m_wheelInfo.size(); i++)
-			if (_bulletVehicle.m_wheelInfo[i].m_raycastInfo.m_isInContact && _bulletVehicle.m_wheelInfo[i].m_isInContactWithWorld) {
-				sum += _bulletVehicle.m_wheelInfo[i].m_raycastInfo.m_contactNormalWS;
-				worldWheels++;
-			}
-		_prevWorldWheelNormalSum = sum;
-		_prevWorldWheels = worldWheels;
-		if (_internalState.tickCountSinceUpdate == 0) {
-			prevWorldWheels = worldWheels;
-			prevWorldWheelNormalSum = sum;
-		}
-	}
-
-	{ // Update isOnGround
-		_internalState.isOnGround = numWheelsInContact >= 3;
-	}
 
 	// Exact RL Car_TA.SetVehicleInput (Patch 57 / GA-1):
 	// Holding boost while grounded (3+ wheels from previous tick) with boost > 0 forces input throttle = 1.0
-	// so VehicleSim drive, wall grip, sticky force wall share, and auto-roll all see full throttle (eliminating
-	// stationary STOPPING_FORWARD_VEL brake lock).
-	const bool groundBoostThrottle = wasOnGround && controls.boost && _internalState.boost > 0;
-	const float inputThrottle = groundBoostThrottle ? 1.0f : controls.throttle;
-	const float rawInputThrottle = groundBoostThrottle ? 1.0f : rawControls.throttle;
+	// so VehicleSim drive, wall grip, sticky force wall share, and auto-roll all see full throttle.
+	_inputThrottle = (_internalState.isOnGround && controls.boost && _internalState.boost > 0) ? 1.f : controls.throttle;
 
-	_UpdateWheels(tickTime, mutatorConfig, numWheelsInContact, forwardSpeed_UU, prevWorldWheels, prevWorldWheelNormalSum, inputThrottle, rawInputThrottle);
-
-	// The game's air control and air throttle need no wheel contact last tick (on the first tick after a state set, the
-	// state's or this tick's contacts)
-	int airControlPrevWheels = prevNumWheels;
-	if (_internalState.tickCountSinceUpdate == 0)
-		airControlPrevWheels = RS_MAX(numWheelsInContact, prevNumWheels);
-
-	// The game's air-control and dodge-torque stage counts last tick's wheel contacts, except on the first tick after a
-	// state set and on the tick a dodge starts
-	int airWheelsInContact = RS_MAX(numWheelsInContact, prevNumWheels);
-	if (_internalState.tickCountSinceUpdate != 0 && !(_internalState.hasFlipped && !hasFlippedAtStart))
-		airWheelsInContact = prevNumWheels;
-
-	const bool wasFlipping = _internalState.isFlipping;
-	if (airWheelsInContact < 3) {
-		_UpdateAirTorque(tickTime, mutatorConfig, airControlPrevWheels == 0, rawControls.pitch, pitchLockRestartTime);
-	} else {
-		_internalState.isFlipping = false;
-		if (airControlPrevWheels == 0) // Touchdown on 3 or 4 wheels: still in the air last tick
-			_UpdateAirTorque(tickTime, mutatorConfig, true, rawControls.pitch, pitchLockRestartTime);
-	}
-
-	// The game applies no auto-roll on the tick the flip ends
-	const bool flipEnded = airWheelsInContact < 3 && wasFlipping && !_internalState.isFlipping;
+	// Exact RL pre-physics component step (Car_TA FUN_140f1c600):
+	// Jump, auto-flip, dodge/double-jump, air torque, flip timing/Z-damp, auto-flip torque, auto-roll,
+	// sticky force, boost, air throttle, and speed caps ALL run BEFORE casting this tick's wheel rays.
+	// This ensures every jump, flip, wavedash, zapdash, walldash, curvedash, chaindash, and horsedash
+	// operates on last tick's wheel contacts and applies its press-tick impulses/torques cleanly!
+	int numWheelsInContact = 0;
+	for (int i = 0; i < _bulletVehicle.m_wheelInfo.size() && i < 4; i++)
+		numWheelsInContact += _internalState.wheelsWithContact[i] ? 1 : 0;
+	float forwardSpeed_UU = _bulletVehicle.getForwardSpeed() * BT_TO_UU;
 
 	_UpdateJump(tickTime, mutatorConfig, jumpPressed);
 	_UpdateAutoFlip(tickTime, mutatorConfig, jumpPressed);
+	_UpdateDoubleJumpOrFlip(tickTime, mutatorConfig, jumpPressed, forwardSpeed_UU, rawControls.pitch);
 
-	{ // A started jump, dodge or double jump sets bJumped
-		bool airJumpUsed = !airJumpUsedBefore && (_internalState.hasDoubleJumped || _internalState.hasFlipped);
-		if ((_internalState.isJumping && !wasJumping) || airJumpUsed)
-			_gameJumped = true;
-		if (airJumpUsed)
-			_gameDoubleJumped = true;
-		_jumpInactiveTime = _internalState.isJumping ? 0 : _jumpInactiveTime + tickTime;
+	if (numWheelsInContact < 3) {
+		_UpdateAirTorque(tickTime, mutatorConfig, numWheelsInContact == 0, rawControls.pitch);
+	} else {
+		_internalState.isFlipping = false;
 	}
+	_UpdateFlipTime(tickTime);
+	_UpdateAutoFlipTorque(tickTime);
 
-	// The game's auto-roll counts and aims with last tick's world-contact wheels, and not while dodging. On the first tick
-	// after a state set with 1-3 wheel contacts, it uses the state's contacts
-	int autoRollWheels = prevWorldWheels;
-	bool autoRollActive = autoRollWheels < 4 && (autoRollWheels > 0 || _internalState.worldContact.hasContact);
-	if (_internalState.tickCountSinceUpdate == 0 && prevNumWheels > 0 && prevNumWheels < 4) {
-		const bool sticky = prevWorldWheels > 0;
-		autoRollActive = sticky || _internalState.worldContact.hasContact;
-		autoRollWheels = sticky ? prevNumWheels : 0;
-	}
-	if (inputThrottle && !_internalState.isFlipping && !flipEnded && autoRollActive)
-		_UpdateAutoRoll(tickTime, mutatorConfig, autoRollWheels, prevWorldWheelNormalSum);
+	// Auto-roll: active when throttling, not actively dodging, fewer than all wheels on world geometry,
+	// and at least one wheel on world geometry or chassis body touching world.
+	int numWheelsOnWorld = 0;
+	for (int i = 0; i < _bulletVehicle.m_wheelInfo.size(); i++)
+		numWheelsOnWorld += (_bulletVehicle.m_wheelInfo[i].m_raycastInfo.m_isInContact && _bulletVehicle.m_wheelInfo[i].m_isInContactWithWorld) ? 1 : 0;
+	if (_inputThrottle && !_internalState.isFlipping && numWheelsOnWorld < _bulletVehicle.m_wheelInfo.size() &&
+		(numWheelsOnWorld > 0 || _internalState.worldContact.hasContact))
+		_UpdateAutoRoll(tickTime, mutatorConfig, numWheelsOnWorld);
 
 	_internalState.worldContact.hasContact = false;
 
-	// Complete the btVehicleRL update (does suspension, then computes and applies wheel friction)
-	_bulletVehicle.updateVehicleSecond(tickTime);
+	_UpdateStickyForce(forwardSpeed_UU);
 
+	bool wasBoosting = _internalState.isBoosting; // AirControl runs before Boost (1-tick air throttle lag)
 	_UpdateBoost(tickTime, mutatorConfig, forwardSpeed_UU);
+
+	// Exact RL AirControl air throttle: active only with 0 wheels in contact; uses previous tick's boost state
+	float airThrottle = wasBoosting ? 1.f : _inputThrottle;
+	if (numWheelsInContact == 0 && airThrottle != 0)
+		_rigidBody.applyCentralForce(GetForwardDir() * airThrottle * RLConst::THROTTLE_AIR_ACCEL * UU_TO_BT * RLConst::CAR_MASS_BT);
+
+	// Cap pre-physics impulses (jump, dodge, auto-flip) before casting wheel rays & running suspension
+	_LimitVelocities();
+
+	// Now cast this tick's wheel rays (in RL wheel order: FL, FR, BL, BR)
+	_bulletVehicle.updateVehicleFirst(tickTime);
+
+	// Update wheelsWithContact and handle exact RL OnGroundChanged landing reset
+	numWheelsInContact = 0;
+	for (int i = 0; i < _bulletVehicle.m_wheelInfo.size() && i < 4; i++) {
+		bool inContact = _bulletVehicle.m_wheelInfo[i].m_raycastInfo.m_isInContact;
+		_internalState.wheelsWithContact[i] = inContact;
+		numWheelsInContact += inContact ? 1 : 0;
+	}
+	if (numWheelsInContact >= 3 && !_internalState.isOnGround) {
+		// Real landing (OnGroundChanged): immediately clears hasJumped so zapdash, walldash, curvedash,
+		// FeteLix jumps, and ball flip resets refresh jump/flip availability on the exact landing tick!
+		_internalState.hasJumped = false;
+	}
+	_internalState.isOnGround = numWheelsInContact >= 3;
+
+	forwardSpeed_UU = _bulletVehicle.getForwardSpeed() * BT_TO_UU;
+	_UpdateWheels(tickTime, mutatorConfig, numWheelsInContact, forwardSpeed_UU);
+
+	// Complete the btVehicleRL update (updateWheelBases, suspension, friction calculation & impulses)
+	_bulletVehicle.updateVehicleSecond(tickTime);
 
 	controls = rawControls;
 }
@@ -329,6 +268,9 @@ void Car::_FinishPhysicsTick(const MutatorConfig& mutatorConfig) {
 		_rigidBody.m_linearVelocity += _velocityImpulseCache;
 		_velocityImpulseCache = { 0,0,0 };
 	}
+
+	// Exact RL end-of-tick RB-state read-back velocity clamp (linear <= 2300 UU/s, angular <= 5.5 rad/s)
+	_LimitVelocities();
 
 	_internalState.tickCountSinceUpdate++;
 }
@@ -378,16 +320,6 @@ void Car::_TickStartUpdate(float tickTime) {
 
 	_startPos = _rigidBody.getWorldTransform().m_origin * BT_TO_UU;
 	_startVel = _rigidBody.m_linearVelocity;
-
-	// The game's flip z-damping runs before any car's update, while airborne (last tick's ground state) with the flip
-	// time in [FLIP_Z_DAMP_START, FLIP_TORQUE_TIME] (our flip time advances in the dodge update, so it trails by a tick)
-	if (_internalState.isOnGround || !_internalState.isFlipping)
-		return;
-	float flipTime = _internalState.flipTime + tickTime;
-	if (!(flipTime >= FLIP_Z_DAMP_START && flipTime <= FLIP_TORQUE_TIME))
-		return;
-	if (_rigidBody.m_linearVelocity.z() < 0 || flipTime < FLIP_Z_DAMP_END)
-		_rigidBody.m_linearVelocity.z() *= powf(1 - FLIP_Z_DAMP_120, tickTime / (1 / 120.f));
 }
 
 void Car::_PlaneContactsCallback(btPersistentManifold* manifold, const btCollisionObject* carObj, const btCollisionObject* planeObj, bool store) {
@@ -423,15 +355,33 @@ void Car::_BulletSetup(GameMode gameMode, btDynamicsWorld* bulletWorld, const Mu
 	// Set up rigidbody and collision shapes
 	btVector3 halfExtents = (config.hitboxSize * UU_TO_BT) / 2;
 	_childHitboxShape = btBoxShape(halfExtents);
-	{ // The game's box keeps its full half extents with the lowered margin
-		float margin = _childHitboxShape.getMargin();
-		_childHitboxShape.setImplicitShapeDimensions(halfExtents - btVector3(margin, margin, margin));
+	// Exact IEEE-754 inner half-extents and margin read live from Rocket League for all 6 presets
+	// so every body's inertia tensor and edge/corner bounces match RL to the bit.
+	{
+		struct ExactBox { const CarConfig* preset; uint32_t x, y, z, margin; };
+		static const ExactBox EXACT_BOXES[] = {
+			{ &CAR_CONFIG_OCTANE,   0x3f954d13, 0x3f540dc2, 0x3eb22419, 0x3d1e58fa },
+			{ &CAR_CONFIG_DOMINUS,  0x3fa29eaf, 0x3f52f1a0, 0x3e9bc01a, 0x3d0a71df },
+			{ &CAR_CONFIG_PLANK,    0x3fa401bf, 0x3f56fdbd, 0x3e92f82a, 0x3d02a3b4 },
+			{ &CAR_CONFIG_BREAKOUT, 0x3fa74fd3, 0x3f4c230f, 0x3e972474, 0x3d06594b },
+			{ &CAR_CONFIG_HYBRID,   0x3fa1179a, 0x3f4f6a8d, 0x3ea8eccd, 0x3d1627d3 },
+			{ &CAR_CONFIG_MERC,     0x3f989a16, 0x3f4089d3, 0x3ecd9d4d, 0x3d23d70a },
+		};
+		auto bits = [](uint32_t u) { float f; std::memcpy(&f, &u, sizeof f); return f; };
+		for (const ExactBox& box : EXACT_BOXES) {
+			if (config.hitboxSize != box.preset->hitboxSize) continue;
+			_childHitboxShape.btConvexInternalShape::setMargin(bits(box.margin));
+			_childHitboxShape.setImplicitShapeDimensions(btVector3(bits(box.x), bits(box.y), bits(box.z)));
+			break;
+		}
 	}
 	_compoundShape = btCompoundShape(false, 1);
 
 	btTransform hitboxOffsetTransform = btTransform();
 	hitboxOffsetTransform.setIdentity();
-	hitboxOffsetTransform.setOrigin(config.hitboxPosOffset * UU_TO_BT);
+	auto gameLocal = [](float uu) { return ((uu * 0.02f) * 50.0f) * 0.02f; };
+	const Vec& hitboxOffset = config.hitboxPosOffset;
+	hitboxOffsetTransform.setOrigin(btVector3(gameLocal(hitboxOffset.x), gameLocal(hitboxOffset.y), gameLocal(hitboxOffset.z)));
 	_compoundShape.addChildShape(hitboxOffsetTransform, &_childHitboxShape);
 
 	btVector3 localInertia(0, 0, 0);
@@ -511,7 +461,7 @@ void Car::_BulletSetup(GameMode gameMode, btDynamicsWorld* bulletWorld, const Mu
 					wheelInfo.m_suspensionStiffness = SUSPENSION_STIFFNESS;
 					wheelInfo.m_wheelsDampingCompression = WHEELS_DAMPING_COMPRESSION;
 					wheelInfo.m_wheelsDampingRelaxation = WHEELS_DAMPING_RELAXATION;
-					wheelInfo.m_maxSuspensionTravelCm = (SUSPENSION_TRAVEL_LIMIT * UU_TO_BT) * 100; // Same for all cars (hopefully)
+					wheelInfo.m_maxSuspensionTravelCm = (MAX_SUSPENSION_TRAVEL * UU_TO_BT) * 100; // Exact RL 12.0 UU travel
 					wheelInfo.m_maxSuspensionForce = FLT_MAX; // Don't think there's a limit
 					wheelInfo.m_bIsFrontWheel = front;
 				}
@@ -617,8 +567,10 @@ void Car::_Deserialize(DataStreamIn& in) {
 	_internalState = newState;
 }
 
-void Car::_UpdateHandbrakeAndSteering(float tickTime, float absForwardSpeed_UU) {
+void Car::_UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsInContact, float forwardSpeed_UU) {
 	using namespace RLConst;
+
+	float absForwardSpeed_UU = abs(forwardSpeed_UU);
 
 	{ // Increase/decrease handbrake value from input
 		if (controls.handbrake) {
@@ -629,29 +581,8 @@ void Car::_UpdateHandbrakeAndSteering(float tickTime, float absForwardSpeed_UU) 
 		_internalState.handbrakeVal = RS_CLAMP(_internalState.handbrakeVal, 0, 1);
 	}
 
-	{ // Update steering using this car body's exact Ackermann-adjusted curve
-		float steerAngle = _steerCurve.GetOutput(absForwardSpeed_UU);
-
-		if (_internalState.handbrakeVal) {
-			steerAngle +=
-				(_powerslideSteerCurve.GetOutput(absForwardSpeed_UU) - steerAngle)
-				* _internalState.handbrakeVal;
-		}
-
-		steerAngle *= ShapeInput(controls.steer, config.steeringSensitivity);
-		_bulletVehicle.m_wheelInfo[0].m_steerAngle = steerAngle;
-		_bulletVehicle.m_wheelInfo[1].m_steerAngle = steerAngle;
-	}
-}
-
-void Car::_UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsInContact, float forwardSpeed_UU,
-	int prevWorldWheels, const btVector3& prevWorldWheelNormalSum, float inputThrottle, float rawInputThrottle) {
-	using namespace RLConst;
-
-	float absForwardSpeed_UU = abs(forwardSpeed_UU);
-
-	// Exact RL Car_TA.SetVehicleInput: inputThrottle is 1.0 when boosting on ground (3+ wheels & boost > 0)
-	float realThrottle = inputThrottle;
+	// Exact RL Car_TA.SetVehicleInput: _inputThrottle is 1.0 when boosting on ground (3+ wheels & boost > 0)
+	float realThrottle = _inputThrottle;
 	float realBrake = 0;
 
 	{ // Update throttle/brake forces
@@ -678,7 +609,7 @@ void Car::_UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int 
 				// No throttle, we are coasting
 				engineThrottle = 0;
 
-				// Apply coasting brake, we full-break when coasting very slowly
+				// Apply coasting brake, we full-brake when coasting very slowly
 				bool shouldFullStop = (absForwardSpeed_UU < STOPPING_FORWARD_VEL);
 				realBrake = shouldFullStop ? 1 : COASTING_BRAKE_FACTOR;
 			}
@@ -694,6 +625,23 @@ void Car::_UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int 
 			_bulletVehicle.m_wheelInfo[i].m_brake = driveBrakeForce;
 		}
 	}
+
+	{ // Update steering using this car body's exact Ackermann-adjusted curve
+		float steerAngle = _steerCurve.GetOutput(absForwardSpeed_UU);
+
+		if (_internalState.handbrakeVal) {
+			steerAngle +=
+				(_powerslideSteerCurve.GetOutput(absForwardSpeed_UU) - steerAngle)
+				* _internalState.handbrakeVal;
+		}
+
+		steerAngle *= ShapeInput(controls.steer, config.steeringSensitivity);
+		_bulletVehicle.m_wheelInfo[0].m_steerAngle = steerAngle;
+		_bulletVehicle.m_wheelInfo[1].m_steerAngle = steerAngle;
+	}
+
+	// Exact RL VehicleSim: turn wheels to this tick's steer angle BEFORE measuring wheel slip
+	_bulletVehicle.updateWheelBases();
 
 	{ // Update friction
 		for (int i = 0; i < _bulletVehicle.m_wheelInfo.size(); i++) {
@@ -732,13 +680,10 @@ void Car::_UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int 
 					longFriction = 1; // If we aren't powersliding, it's not scaled down
 				}
 
-				// (A wheel on a car or the ball is never sticky)
-				bool isContactSticky = realThrottle != 0 && wheel.m_isInContactWithWorld;
+				// Exact RL wall grip: only sticky on world surfaces when _inputThrottle != 0
+				bool isContactSticky = _inputThrottle != 0 && wheel.m_isInContactWithWorld;
 
-				if (isContactSticky) {
-					// Keep current friction values
-				} else {
-					// Scale friction down with non-sticky friction curve
+				if (!isContactSticky) {
 					float nonStickyScale = NON_STICKY_FRICTION_FACTOR_CURVE.GetOutput(wheel.m_raycastInfo.m_contactNormalWS.z());
 					latFriction *= nonStickyScale;
 					longFriction *= nonStickyScale;
@@ -749,12 +694,20 @@ void Car::_UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int 
 			}
 		}
 	}
+}
 
-	// Update sticky forces if at least 1 wheel had world contact last tick, along those wheels' contact normals
-	if (prevWorldWheels > 0) {
-		btVector3 upwardsDir = (prevWorldWheelNormalSum == btVector3(0, 0, 0)) ? _bulletVehicle.getUpVector() : prevWorldWheelNormalSum.safeNormalized();
+void Car::_UpdateStickyForce(float forwardSpeed_UU) {
+	using namespace RLConst;
 
-		bool fullStick = (rawInputThrottle != 0) || (absForwardSpeed_UU > STOPPING_FORWARD_VEL);
+	bool wheelsHaveWorldContact = false;
+	for (int i = 0; i < _bulletVehicle.m_wheelInfo.size(); i++)
+		wheelsHaveWorldContact |= _bulletVehicle.m_wheelInfo[i].m_isInContactWithWorld;
+
+	// Update sticky forces if at least 1 wheel has world contact (uses previous tick's rays)
+	if (wheelsHaveWorldContact) {
+		btVector3 upwardsDir = _bulletVehicle.getUpwardsDirFromWheelContacts();
+
+		bool fullStick = (_inputThrottle != 0) || (abs(forwardSpeed_UU) > STOPPING_FORWARD_VEL);
 
 		float stickyForceScale = config.threeWheels ? 0 : 0.5f;
 		if (fullStick)
@@ -767,8 +720,7 @@ void Car::_UpdateWheels(float tickTime, const MutatorConfig& mutatorConfig, int 
 void Car::_UpdateBoost(float tickTime, const MutatorConfig& mutatorConfig, float forwardSpeed_UU) {
 	using namespace RLConst;
 
-	// As the game, the first boost tick is free, and while boosting the boost is paid first, stopping without pushing
-	// once the tank is empty
+	// Exact RL boost: first boost tick is free; while boosting, boost is paid first and stops without pushing once empty
 	bool push;
 	if (_internalState.isBoosting) {
 		_internalState.boost = RS_MAX(_internalState.boost - mutatorConfig.boostUsedPerSecond * tickTime, 0);
@@ -780,8 +732,11 @@ void Car::_UpdateBoost(float tickTime, const MutatorConfig& mutatorConfig, float
 	_internalState.isBoosting = push;
 
 	if (push) {
-		// In the air, the game's air control throttle adds THROTTLE_AIR_ACCEL to the boost (see _UpdateAirTorque)
-		float boostAccel = _internalState.isOnGround ? mutatorConfig.boostAccelGround : mutatorConfig.boostAccelAir - THROTTLE_AIR_ACCEL;
+		// In the air (0 wheels touching anything), AirControl applies THROTTLE_AIR_ACCEL, so Boost applies boostAccelAir - THROTTLE_AIR_ACCEL
+		bool anyWheelContact = false;
+		for (int i = 0; i < 4; i++)
+			anyWheelContact |= _internalState.wheelsWithContact[i];
+		float boostAccel = anyWheelContact ? mutatorConfig.boostAccelGround : (mutatorConfig.boostAccelAir - THROTTLE_AIR_ACCEL);
 		_rigidBody.applyCentralForce(boostAccel * UU_TO_BT * GetForwardDir() * CAR_MASS_BT);
 		_internalState.boostingTime += tickTime;
 		_internalState.timeSinceBoosted = 0;
@@ -798,48 +753,39 @@ void Car::_UpdateBoost(float tickTime, const MutatorConfig& mutatorConfig, float
 	_internalState.boost = RS_MIN(RS_MAX(_internalState.boost, 0), RLConst::BOOST_MAX);
 }
 
-void Car::_StartJump(const MutatorConfig& mutatorConfig) {
-	using namespace RLConst;
-	_internalState.isJumping = true;
-	_internalState.jumpTime = 0;
-	_jumpHoldBroken = false;
-	btVector3 jumpStartForce = GetUpDir() * mutatorConfig.jumpImmediateForce * UU_TO_BT * CAR_MASS_BT;
-	_rigidBody.applyCentralImpulse(jumpStartForce);
-	_LimitVelocities(); // The game limits the velocities after the jump impulse
-}
-
 void Car::_UpdateJump(float tickTime, const MutatorConfig& mutatorConfig, bool jumpPressed) {
 	using namespace RLConst;
-	if (_internalState.isOnGround && !_internalState.isJumping) {
-		if (_internalState.hasJumped && _internalState.jumpTime < JUMP_MIN_TIME + JUMP_RESET_TIME_PAD) {
-			// Don't reset the jump just yet, we might still be leaving the ground
-			// This fixes the bug where jump is reset before we actually leave the ground after a minimum-time jump
-			// TODO: RL does something similar to this time-pad, but not exactly the same
-		} else {
-			_internalState.hasJumped = false;
-			_internalState.jumpTime = 0;
-			_jumpHoldBroken = false;
-		}
-	}
+
+	// Exact RL CarComponent_Jump_TA: ground jump requires !hasJumped, which clears either on a real landing
+	// (OnGroundChanged in _PreTickUpdate) or after JUMP_LEAVE_GROUND_TIME (0.125s) post-jump while still grounded.
+	if (_internalState.isOnGround && !_internalState.isJumping && _internalState.hasJumped &&
+	    _internalState.jumpTime >= JUMP_LEAVE_GROUND_TIME)
+		_internalState.hasJumped = false;
 
 	if (_internalState.isJumping) {
-		if (!controls.jump)
-			_jumpHoldBroken = true;
-		if (_internalState.jumpTime < JUMP_MIN_TIME || (controls.jump && !_jumpHoldBroken && _internalState.jumpTime < JUMP_MAX_TIME)) {
+		_internalState.jumpReleased |= !controls.jump;
+		if (_internalState.jumpTime < JUMP_MIN_TIME || (!_internalState.jumpReleased && _internalState.jumpTime < JUMP_MAX_TIME)) {
 			// Continue jump
 			_internalState.isJumping = true;
 		} else {
-			// We can't keep jumping any longer
+			// End jump; jumpTime now tracks time since jump ended
 			_internalState.isJumping = false;
+			_internalState.jumpTime = 0;
 		}
+	} else if (_internalState.isOnGround && jumpPressed && !_internalState.hasJumped) {
+		// Start jumping
+		_internalState.isJumping = true;
+		_internalState.jumpReleased = false;
+		_internalState.jumpTime = 0;
+		btVector3 jumpStartForce = GetUpDir() * mutatorConfig.jumpImmediateForce * UU_TO_BT * CAR_MASS_BT;
+		_rigidBody.applyCentralImpulse(jumpStartForce);
 	}
 
 	if (_internalState.isJumping) {
 		_internalState.hasJumped = true;
 
-		// Apply extra long-jump force
+		// Exact RL: full JumpForce from the press tick onward
 		btVector3 totalJumpForce = GetUpDir() * mutatorConfig.jumpAccel;
-
 		_rigidBody.applyCentralForce(totalJumpForce * UU_TO_BT * CAR_MASS_BT);
 	}
 
@@ -848,7 +794,7 @@ void Car::_UpdateJump(float tickTime, const MutatorConfig& mutatorConfig, bool j
 	}
 }
 
-void Car::_UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, bool updateAirControl, float rawPitch, float pitchLockRestartTime) {
+void Car::_UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, bool updateAirControl, float rawPitch) {
 	using namespace RLConst;
 
 	btVector3
@@ -856,6 +802,9 @@ void Car::_UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, b
 		dirYaw_up = GetUpDir(),
 		dirRoll_forward = -GetForwardDir();
 
+	// Exact RL AirControl runs during dodges AND auto-flips (pitch input locked during dodge / post-dodge window,
+	// yaw & roll steer freely, all 3 axes damped).
+	bool doAirControl = true;
 	if (_internalState.isFlipping)
 		_internalState.isFlipping = _internalState.hasFlipped && _internalState.flipTime < FLIP_TORQUE_TIME;
 
@@ -864,40 +813,34 @@ void Car::_UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, b
 		btVector3 relDodgeTorque = _internalState.flipRelTorque;
 
 		if (!_internalState.flipRelTorque.IsZero()) {
-			// Exact UE3 dodge torque (integer-rounded at SetDodgeSettings via floor(x + 0.5))
-			float torqueX = relDodgeTorque.x() * FLIP_TORQUE_X;
-			float torqueY = relDodgeTorque.y() * FLIP_TORQUE_Y;
-
-			// Flip cancel check: the game cancels pitch torque once the dodge has run for FLIP_TORQUE_MIN_TIME (0.041s),
-			// using raw (pre-sensitivity) quantized -pitch while leaving roll torque (torqueX) untouched.
+			// Flip cancel check: cancels pitch torque once active for >= FLIP_TORQUE_MIN_TIME (0.041s),
+			// using raw (pre-sensitivity) quantized -pitch while leaving roll torque untouched.
 			const float cancelPitch = (_internalState.flipTime >= FLIP_TORQUE_MIN_TIME) ? -QuantizeAxisInput(-rawPitch) : 0;
 			float pitchScale = 1;
 			if (relDodgeTorque.y() != 0 && cancelPitch != 0) {
 				if (RS_SGN(relDodgeTorque.y()) == RS_SGN(cancelPitch)) {
 
 #ifndef RS_MAX_SPEED
-					pitchScale = 1 - RS_MIN(abs(cancelPitch), 1); // Sanity clamp
+					pitchScale = 1 - RS_MIN(abs(cancelPitch), 1);
 #else
-					pitchScale = 1 - abs(cancelPitch); // No sanity check
+					pitchScale = 1 - abs(cancelPitch);
 #endif
 				}
 			}
 
-			torqueY *= pitchScale;
+			relDodgeTorque.y() *= pitchScale;
 
-			btVector3 dodgeTorque(torqueX, torqueY, 0);
+			btVector3 dodgeTorque = relDodgeTorque * btVector3(FLIP_TORQUE_X, FLIP_TORQUE_Y, 0);
 			_rigidBody.applyTorque(_rigidBody.m_invInertiaTensorWorld.inverse() * _rigidBody.getWorldTransform().m_basis * dodgeTorque);
 		}
 	}
 
-	// The game keeps air control running during a dodge (yaw and roll steer, pitch locked, all 3 axes damped)
-	bool doAirControl = !_internalState.isAutoFlipping && updateAirControl;
+	doAirControl &= updateAirControl;
 	if (doAirControl) {
 
 		float pitchTorqueScale = 1;
 
-		// Exact RL FUN_140eb3400: air control sensitivity & keyboard air-pitch safety apply ONLY here,
-		// never to dodge deadzone, dodge direction, or flip cancel.
+		// Air control sensitivity & keyboard air-pitch safety apply only here (never to dodge/cancel)
 		float
 			airPitch = controls.airPitchSafety ? 0.f : ShapeInput(controls.pitch, config.airControlSensitivity),
 			airYaw = ShapeInput(controls.yaw, config.airControlSensitivity),
@@ -909,11 +852,11 @@ void Car::_UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, b
 			if (_internalState.isFlipping) {
 				pitchTorqueScale = 0;
 			} else if (_internalState.hasFlipped) {
-				// Extra pitch lock after flip has finished
 				if (_internalState.flipTime < FLIP_TORQUE_TIME + FLIP_PITCHLOCK_EXTRA_TIME)
 					pitchTorqueScale = 0;
 			}
-			if (pitchLockRestartTime >= 0 && pitchLockRestartTime < FLIP_PITCHLOCK_EXTRA_TIME)
+			// Exact RL GA-5: 0.3s extra pitch lock after a wavedash / mid-flip landing
+			if (_internalState.dodgePitchLockTime > tickTime / 2)
 				pitchTorqueScale = 0;
 
 			torque = (airPitch * dirPitch_right * pitchTorqueScale * CAR_AIR_CONTROL_TORQUE.x) +
@@ -936,32 +879,6 @@ void Car::_UpdateAirTorque(float tickTime, const MutatorConfig& mutatorConfig, b
 			(dirRoll_forward * dampRoll);
 		_rigidBody.applyTorque(_rigidBody.m_invInertiaTensorWorld.inverse() * (torque - damping) * CAR_TORQUE_SCALE);
 	}
-
-	// While boosting (last tick's state), the game's air throttle is full forward
-	float airThrottle = _internalState.isBoosting ? 1.f : controls.throttle;
-	if (airThrottle != 0 && updateAirControl)
-		_rigidBody.applyCentralForce(GetForwardDir() * airThrottle * THROTTLE_AIR_ACCEL * UU_TO_BT * CAR_MASS_BT);
-}
-
-// The flip time as the game's flip restart timer, once a landing clears hasFlipped: a mid-flip landing restarts it at 0,
-// otherwise it counts from the end of the flip. A zero timer with no flip active stays zero and means unknown
-float Car::_GetFlipRestartTime(float tickTime) const {
-	using namespace RLConst;
-	if (!_internalState.hasFlipped)
-		return _internalState.flipTime;
-	if (_internalState.isFlipping)
-		return 0;
-	if (_internalState.flipTime < FLIP_TORQUE_TIME)
-		return 0;
-	int k = (int)rintf(_internalState.flipTime / tickTime) - (int)rintf(FLIP_TORQUE_TIME / tickTime);
-	if (k < 1)
-		k = 1;
-	if (k > 64)
-		return (float)k * tickTime;
-	float t = 0;
-	for (int i = 0; i < k; i++)
-		t += tickTime;
-	return t;
 }
 
 void Car::_UpdateDoubleJumpOrFlip(float tickTime, const MutatorConfig& mutatorConfig, bool jumpPressed, float forwardSpeed_UU, float rawPitch) {
@@ -970,15 +887,15 @@ void Car::_UpdateDoubleJumpOrFlip(float tickTime, const MutatorConfig& mutatorCo
 	float tickTimeScale = tickTime / (1 / 120.f);
 
 	if (_internalState.isOnGround) {
+		// Exact RL GA-5: landing while a dodge is still active starts the 0.3s post-dodge pitch lock (wavedash)
+		if (_internalState.isFlipping)
+			_internalState.dodgePitchLockTime = FLIP_PITCHLOCK_EXTRA_TIME;
 		_internalState.hasDoubleJumped = false;
-		_internalState.flipTime = _GetFlipRestartTime(tickTime);
 		_internalState.hasFlipped = false;
 		_internalState.airTime = 0;
 		_internalState.airTimeSinceJump = 0;
-	}
-
-	// A press while the game's car is off the ground (by last tick's contacts) takes the air branch
-	if (!_internalState.isOnGround || jumpPressed) {
+		_internalState.flipTime = 0;
+	} else {
 		_internalState.airTime += tickTime;
 
 		if (_internalState.hasJumped && !_internalState.isJumping) {
@@ -988,14 +905,12 @@ void Car::_UpdateDoubleJumpOrFlip(float tickTime, const MutatorConfig& mutatorCo
 		}
 
 		if (jumpPressed && _internalState.airTimeSinceJump < DOUBLEJUMP_MAX_DELAY) {
-			// The game's dodge input quantizes the negated raw pitch (C-2)
-			CarControls controls = this->controls;
-			controls.pitch = -QuantizeAxisInput(-rawPitch);
-			float inputMagnitude = abs(controls.yaw) + abs(controls.pitch) + abs(controls.roll);
+			// Exact RL C-2: dodge forward axis is quantized -rawPitch
+			float dodgeForward = QuantizeAxisInput(-rawPitch);
+			float inputMagnitude = abs(controls.yaw) + abs(dodgeForward) + abs(controls.roll);
 			bool isFlipInput = inputMagnitude >= config.dodgeDeadzone;
 
 			bool canUse;
-
 			if (isFlipInput) {
 				canUse = (!_internalState.hasDoubleJumped && !_internalState.hasFlipped) || mutatorConfig.unlimitedFlips;
 			} else {
@@ -1012,15 +927,14 @@ void Car::_UpdateDoubleJumpOrFlip(float tickTime, const MutatorConfig& mutatorCo
 					_internalState.hasFlipped = true;
 					_internalState.isFlipping = true;
 
-					// Exact RL CarComponent_Dodge_TA.SetDodgeSettings (Patch 2) & GetDodgeImpulse (Patch 61 / GA-7):
-					// 1. Normalize (-pitch, yaw + roll, 0) FIRST with no pre-normalization 0.1 deadzone (so yaw+roll combos
-					//    like DAR + counter-steer still dodge cleanly, while exact stall yaw=-1, roll=+1 yields zero).
-					// 2. Compute UE3 integer-rounded dodge torque (floor(val + 0.5)) from that normalized vector.
-					// 3. Zero impulse components <= 0.1 AFTER normalization for GetDodgeImpulse.
 					{
 						float forwardSpeedRatio = abs(forwardSpeed_UU) / CAR_MAX_SPEED;
 
-						btVector3 dodgeDir = btVector3(-controls.pitch, controls.yaw + controls.roll, 0);
+						// Exact RL SetDodgeSettings & GetDodgeImpulse:
+						// 1. Normalize (dodgeForward, yaw + roll, 0) FIRST with no pre-norm deadzone
+						// 2. Compute UE3 integer-rounded dodge torque from that normalized vector
+						// 3. Zero impulse components <= 0.1 AFTER normalization
+						btVector3 dodgeDir = btVector3(dodgeForward, controls.yaw + controls.roll, 0);
 						float dodgeLenSq = dodgeDir.length2();
 						dodgeDir = (dodgeLenSq >= 1e-8f) ? (dodgeDir / sqrtf(dodgeLenSq)) : btVector3(0, 0, 0);
 
@@ -1038,7 +952,6 @@ void Car::_UpdateDoubleJumpOrFlip(float tickTime, const MutatorConfig& mutatorCo
 
 						if (!dodgeDir.fuzzyZero()) {
 							bool shouldDodgeBackwards;
-
 							if (abs(forwardSpeed_UU) < 100.0f) {
 								shouldDodgeBackwards = dodgeDir.x() < 0.0f;
 							} else {
@@ -1063,32 +976,40 @@ void Car::_UpdateDoubleJumpOrFlip(float tickTime, const MutatorConfig& mutatorCo
 							Vec finalDeltaVel = initalDodgeVel.x * forwardDir2D + initalDodgeVel.y * rightDir2D;
 
 							_rigidBody.applyCentralImpulse(finalDeltaVel * UU_TO_BT * CAR_MASS_BT);
-							_LimitVelocities(); // The game limits the velocities after the dodge impulse
 						}
 					}
-
 				} else {
 					// Double jump, add upwards velocity
 					btVector3 jumpStartForce = GetUpDir() * JUMP_IMMEDIATE_FORCE * UU_TO_BT * CAR_MASS_BT;
 					_rigidBody.applyCentralImpulse(jumpStartForce);
-					_LimitVelocities(); // The game limits the velocities after the double jump impulse
 
 					_internalState.hasDoubleJumped = true;
 				}
 			}
-
-			// The game's flip clock reads 0 on the dodge tick
-			if (_internalState.isFlipping && _internalState.flipTime == 0)
-				_internalState.flipTime = -tickTime;
 		}
 	}
+}
 
-	// (The z-damping is in _TickStartUpdate)
-	if (_internalState.isFlipping || _internalState.hasFlipped || _internalState.flipTime != 0) {
-		// Increment flip time even after we are done flipping, as the game's flip restart timer
-		// We need to count the time after for FLIP_PITCHLOCK_EXTRA_TIME to work
+void Car::_UpdateFlipTime(float tickTime) {
+	using namespace RLConst;
+
+	float tickTimeScale = tickTime / (1 / 120.f);
+
+	// Exact RL CarComponent_Dodge_TA: active time before this tick drives both dodge torque and Z damping
+	// (0.15s..0.65s while falling, 0.15s..0.21s while rising), then advances after.
+	if (_internalState.isFlipping) {
+		if (_internalState.flipTime <= FLIP_TORQUE_TIME) {
+			if (_internalState.flipTime >= FLIP_Z_DAMP_START &&
+			    (_rigidBody.m_linearVelocity.z() < 0 || _internalState.flipTime < FLIP_Z_DAMP_END)) {
+				_rigidBody.m_linearVelocity.z() *= powf(1 - FLIP_Z_DAMP_120, tickTimeScale);
+			}
+		}
+		_internalState.flipTime += tickTime;
+	} else if (_internalState.hasFlipped) {
+		// Keep incrementing after flip ends for FLIP_PITCHLOCK_EXTRA_TIME
 		_internalState.flipTime += tickTime;
 	}
+	_internalState.dodgePitchLockTime = RS_MAX(_internalState.dodgePitchLockTime - tickTime, 0.f);
 }
 
 void Car::_UpdateAutoFlip(float tickTime, const MutatorConfig& mutatorConfig, bool jumpPressed) {
@@ -1098,29 +1019,31 @@ void Car::_UpdateAutoFlip(float tickTime, const MutatorConfig& mutatorConfig, bo
 		jumpPressed &&
 		!_internalState.isAutoFlipping && !_internalState.isFlipping &&
 		_internalState.worldContact.hasContact &&
-		_internalState.worldContact.contactNormal.z > CAR_AUTOFLIP_NORMZ_THRESH
+		_internalState.worldContact.contactNormal.z > CAR_AUTOFLIP_NORMZ_THRESH &&
+		_internalState.worldContact.contactNormal.Dot(GetUpDir()) < CAR_AUTOFLIP_UP_DOT_THRESH
 		) {
 
 		Angle angles = Angle::FromRotMat(_internalState.rotMat);
-
-		// The game gates on the car's up axis against the contact normal, not the roll
 		float absRoll = abs(angles.roll);
-		if (_internalState.worldContact.contactNormal.Dot(GetUpDir()) < CAR_AUTOFLIP_UP_DOT_THRESH) {
-			_internalState.autoFlipTimer = CAR_AUTOFLIP_TIME * (absRoll / M_PI);
-			_internalState.autoFlipTorqueScale = (angles.roll > 0) ? 1 : -1;
-			_internalState.isAutoFlipping = true;
+		_internalState.autoFlipTimer = CAR_AUTOFLIP_TIME * (absRoll / M_PI);
+		_internalState.autoFlipTorqueScale = (angles.roll > 0) ? 1 : -1;
+		_internalState.isAutoFlipping = true;
 
-			_rigidBody.applyCentralImpulse(-GetUpDir() * CAR_AUTOFLIP_IMPULSE * UU_TO_BT * CAR_MASS_BT);
-		}
+		_rigidBody.applyCentralImpulse(-GetUpDir() * CAR_AUTOFLIP_IMPULSE * UU_TO_BT * CAR_MASS_BT);
 	}
+}
+
+void Car::_UpdateAutoFlipTorque(float tickTime) {
+	using namespace RLConst;
 
 	if (_internalState.isAutoFlipping) {
 		if (_internalState.autoFlipTimer <= 0 || _internalState.isOnGround) {
 			_internalState.isAutoFlipping = false;
 			_internalState.autoFlipTimer = 0;
 		} else {
-			// Exact RL FlipCar (Patch 4): 1000 rad/s impulse per tick immediately saturated at 5.5 rad/s
-			btVector3 angVel = _rigidBody.m_angularVelocity + GetForwardDir() * 1000.f * _internalState.autoFlipTorqueScale;
+			// Exact RL FlipCar: 1000 rad/s angular-velocity change capped immediately at 5.5 rad/s
+			btVector3 angVel = _rigidBody.m_angularVelocity +
+				GetForwardDir() * CAR_AUTOFLIP_ANGVEL_CHANGE * _internalState.autoFlipTorqueScale;
 			if (angVel.length2() > CAR_MAX_ANG_SPEED * CAR_MAX_ANG_SPEED)
 				angVel = angVel.normalized() * CAR_MAX_ANG_SPEED;
 			_rigidBody.m_angularVelocity = angVel;
@@ -1130,12 +1053,12 @@ void Car::_UpdateAutoFlip(float tickTime, const MutatorConfig& mutatorConfig, bo
 	}
 }
 
-void Car::_UpdateAutoRoll(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsInContact, const btVector3& wheelNormalSum) {
+void Car::_UpdateAutoRoll(float tickTime, const MutatorConfig& mutatorConfig, int numWheelsOnWorld) {
 	using namespace RLConst;
 
 	btVector3 groundUpDir;
-	if (numWheelsInContact > 0) {
-		groundUpDir = (wheelNormalSum == btVector3(0, 0, 0)) ? _bulletVehicle.getUpVector() : wheelNormalSum.safeNormalized();
+	if (numWheelsOnWorld > 0) {
+		groundUpDir = _bulletVehicle.getUpwardsDirFromWheelContacts();
 	} else {
 		groundUpDir = _internalState.worldContact.contactNormal;
 	}
@@ -1144,9 +1067,8 @@ void Car::_UpdateAutoRoll(float tickTime, const MutatorConfig& mutatorConfig, in
 
 	btVector3
 		forwardDir = GetForwardDir(),
-		rightDir = GetRightDir(),
-		upDir = GetUpDir();
-	
+		rightDir = GetRightDir();
+
 	btVector3
 		crossRightDir = groundUpDir.cross(forwardDir),
 		crossForwardDir = groundDownDir.cross(crossRightDir);
