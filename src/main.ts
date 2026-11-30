@@ -18,8 +18,10 @@ import { VFXManager } from './render/vfxManager';
 import { CameraController, CameraSettings } from './render/cameraController';
 import { HudController } from './ui/hud';
 import { SettingsDrawer, LabState } from './ui/settingsDrawer';
+import { OnlineModal } from './ui/onlineModal';
+import { OnlineManager, LocalPlayerProfile } from './net/onlineManager';
 
-// Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare)
+// Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare, countdown, demo boom)
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private boostGain: GainNode | null = null;
@@ -39,7 +41,6 @@ class SoundEngine {
 
   private ensureBoostLoop(ctx: AudioContext): void {
     if (this.boostGain) return;
-    // Filtered pink-ish noise rocket thruster + subtle low sub harmonic
     const bufferSize = ctx.sampleRate * 2;
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
@@ -132,11 +133,44 @@ class SoundEngine {
     osc.stop(now + 0.25);
   }
 
+  playCountdown(isGo: boolean): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = isGo ? [523.25, 659.25, 783.99] : [440];
+    for (const f of freqs) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = isGo ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(f, now);
+      gain.gain.setValueAtTime(isGo ? 0.09 : 0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + (isGo ? 0.34 : 0.16));
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + (isGo ? 0.36 : 0.18));
+    }
+  }
+
+  playDemoBoom(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(128, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.38);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.44);
+  }
+
   playGoal(): void {
     const ctx = this.ensureCtx();
     if (!ctx) return;
     const now = ctx.currentTime;
-    // Deep explosion sub drop + triumphant stadium horn triad
     const sub = ctx.createOscillator();
     const subGain = ctx.createGain();
     sub.type = 'sine';
@@ -169,6 +203,7 @@ async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   const hudRoot = document.getElementById('hud-root') as HTMLElement;
   const drawerRoot = document.getElementById('drawer-root') as HTMLElement;
+  const onlineRoot = document.getElementById('online-root') as HTMLElement;
   const loadingOverlay = document.getElementById('loading-overlay') as HTMLElement;
   const loadingStatus = document.getElementById('loading-status') as HTMLElement;
 
@@ -252,10 +287,20 @@ async function bootstrap(): Promise<void> {
   scene.add(arenaRenderer.group);
 
   const carRenderer = new CarRenderer(scene, stadiumEnvMap);
+  const remoteCarRenderers: CarRenderer[] = [];
   const ballRenderer = new BallRenderer(scene, stadiumEnvMap);
   const vfxManager = new VFXManager(scene);
   const cameraController = new CameraController();
   const sound = new SoundEngine();
+
+  const ensureRemoteCarRenderer = (idx: number): CarRenderer => {
+    while (remoteCarRenderers.length <= idx) {
+      const r = new CarRenderer(scene, currentEnvMapRef());
+      r.setVisible(false);
+      remoteCarRenderers.push(r);
+    }
+    return remoteCarRenderers[idx];
+  };
 
   // 3. State, Persistence & UI Wiring
   let timeScale = 1.0;
@@ -264,8 +309,12 @@ async function bootstrap(): Promise<void> {
   let prevHasSecond = false;
   let prevSupersonic = false;
   let prevGoalTeam = -1;
+  let prevMatchPhase = 'lobby';
+  let prevCountdownNum = 0;
   let currentPixelRatio = 1.0;
   let cachedEnvMap: THREE.Texture | null = stadiumEnvMap;
+  let activeEnvMap: THREE.Texture | null = stadiumEnvMap;
+  const currentEnvMapRef = () => activeEnvMap;
 
   const defaultPersisted: PersistedLabSettingsV1 = {
     version: 1,
@@ -361,8 +410,10 @@ async function bootstrap(): Promise<void> {
     sunLight.castShadow = useShadows;
     renderer.shadowMap.needsUpdate = useShadows;
     arenaRenderer.setPerformanceMode(isFast);
-    carRenderer.setEnvMap(useEnv ? cachedEnvMap : null);
-    ballRenderer.setEnvMap(useEnv ? cachedEnvMap : null);
+    activeEnvMap = useEnv ? cachedEnvMap : null;
+    carRenderer.setEnvMap(activeEnvMap);
+    for (const r of remoteCarRenderers) r.setEnvMap(activeEnvMap);
+    ballRenderer.setEnvMap(activeEnvMap);
     if (shadowsChanged) {
       scene.traverse((obj) => {
         const mat = (obj as THREE.Mesh).material;
@@ -383,7 +434,19 @@ async function bootstrap(): Promise<void> {
   sound.enabled = labState.soundEnabled;
 
   let drawer!: SettingsDrawer;
+  let onlineModal!: OnlineModal;
+  let online!: OnlineManager;
   let input!: InputManager;
+
+  const syncControlsLock = () => {
+    const locked = drawer.isOpen || onlineModal.isOpen;
+    input.controlsLocked = locked;
+    if (locked) {
+      sound.setBoosting(false);
+    } else {
+      input.flushInputs();
+    }
+  };
 
   const setDebugOverlay = (val: boolean) => {
     labState.debugHitbox = val;
@@ -393,6 +456,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const resetFreePlay = (preset = 5) => {
+    if (online?.isInMatch) return;
     prevGoalTeam = -1;
     prevSupersonic = false;
     sim.resetKickoff(preset);
@@ -403,6 +467,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const triggerFreeplayAction = (actionId: number) => {
+    if (online?.isInMatch) return;
     prevGoalTeam = -1;
     sim.freeplayAction(actionId);
     ballRenderer.update(sim.state, 0);
@@ -413,26 +478,62 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  const setDrawerOpen = (open: boolean) => {
-    drawer.setOpen(open);
-    input.controlsLocked = open;
-    if (open) {
-      sound.setBoosting(false);
-    } else {
-      input.flushInputs();
+  const restoreOfflineFreePlay = () => {
+    for (const r of remoteCarRenderers) {
+      r.setVisible(false);
+      r.setNameplate(null, 0);
     }
+    hud.setOnlineGoalEvent(null);
+    prevMatchPhase = 'lobby';
+    prevCountdownNum = 0;
+    sim.clearCars();
+    sim.addCar(0, labState.carBodyIndex);
+    sim.setLocalSlot(0);
+    sim.setCarsFrozen(false);
+    sim.setInfiniteBoost(labState.infiniteBoost);
+    sim.setDodgeDeadzone(labState.input.dodgeDeadzone);
+    sim.setSensitivities(labState.input.steerSensitivity, labState.input.aerialSensitivity);
+    carRenderer.setPaintPreset(labState.carPaintIndex);
+    carRenderer.setVisible(true);
+    resetFreePlay(5);
+  };
+
+  const setDrawerOpen = (open: boolean) => {
+    if (open && onlineModal.isOpen) onlineModal.setOpen(false);
+    drawer.setOpen(open);
+    syncControlsLock();
+  };
+
+  const setOnlineModalOpen = (open: boolean) => {
+    if (open && drawer.isOpen) drawer.setOpen(false);
+    onlineModal.setOpen(open);
+    syncControlsLock();
   };
 
   const toggleDrawer = () => {
+    if (onlineModal.isOpen) {
+      setOnlineModalOpen(false);
+      return;
+    }
     setDrawerOpen(!drawer.isOpen);
   };
 
   const setInfiniteBoostMode = (infinite: boolean) => {
+    if (online?.isInMatch) return;
     labState.infiniteBoost = infinite;
     sim.setInfiniteBoost(infinite);
     drawer.syncInfiniteBoost(infinite);
     persistNow();
   };
+
+  const getLocalProfile = (nameOverride?: string): LocalPlayerProfile => ({
+    name: nameOverride ?? onlineModal.playerName,
+    bodyIndex: labState.carBodyIndex,
+    paintIndex: labState.carPaintIndex,
+    dodgeDeadzone: labState.input.dodgeDeadzone,
+    steerSens: labState.input.steerSensitivity,
+    aerialSens: labState.input.aerialSensitivity,
+  });
 
   const hud = new HudController(hudRoot, {
     onFreeplayAction: triggerFreeplayAction,
@@ -441,9 +542,74 @@ async function bootstrap(): Promise<void> {
     onToggleInfiniteBoost: () => setInfiniteBoostMode(!labState.infiniteBoost),
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
     onToggleDrawer: toggleDrawer,
+    onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
+    onRematch: () => online.rematch(),
+    onReturnLobby: () => {
+      online.returnToLobby();
+      setOnlineModalOpen(true);
+    },
+    onLeaveOnline: () => {
+      online.disconnect();
+      setOnlineModalOpen(false);
+    },
   });
   hud.setTelemetryVisible(labState.showTelemetry);
   hud.updateKeybindHints(labState.keybinds);
+
+  online = new OnlineManager(sim, {
+    onRoomState: (state) => {
+      onlineModal.setRoomState(state);
+      if (state) {
+        const myP = state.players.find((p) => p.id === state.yourId);
+        if (myP && (state.phase === 'countdown' || state.phase === 'playing')) {
+          carRenderer.setPaintPreset(myP.paintIndex);
+        }
+        if (state.phase === 'countdown' && prevMatchPhase !== 'countdown') {
+          prevGoalTeam = -1;
+          prevCountdownNum = 4;
+          hud.setOnlineGoalEvent(null);
+          vfxManager.clearTrails();
+          ballRenderer.update(sim.state, 0);
+          cameraController.snapToState(sim.state, camera);
+        }
+        prevMatchPhase = state.phase;
+      }
+      syncControlsLock();
+    },
+    onQueueStatus: (q) => onlineModal.setQueueStatus(q),
+    onStatusChange: (msg, isErr) => onlineModal.setStatus(msg, isErr),
+    onGoalEvent: (ev) => {
+      hud.setOnlineGoalEvent(ev);
+    },
+    onDemoEvent: (ev) => {
+      hud.showDemoEvent(ev);
+      vfxManager.triggerDemoExplosion(ev.posRL, ev.victimTeam);
+      sound.playDemoBoom();
+      cameraController.triggerShake(5.5);
+    },
+    onDisconnect: () => {
+      restoreOfflineFreePlay();
+    },
+  });
+
+  onlineModal = new OnlineModal(onlineRoot, {
+    onCreateP2P: (fmt, name) => online.createP2PRoom(fmt, getLocalProfile(name)),
+    onJoinP2P: (code, name) => online.joinP2PRoom(code, getLocalProfile(name)),
+    onWsCreateRoom: (url, fmt, name) => online.connectWsCreateRoom(url, fmt, getLocalProfile(name)),
+    onWsJoinRoom: (url, code, name) => online.connectWsJoinRoom(url, code, getLocalProfile(name)),
+    onWsQuickMatch: (url, fmt, name) => online.connectWsQuickMatch(url, fmt, getLocalProfile(name)),
+    onCancelQueue: () => online.cancelQueue(),
+    onSwitchTeam: (team) => online.switchTeam(team),
+    onSetFormat: (fmt) => online.setFormat(fmt),
+    onStartMatch: () => online.startMatch(),
+    onRematch: () => online.rematch(),
+    onReturnLobby: () => online.returnToLobby(),
+    onLeave: () => {
+      online.disconnect();
+      setOnlineModalOpen(false);
+    },
+    onClose: () => setOnlineModalOpen(false),
+  });
 
   input = new InputManager(canvas, {
     onToggleBallCam: () => cameraController.toggleBallCam(),
@@ -460,10 +626,12 @@ async function bootstrap(): Promise<void> {
   drawer = new SettingsDrawer(drawerRoot, labState, {
     onSelectBody: (idx) => {
       sim.setCarBody(idx);
+      online.updateLocalProfile({ bodyIndex: idx });
       persistNow();
     },
     onSelectPaint: (idx) => {
       carRenderer.setPaintPreset(idx);
+      online.updateLocalProfile({ paintIndex: idx });
       persistNow();
     },
     onQualityChange: (q) => {
@@ -496,6 +664,11 @@ async function bootstrap(): Promise<void> {
       input.settings = { ...inp };
       sim.setDodgeDeadzone(inp.dodgeDeadzone);
       sim.setSensitivities(inp.steerSensitivity, inp.aerialSensitivity);
+      online.updateLocalProfile({
+        dodgeDeadzone: inp.dodgeDeadzone,
+        steerSens: inp.steerSensitivity,
+        aerialSens: inp.aerialSensitivity,
+      });
       persistNow();
     },
     onKeybindsChange: (kb) => {
@@ -511,6 +684,15 @@ async function bootstrap(): Promise<void> {
     onFreeplayAction: (actionId) => triggerFreeplayAction(actionId),
     onClose: () => setDrawerOpen(false),
   });
+
+  // Auto-open Online Lobby if launched via a friend's ?room=XXXXXX invite link!
+  const urlParams = new URLSearchParams(window.location.search);
+  const inviteRoom = urlParams.get('room');
+  const inviteWs = urlParams.get('ws') ?? undefined;
+  if (inviteRoom) {
+    onlineModal.prefillJoinCode(inviteRoom, inviteWs);
+    setOnlineModalOpen(true);
+  }
 
   // Initial snap
   cameraController.snapToState(sim.state, camera);
@@ -629,6 +811,29 @@ async function bootstrap(): Promise<void> {
       sim.step(ticks);
     },
     stats: () => ({ ...perfStats }),
+    online: {
+      state: () => ({
+        mode: online.mode,
+        pingMs: online.pingMs,
+        statusText: online.statusText,
+        roomState: online.roomState,
+        clock: online.getLatestMatchClock(),
+      }),
+      openModal: () => setOnlineModalOpen(true),
+      closeModal: () => setOnlineModalOpen(false),
+      connectWsCreate: (url: string, fmt: '1v1' | '2v2' | '3v3', name: string) =>
+        online.connectWsCreateRoom(url, fmt, getLocalProfile(name)),
+      connectWsJoin: (url: string, code: string, name: string) =>
+        online.connectWsJoinRoom(url, code, getLocalProfile(name)),
+      connectWsQuickMatch: (url: string, fmt: '1v1' | '2v2' | '3v3', name: string) =>
+        online.connectWsQuickMatch(url, fmt, getLocalProfile(name)),
+      createP2P: (fmt: '1v1' | '2v2' | '3v3', name: string, sigUrl?: string) =>
+        online.createP2PRoom(fmt, getLocalProfile(name), sigUrl),
+      joinP2P: (code: string, name: string, sigUrl?: string) =>
+        online.joinP2PRoom(code, getLocalProfile(name), sigUrl),
+      startMatch: () => online.startMatch(),
+      disconnect: () => online.disconnect(),
+    },
   };
   (window as unknown as { __rlLab?: typeof rlLabHandle }).__rlLab = rlLabHandle;
 
@@ -644,6 +849,8 @@ async function bootstrap(): Promise<void> {
     handbrake: false,
   };
 
+  let prevRemoteSnapPhase = 'lobby';
+
   function frame(now: number): void {
     requestAnimationFrame(frame);
 
@@ -655,7 +862,7 @@ async function bootstrap(): Promise<void> {
     }
 
     // Automatic dynamic resolution guard: if sustained FPS < 40 on weak GPUs, smoothly step down render scale
-    if (!drawer.isOpen && labState.graphicsQuality !== 'high') {
+    if (!drawer.isOpen && !onlineModal.isOpen && labState.graphicsQuality !== 'high') {
       if (smoothFps < 40) {
         lowFpsAccum += rawDt;
         if (lowFpsAccum > 1.5 && currentPixelRatio > 0.65) {
@@ -673,20 +880,72 @@ async function bootstrap(): Promise<void> {
     const controls = input.poll(sim.state.isOnGround);
 
     const tSim0 = performance.now();
-    // Exact RL ScoreSlomoCurve time dilation during PostGoalScored (0.1875x peak slow-mo!)
+    const isOnlineActive = online.isOnline && online.roomState !== null;
+    const isOnlineMatch = online.isInMatch;
+    const isRemoteClient = online.mode === 'p2p_guest' || online.mode === 'ws_client';
+    const effectiveTimeScale = isOnlineMatch ? 1.0 : timeScale;
     const slomo = sim.state.goalScoredTeam !== -1 ? sim.state.postGoalTimeDilation : 1.0;
-    const worldDt = drawer.isOpen ? 0 : rawDt * timeScale * slomo;
+    const simPaused = !isOnlineMatch && (drawer.isOpen || onlineModal.isOpen);
+    const worldDt = simPaused ? 0 : rawDt * effectiveTimeScale * slomo;
 
-    if (!drawer.isOpen) {
-      sim.setAirPitchSafety(input.airPitchSafetyActive);
+    let prevSnap: ReturnType<typeof online.tickRemoteClient> = null;
+    if (isRemoteClient && online.roomState && online.roomState.phase !== 'lobby') {
+      // Guest (WebRTC P2P or Dedicated WS): send 60Hz binary inputs & hydrate interpolated state
+      if (input.hasJumpLatch()) {
+        latchedControls.throttle = controls.throttle;
+        latchedControls.steer = controls.steer;
+        latchedControls.pitch = controls.pitch;
+        latchedControls.yaw = controls.yaw;
+        latchedControls.roll = controls.roll;
+        latchedControls.jump = true;
+        latchedControls.boost = controls.boost;
+        latchedControls.handbrake = controls.handbrake;
+        prevSnap = online.tickRemoteClient(latchedControls, input.airPitchSafetyActive, sim.state, now);
+        input.consumeJumpLatch();
+      } else {
+        prevSnap = online.tickRemoteClient(controls, input.airPitchSafetyActive, sim.state, now);
+      }
+      if (prevSnap && prevSnap.phase === 'countdown' && prevRemoteSnapPhase !== 'countdown') {
+        vfxManager.clearTrails();
+        ballRenderer.update(sim.state, 0);
+        cameraController.snapToState(sim.state, camera);
+      }
+      if (prevSnap) prevRemoteSnapPhase = prevSnap.phase;
+    } else if (online.mode === 'p2p_host' && online.roomState && online.roomState.phase !== 'lobby') {
+      // Authoritative WebRTC P2P Host: run 120Hz RocketSim match + broadcast 60Hz binary snapshots
       accumulator += worldDt;
-
-      // Batch fixed 120Hz physics ticks into minimal WASM calls per frame!
       const maxStepsPerFrame = 10;
       const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
       if (steps > 0) {
         if (input.hasJumpLatch()) {
-          // Exact RL sub-frame jump tap latch (FUN_140f1c190): fire jump on tick 0, then restore live button state
+          latchedControls.throttle = controls.throttle;
+          latchedControls.steer = controls.steer;
+          latchedControls.pitch = controls.pitch;
+          latchedControls.yaw = controls.yaw;
+          latchedControls.roll = controls.roll;
+          latchedControls.jump = true;
+          latchedControls.boost = controls.boost;
+          latchedControls.handbrake = controls.handbrake;
+          online.stepHostMatch(1, rawDt, latchedControls, input.airPitchSafetyActive, now);
+          input.consumeJumpLatch();
+          if (steps > 1) {
+            online.stepHostMatch(steps - 1, 0, controls, input.airPitchSafetyActive, now);
+          }
+        } else {
+          online.stepHostMatch(steps, rawDt, controls, input.airPitchSafetyActive, now);
+        }
+        accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
+      } else {
+        online.stepHostMatch(0, rawDt, controls, input.airPitchSafetyActive, now);
+      }
+    } else if (!simPaused) {
+      // Single-player Free Play (100% original 120Hz loop)
+      sim.setAirPitchSafety(input.airPitchSafetyActive);
+      accumulator += worldDt;
+      const maxStepsPerFrame = 10;
+      const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
+      if (steps > 0) {
+        if (input.hasJumpLatch()) {
           latchedControls.throttle = controls.throttle;
           latchedControls.steer = controls.steer;
           latchedControls.pitch = controls.pitch;
@@ -708,10 +967,12 @@ async function bootstrap(): Promise<void> {
         }
         accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
       }
+    }
 
-      const st = sim.state;
+    const st = sim.state;
 
-      // Audio & VFX triggers on exact 120Hz physics events
+    // Audio & VFX triggers on exact physics events (works identically in Free Play & Online!)
+    if (!simPaused) {
       if (st.lastBallHitTick > lastHitTickSeen) {
         lastHitTickSeen = st.lastBallHitTick;
         const extraSpd = Math.hypot(
@@ -736,10 +997,25 @@ async function bootstrap(): Promise<void> {
       if (st.isSupersonic && !prevSupersonic) {
         sound.playSupersonicBoom();
       }
-      sound.setBoosting(st.isBoosting);
+      sound.setBoosting(st.isBoosting && !st.isDemoed);
       prevHasJumped = st.hasJumped;
       prevHasSecond = hasSecond;
       prevSupersonic = st.isSupersonic;
+
+      // Kickoff 3-2-1-GO audio cue in online matches
+      if (isOnlineMatch && online.roomState) {
+        const clk = online.getLatestMatchClock();
+        if (online.roomState.phase === 'countdown') {
+          const n = Math.max(1, Math.ceil(clk.countdownSec));
+          if (n !== prevCountdownNum) {
+            prevCountdownNum = n;
+            sound.playCountdown(false);
+          }
+        } else if (online.roomState.phase === 'playing' && prevCountdownNum > 0) {
+          prevCountdownNum = 0;
+          sound.playCountdown(true);
+        }
+      }
 
       // Exact RL PostGoalScored flow: 3.0 game s (360 ticks) with ScoreSlomoCurve & Explosion_Large shake
       if (st.goalScoredTeam !== -1 && prevGoalTeam === -1) {
@@ -748,19 +1024,43 @@ async function bootstrap(): Promise<void> {
         vfxManager.triggerGoalExplosion(st);
         cameraController.triggerGoalExplosionShake(st.goalExplosionOriginRL);
       }
-      if (st.goalScoredTeam !== -1 && st.postGoalTicks >= 360) {
+      if (st.goalScoredTeam === -1 && prevGoalTeam !== -1) {
+        prevGoalTeam = -1;
+      }
+      if (!isOnlineMatch && st.goalScoredTeam !== -1 && st.postGoalTicks >= 360) {
         resetFreePlay(5);
       }
     }
     const simMs = performance.now() - tSim0;
 
-    const st = sim.state;
     const isBraking =
       controls.throttle < -0.05 && (st.forwardSpeedUU > 30 || controls.throttle < -0.5);
 
     const tRen0 = performance.now();
     carRenderer.update(st, cameraController.ballCam, worldDt, isBraking);
-    ballRenderer.update(st, drawer.isOpen ? 0 : rawDt);
+
+    // Update remote multiplayer cars + floating 3D team nameplates (zero overhead in Free Play!)
+    const localSlot = isOnlineActive ? (online.roomState?.yourSlot ?? 0) : 0;
+    let remoteUsed = 0;
+    if (isOnlineActive && online.roomState && online.roomState.phase !== 'lobby' && st.carCount > 1) {
+      for (let i = 0; i < st.carCount; i++) {
+        const c = st.cars[i];
+        if (c.slot === localSlot) continue;
+        const r = ensureRemoteCarRenderer(remoteUsed++);
+        const player = online.roomState.players.find((p) => p.slot === c.slot);
+        const paint = player?.paintIndex ?? (c.team === 0 ? 0 : 1);
+        r.setPaintPreset(paint);
+        r.setVisible(true);
+        r.setNameplate(player?.name ?? `P${c.slot + 1}`, c.team);
+        r.updateFromMultiCar(c, worldDt);
+        vfxManager.emitRemoteBoost(r, c.isBoosting && !c.isDemoed, worldDt);
+      }
+    }
+    for (let i = remoteUsed; i < remoteCarRenderers.length; i++) {
+      remoteCarRenderers[i].setVisible(false);
+    }
+
+    ballRenderer.update(st, simPaused ? 0 : rawDt);
     arenaRenderer.updateBoostPads(st.boostPads, worldDt);
     vfxManager.update(st, carRenderer, worldDt);
 
@@ -770,7 +1070,7 @@ async function bootstrap(): Promise<void> {
       fxLight.color.setHex(vfxManager.goalFlashColor);
       fxLight.distance = 4500;
       fxLight.intensity = vfxManager.goalFlashIntensity;
-    } else if (st.isBoosting) {
+    } else if (st.isBoosting && !st.isDemoed) {
       fxLight.position.copy(carRenderer.boostLightWorldPos);
       fxLight.color.setHex(0xff8c1a);
       fxLight.distance = 420;
@@ -791,13 +1091,23 @@ async function bootstrap(): Promise<void> {
     cameraController.update(
       st,
       camera,
-      drawer.isOpen ? 0 : worldDt,
+      simPaused ? 0 : worldDt,
       input.swivelX,
       input.swivelY,
       input.rearView,
-      drawer.isOpen ? 0 : rawDt
+      simPaused ? 0 : rawDt
     );
-    hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, timeScale * slomo, now);
+
+    const clk = online.getLatestMatchClock();
+    hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, effectiveTimeScale * slomo, now, {
+      isOnline: isOnlineActive,
+      isHost: online.isHost,
+      roomState: online.roomState,
+      matchTimeSec: clk.matchTimeSec,
+      countdownSec: clk.countdownSec,
+      overtime: clk.overtime,
+      pingMs: online.pingMs,
+    });
 
     renderer.render(scene, camera);
     perfStats.calls = renderer.info.render.calls;

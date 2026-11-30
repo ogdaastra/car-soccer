@@ -458,6 +458,52 @@ export class VFXManager {
     }
   }
 
+  public triggerDemoExplosion(posRL: [number, number, number], victimTeam: 0 | 1): void {
+    rlPosToThree(posRL[0], posRL[1], posRL[2], this.tmpHitPos);
+    const primaryHex = victimTeam === 0 ? 0xff6a00 : 0xff4500;
+    this.tmpNormal.set(0, 1, 0);
+    this.spawnShockwave(this.tmpHitPos, this.tmpNormal, primaryHex, 16, 0.48);
+
+    for (let i = 0; i < 52; i++) {
+      this.tmpEmitVel.set(Math.random() - 0.5, Math.random() * 0.9 + 0.15, Math.random() - 0.5)
+        .normalize()
+        .multiplyScalar(320 + Math.random() * 1150);
+      this.spawnParticle(
+        this.tmpHitPos,
+        this.tmpEmitVel,
+        0.38 + Math.random() * 0.45,
+        48 + Math.random() * 42,
+        6,
+        1.0,
+        0.48 + Math.random() * 0.35,
+        0.1,
+        -520,
+        1.9
+      );
+    }
+  }
+
+  public emitRemoteBoost(carRenderer: CarRenderer, isBoosting: boolean, dt: number): void {
+    if (!isBoosting || dt <= 0) return;
+    const count = Math.min(3, Math.max(1, Math.round(dt * 42)));
+    for (let i = 0; i < count; i++) {
+      const nozzle = i % 2 === 0 ? carRenderer.exhaustWorldLeft : carRenderer.exhaustWorldRight;
+      this.tmpEmitVel.set((Math.random() - 0.5) * 95, (Math.random() - 0.5) * 60, (Math.random() - 0.5) * 95);
+      this.spawnParticle(
+        nozzle,
+        this.tmpEmitVel,
+        0.16 + Math.random() * 0.14,
+        28 + Math.random() * 14,
+        4,
+        1.0,
+        0.58 + Math.random() * 0.3,
+        0.12,
+        20,
+        3.4
+      );
+    }
+  }
+
   public update(state: SimSnapshot, carRenderer: CarRenderer, dt: number): void {
     if (dt <= 0) return;
 

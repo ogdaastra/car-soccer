@@ -1,0 +1,16 @@
+{
+  "name": "rl-physics-lab-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dedicated 120Hz Bullet 3 + RocketSim WASM authoritative multiplayer server (1v1/2v2/3v3 Quick Match & Custom Rooms)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

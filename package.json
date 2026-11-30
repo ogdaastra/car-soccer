@@ -11,6 +11,7 @@
     "build:wasm": "bash physics/build_wasm.sh"
   },
   "dependencies": {
+    "peerjs": "^1.5.5",
     "three": "^0.170.0"
   },
   "devDependencies": {

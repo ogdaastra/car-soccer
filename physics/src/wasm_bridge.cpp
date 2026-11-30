@@ -20,13 +20,24 @@ namespace {
 
 constexpr int STATE_FLOATS = 272;
 constexpr int NUM_BOOST_PADS = 34;
+constexpr int MAX_CARS = 6;
+constexpr int MULTI_CAR_STRIDE = 40;
 
 Arena* g_arena = nullptr;
-Car* g_car = nullptr;
+Car* g_car = nullptr; // Convenience pointer to g_cars[g_localSlot]
+std::vector<Car*> g_cars;
+int g_carTeams[MAX_CARS] = {};
+int g_carBodies[MAX_CARS] = {};
+bool g_carAirPitchSafety[MAX_CARS] = {};
+uint64_t g_carLastBallHitTick[MAX_CARS] = {};
+int g_localSlot = 0;
+
 CarSoccer::ArenaMeshData g_arenaMesh;
 float g_stateBuf[STATE_FLOATS] = {};
+float g_multiCarBuf[MAX_CARS * MULTI_CAR_STRIDE] = {};
 
 bool g_infiniteBoost = true;
+bool g_carsFrozen = false;
 int g_carBodyIndex = 0; // 0=Octane, 1=Dominus, 2=Plank, 3=Breakout, 4=Hybrid, 5=Merc
 float g_dodgeDeadzone = 0.5f;
 float g_steerSensitivity = 1.0f;
@@ -36,6 +47,7 @@ int g_goalScoredTeam = -1;
 float g_goalSpeedKmh = 0.0f;
 int g_postGoalTicks = 0;
 uint64_t g_lastBallHitTick = 0;
+int g_lastTouchSlot = -1;
 Vec g_lastBallHitExtraVel = {0, 0, 0};
 Vec g_lastBallHitRelPos = {0, 0, 0};
 
@@ -65,8 +77,86 @@ const CarConfig& GetCarConfigByIndex(int idx) {
     }
 }
 
+void SyncMultiCarBuffer() {
+    const int count = std::min<int>(static_cast<int>(g_cars.size()), MAX_CARS);
+    for (int slot = 0; slot < count; ++slot) {
+        Car* car = g_cars[slot];
+        if (!car) continue;
+        CarState cs = car->GetState();
+
+        if (cs.ballHitInfo.isValid && cs.ballHitInfo.tickCountWhenHit > g_carLastBallHitTick[slot]) {
+            g_carLastBallHitTick[slot] = cs.ballHitInfo.tickCountWhenHit;
+            if (cs.ballHitInfo.tickCountWhenHit >= g_lastBallHitTick) {
+                g_lastBallHitTick = cs.ballHitInfo.tickCountWhenHit;
+                g_lastTouchSlot = slot;
+                g_lastBallHitExtraVel = cs.ballHitInfo.extraHitVel;
+                g_lastBallHitRelPos = cs.ballHitInfo.relativePosOnBall;
+            }
+        }
+
+        uint32_t flags = 0;
+        if (cs.isOnGround) flags |= (1u << 0);
+        if (cs.isSupersonic) flags |= (1u << 1);
+        if (cs.isJumping) flags |= (1u << 2);
+        if (cs.hasJumped) flags |= (1u << 3);
+        if (cs.hasDoubleJumped) flags |= (1u << 4);
+        if (cs.hasFlipped) flags |= (1u << 5);
+        if (cs.isFlipping) flags |= (1u << 6);
+        if (cs.isBoosting) flags |= (1u << 7);
+        if (cs.isDemoed) flags |= (1u << 8);
+        if (cs.isAutoFlipping) flags |= (1u << 9);
+
+        float* out = &g_multiCarBuf[slot * MULTI_CAR_STRIDE];
+        out[0] = cs.pos.x;
+        out[1] = cs.pos.y;
+        out[2] = cs.pos.z;
+        out[3] = cs.vel.x;
+        out[4] = cs.vel.y;
+        out[5] = cs.vel.z;
+        out[6] = cs.angVel.x;
+        out[7] = cs.angVel.y;
+        out[8] = cs.angVel.z;
+        out[9] = cs.rotMat.forward.x;
+        out[10] = cs.rotMat.forward.y;
+        out[11] = cs.rotMat.forward.z;
+        out[12] = cs.rotMat.right.x;
+        out[13] = cs.rotMat.right.y;
+        out[14] = cs.rotMat.right.z;
+        out[15] = cs.rotMat.up.x;
+        out[16] = cs.rotMat.up.y;
+        out[17] = cs.rotMat.up.z;
+        out[18] = cs.boost;
+        out[19] = static_cast<float>(flags);
+        out[20] = cs.demoRespawnTimer;
+        out[21] = static_cast<float>(g_carTeams[slot]);
+        out[22] = static_cast<float>(g_carBodies[slot]);
+        out[23] = car->_bulletVehicle.getForwardSpeed() * BT_TO_UU;
+        for (int w = 0; w < 4; ++w) {
+            const auto& wi = car->_bulletVehicle.m_wheelInfo[w];
+            out[24 + w] = wi.m_raycastInfo.m_suspensionLength * BT_TO_UU;
+            out[28 + w] = wi.m_steerAngle;
+        }
+        out[32] = static_cast<float>(g_carLastBallHitTick[slot]);
+        out[33] = cs.handbrakeVal;
+        out[34] = cs.worldContact.contactNormal.x;
+        out[35] = cs.worldContact.contactNormal.y;
+        out[36] = cs.worldContact.contactNormal.z;
+        out[37] = cs.worldContact.hasContact ? 1.0f : 0.0f;
+        out[38] = cs.HasFlipOrJump() ? 1.0f : 0.0f;
+        out[39] = cs.HasFlipReset() ? 1.0f : 0.0f;
+    }
+}
+
 void SyncStateBuffer() {
-    if (!g_arena || !g_car) return;
+    if (!g_arena) return;
+
+    SyncMultiCarBuffer();
+
+    if (!g_car && !g_cars.empty()) {
+        g_localSlot = 0;
+        g_car = g_cars[0];
+    }
+    if (!g_car) return;
 
     CarState cs = g_car->GetState();
     BallState bs = g_arena->ball->GetState();
@@ -165,13 +255,6 @@ void SyncStateBuffer() {
     g_stateBuf[94] = static_cast<float>(g_goalScoredTeam);
     g_stateBuf[95] = g_goalSpeedKmh;
 
-    // Track ball hits
-    if (cs.ballHitInfo.isValid && cs.ballHitInfo.tickCountWhenHit > g_lastBallHitTick) {
-        g_lastBallHitTick = cs.ballHitInfo.tickCountWhenHit;
-        g_lastBallHitExtraVel = cs.ballHitInfo.extraHitVel;
-        g_lastBallHitRelPos = cs.ballHitInfo.relativePosOnBall;
-    }
-
     // 96..111: meta & hitbox
     g_stateBuf[96] = static_cast<float>(g_arena->tickCount);
     g_stateBuf[97] = g_car->config.hitboxSize.x;
@@ -185,7 +268,7 @@ void SyncStateBuffer() {
     g_stateBuf[105] = g_lastBallHitExtraVel.y;
     g_stateBuf[106] = g_lastBallHitExtraVel.z;
     g_stateBuf[107] = g_infiniteBoost ? 1.0f : 0.0f;
-    g_stateBuf[108] = static_cast<float>(g_carBodyIndex);
+    g_stateBuf[108] = static_cast<float>(g_carBodies[g_localSlot]);
     g_stateBuf[109] = g_car->_bulletVehicle.getForwardSpeed() * BT_TO_UU;
     g_stateBuf[110] = cs.isAutoFlipping ? 1.0f : 0.0f;
     g_stateBuf[111] = cs.airTime;
@@ -213,7 +296,7 @@ void SyncStateBuffer() {
     g_stateBuf[254] = g_lastBallHitRelPos.z;
     g_stateBuf[255] = cs.supersonicTime;
 
-    // 256..271: ball explode, goal explosion shockwave, post-goal slow-mo, wheel ground normal
+    // 256..271: ball explode, goal explosion shockwave, post-goal slow-mo, wheel ground normal, demo state
     const auto& ex = g_arena->goalExplosion;
     const bool hitCar = std::find(ex.hitCars.begin(), ex.hitCars.end(), g_car->id) != ex.hitCars.end();
     g_stateBuf[256] = bs.isExploded ? 1.0f : 0.0f;
@@ -236,21 +319,14 @@ void SyncStateBuffer() {
     g_stateBuf[266] = groundNorm.x;
     g_stateBuf[267] = groundNorm.y;
     g_stateBuf[268] = groundNorm.z;
-    g_stateBuf[269] = 0.0f;
-    g_stateBuf[270] = 0.0f;
-    g_stateBuf[271] = 0.0f;
+    g_stateBuf[269] = cs.isDemoed ? 1.0f : 0.0f;
+    g_stateBuf[270] = cs.demoRespawnTimer;
+    g_stateBuf[271] = static_cast<float>(g_lastTouchSlot);
 }
 
 void SpawnAtKickoff(int preset) {
     if (!g_arena || !g_car) return;
 
-    // Kickoff presets (Blue side):
-    // 0: Far back center (0, -4608, yaw=pi/2)
-    // 1: Back left (-256, -3840, yaw=pi/2)
-    // 2: Back right (256, -3840, yaw=pi/2)
-    // 3: Diagonal left (-2048, -2560, yaw=pi/4)
-    // 4: Diagonal right (2048, -2560, yaw=3*pi/4)
-    // 5: Free Play midfield practice (0, -1800, yaw=pi/2)
     CarState cs;
     cs.boost = g_infiniteBoost ? 100.0f : RLConst::BOOST_SPAWN_AMOUNT;
     cs.isOnGround = true;
@@ -302,6 +378,8 @@ void SpawnAtKickoff(int preset) {
     g_goalScoredTeam = -1;
     g_goalSpeedKmh = 0.0f;
     g_postGoalTicks = 0;
+    g_lastTouchSlot = -1;
+    g_carsFrozen = false;
 
     // Settle 2 ticks so suspension rays initialize cleanly
     g_arena->Step(2);
@@ -318,6 +396,7 @@ EXPORT_FN int sim_init() {
         delete g_arena;
         g_arena = nullptr;
         g_car = nullptr;
+        g_cars.clear();
     }
 
     if (RocketSim::GetStage() == RocketSimStage::UNINITIALIZED) {
@@ -337,27 +416,195 @@ EXPORT_FN int sim_init() {
     cfg.steeringSensitivity = g_steerSensitivity;
     cfg.airControlSensitivity = g_aerialSensitivity;
     g_car = g_arena->AddCar(Team::BLUE, cfg);
+    g_cars.clear();
+    g_cars.push_back(g_car);
+    g_carTeams[0] = 0;
+    g_carBodies[0] = g_carBodyIndex;
+    g_carAirPitchSafety[0] = g_airPitchSafety;
+    g_carLastBallHitTick[0] = 0;
+    g_localSlot = 0;
+    g_carsFrozen = false;
 
     // Start in Free Play midfield position facing the ball
     SpawnAtKickoff(5);
     return 1;
 }
 
+// --- Multi-Car Online Match Exports ---
+
+EXPORT_FN void sim_clear_cars() {
+    if (!g_arena) return;
+    for (Car* car : g_cars) {
+        if (car) g_arena->RemoveCar(car->id);
+    }
+    g_cars.clear();
+    g_car = nullptr;
+    g_localSlot = 0;
+    g_lastTouchSlot = -1;
+    for (int i = 0; i < MAX_CARS; ++i) {
+        g_carTeams[i] = 0;
+        g_carBodies[i] = 0;
+        g_carAirPitchSafety[i] = false;
+        g_carLastBallHitTick[i] = 0;
+    }
+}
+
+EXPORT_FN int sim_add_car(int team, int bodyIndex) {
+    if (!g_arena) return -1;
+    if (static_cast<int>(g_cars.size()) >= MAX_CARS) return -1;
+    int slot = static_cast<int>(g_cars.size());
+    int clampedBody = std::clamp(bodyIndex, 0, 5);
+    Team rlTeam = (team == 1) ? Team::ORANGE : Team::BLUE;
+    CarConfig cfg = GetCarConfigByIndex(clampedBody);
+    cfg.dodgeDeadzone = g_dodgeDeadzone;
+    cfg.steeringSensitivity = g_steerSensitivity;
+    cfg.airControlSensitivity = g_aerialSensitivity;
+    Car* car = g_arena->AddCar(rlTeam, cfg);
+    g_cars.push_back(car);
+    g_carTeams[slot] = (team == 1) ? 1 : 0;
+    g_carBodies[slot] = clampedBody;
+    g_carAirPitchSafety[slot] = false;
+    g_carLastBallHitTick[slot] = 0;
+    if (!g_car) {
+        g_localSlot = slot;
+        g_car = car;
+        g_carBodyIndex = clampedBody;
+    }
+    SyncStateBuffer();
+    return slot;
+}
+
+EXPORT_FN void sim_set_local_slot(int slot) {
+    if (g_cars.empty()) return;
+    g_localSlot = std::clamp(slot, 0, static_cast<int>(g_cars.size()) - 1);
+    g_car = g_cars[g_localSlot];
+    g_carBodyIndex = g_carBodies[g_localSlot];
+    SyncStateBuffer();
+}
+
+EXPORT_FN void sim_set_car_controls(
+    int slot,
+    float throttle, float steer,
+    float pitch, float yaw, float roll,
+    int jump, int boost, int handbrake,
+    int airPitchSafety
+) {
+    if (slot < 0 || slot >= static_cast<int>(g_cars.size())) return;
+    Car* car = g_cars[slot];
+    if (!car) return;
+    car->controls.throttle = throttle;
+    car->controls.steer = steer;
+    car->controls.pitch = pitch;
+    car->controls.yaw = yaw;
+    car->controls.roll = roll;
+    car->controls.jump = jump != 0;
+    car->controls.boost = boost != 0;
+    car->controls.handbrake = handbrake != 0;
+    car->controls.airPitchSafety = airPitchSafety != 0;
+    g_carAirPitchSafety[slot] = airPitchSafety != 0;
+}
+
+EXPORT_FN void sim_set_car_config(
+    int slot, int bodyIndex, float dodgeDeadzone, float steerSens, float aerialSens
+) {
+    if (!g_arena || slot < 0 || slot >= static_cast<int>(g_cars.size())) return;
+    int clampedBody = std::clamp(bodyIndex, 0, 5);
+    float dz = std::clamp(dodgeDeadzone, 0.1f, 1.0f);
+    float ss = std::clamp(steerSens, 1.0f, 10.0f);
+    float as = std::clamp(aerialSens, 1.0f, 10.0f);
+
+    Car* oldCar = g_cars[slot];
+    if (g_carBodies[slot] != clampedBody && oldCar) {
+        CarState prevState = oldCar->GetState();
+        CarControls prevControls = oldCar->controls;
+        Team rlTeam = oldCar->team;
+        g_arena->RemoveCar(oldCar->id);
+        CarConfig cfg = GetCarConfigByIndex(clampedBody);
+        cfg.dodgeDeadzone = dz;
+        cfg.steeringSensitivity = ss;
+        cfg.airControlSensitivity = as;
+        Car* newCar = g_arena->AddCar(rlTeam, cfg);
+        prevState.pos.z = std::max(prevState.pos.z, 22.0f);
+        newCar->SetState(prevState);
+        newCar->controls = prevControls;
+        g_cars[slot] = newCar;
+        g_carBodies[slot] = clampedBody;
+        if (slot == g_localSlot) {
+            g_car = newCar;
+            g_carBodyIndex = clampedBody;
+        }
+    } else if (oldCar) {
+        oldCar->config.dodgeDeadzone = dz;
+        oldCar->config.steeringSensitivity = ss;
+        oldCar->config.airControlSensitivity = as;
+    }
+    SyncStateBuffer();
+}
+
+EXPORT_FN void sim_set_cars_frozen(int frozen) {
+    g_carsFrozen = frozen != 0;
+}
+
+EXPORT_FN void sim_reset_match_kickoff(int seed) {
+    if (!g_arena) return;
+    MutatorConfig mut = g_arena->GetMutatorConfig();
+    mut.carSpawnBoostAmount = g_infiniteBoost ? 100.0f : RLConst::BOOST_SPAWN_AMOUNT;
+    mut.demoMode = DemoMode::NORMAL;
+    g_arena->SetMutatorConfig(mut);
+
+    g_arena->ResetToRandomKickoff(seed);
+
+    for (size_t i = 0; i < g_cars.size(); ++i) {
+        if (g_cars[i]) {
+            g_cars[i]->controls = CarControls();
+            g_cars[i]->_internalState.boost = mut.carSpawnBoostAmount;
+        }
+        g_carLastBallHitTick[i] = 0;
+    }
+
+    g_goalScoredTeam = -1;
+    g_goalSpeedKmh = 0.0f;
+    g_postGoalTicks = 0;
+    g_lastBallHitTick = 0;
+    g_lastTouchSlot = -1;
+    g_arena->goalExplosion = Arena::GoalExplosion();
+    g_arena->goalBallSpeed = 0.0f;
+
+    // Settle 2 ticks so suspension rays initialize cleanly
+    g_arena->Step(2);
+    for (Car* car : g_cars) {
+        if (car) car->_internalState.boost = mut.carSpawnBoostAmount;
+    }
+    SyncStateBuffer();
+}
+
+EXPORT_FN int sim_get_car_count() {
+    return static_cast<int>(g_cars.size());
+}
+
+EXPORT_FN float* sim_get_multi_car_ptr() {
+    return g_multiCarBuf;
+}
+
+EXPORT_FN int sim_get_multi_car_stride() {
+    return MULTI_CAR_STRIDE;
+}
+
+EXPORT_FN int sim_get_last_touch_slot() {
+    return g_lastTouchSlot;
+}
+
+// --- Single-Player Backwards-Compatible Exports ---
+
 EXPORT_FN void sim_set_controls(
     float throttle, float steer,
     float pitch, float yaw, float roll,
     int jump, int boost, int handbrake
 ) {
-    if (!g_car) return;
-    g_car->controls.throttle = throttle;
-    g_car->controls.steer = steer;
-    g_car->controls.pitch = pitch;
-    g_car->controls.yaw = yaw;
-    g_car->controls.roll = roll;
-    g_car->controls.jump = jump != 0;
-    g_car->controls.boost = boost != 0;
-    g_car->controls.handbrake = handbrake != 0;
-    g_car->controls.airPitchSafety = g_airPitchSafety;
+    sim_set_car_controls(
+        g_localSlot, throttle, steer, pitch, yaw, roll,
+        jump, boost, handbrake, g_airPitchSafety ? 1 : 0
+    );
 }
 
 EXPORT_FN void sim_set_sensitivities(float steerSens, float aerialSens) {
@@ -373,21 +620,47 @@ EXPORT_FN void sim_set_air_pitch_safety(int enabled) {
     g_airPitchSafety = enabled != 0;
     if (g_car) {
         g_car->controls.airPitchSafety = g_airPitchSafety;
+        g_carAirPitchSafety[g_localSlot] = g_airPitchSafety;
     }
 }
 
 EXPORT_FN void sim_step(int ticks) {
-    if (!g_arena || !g_car || ticks <= 0) return;
+    if (!g_arena || ticks <= 0) return;
 
     for (int i = 0; i < ticks; ++i) {
+        if (g_carsFrozen) {
+            for (Car* car : g_cars) {
+                if (car) car->controls = CarControls();
+            }
+        }
         if (g_infiniteBoost) {
-            g_car->_internalState.boost = 100.0f;
+            for (Car* car : g_cars) {
+                if (car) car->_internalState.boost = 100.0f;
+            }
         }
 
         g_arena->Step(1);
 
         if (g_infiniteBoost) {
-            g_car->_internalState.boost = 100.0f;
+            for (Car* car : g_cars) {
+                if (car) car->_internalState.boost = 100.0f;
+            }
+        }
+
+        // Track last ball touch per tick so scorer attribution works accurately even in multi-tick batches
+        for (size_t slot = 0; slot < g_cars.size(); ++slot) {
+            Car* car = g_cars[slot];
+            if (!car) continue;
+            const auto& bhi = car->_internalState.ballHitInfo;
+            if (bhi.isValid && bhi.tickCountWhenHit > g_carLastBallHitTick[slot]) {
+                g_carLastBallHitTick[slot] = bhi.tickCountWhenHit;
+                if (bhi.tickCountWhenHit >= g_lastBallHitTick) {
+                    g_lastBallHitTick = bhi.tickCountWhenHit;
+                    g_lastTouchSlot = static_cast<int>(slot);
+                    g_lastBallHitExtraVel = bhi.extraHitVel;
+                    g_lastBallHitRelPos = bhi.relativePosOnBall;
+                }
+            }
         }
 
         if (g_goalScoredTeam == -1 && g_arena->ball->_internalState.isExploded) {
@@ -405,8 +678,10 @@ EXPORT_FN void sim_step(int ticks) {
 
 EXPORT_FN void sim_set_infinite_boost(int enabled) {
     g_infiniteBoost = enabled != 0;
-    if (g_car && g_infiniteBoost) {
-        g_car->_internalState.boost = 100.0f;
+    if (g_infiniteBoost) {
+        for (Car* car : g_cars) {
+            if (car) car->_internalState.boost = 100.0f;
+        }
     }
     SyncStateBuffer();
 }
@@ -421,22 +696,7 @@ EXPORT_FN void sim_set_dodge_deadzone(float dz) {
 EXPORT_FN void sim_set_car_body(int bodyIndex) {
     if (bodyIndex < 0 || bodyIndex > 5) return;
     g_carBodyIndex = bodyIndex;
-    if (!g_arena || !g_car) return;
-
-    CarState prevState = g_car->GetState();
-    CarControls prevControls = g_car->controls;
-    g_arena->RemoveCar(g_car->id);
-
-    CarConfig cfg = GetCarConfigByIndex(g_carBodyIndex);
-    cfg.dodgeDeadzone = g_dodgeDeadzone;
-    cfg.steeringSensitivity = g_steerSensitivity;
-    cfg.airControlSensitivity = g_aerialSensitivity;
-    g_car = g_arena->AddCar(Team::BLUE, cfg);
-    // Keep car in place (lift slightly so new suspension settles smoothly)
-    prevState.pos.z = std::max(prevState.pos.z, 22.0f);
-    g_car->SetState(prevState);
-    g_car->controls = prevControls;
-    SyncStateBuffer();
+    sim_set_car_config(g_localSlot, bodyIndex, g_dodgeDeadzone, g_steerSensitivity, g_aerialSensitivity);
 }
 
 EXPORT_FN void sim_reset_kickoff(int preset) {

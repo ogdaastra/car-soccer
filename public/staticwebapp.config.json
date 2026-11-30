@@ -1,0 +1,22 @@
+{
+  "mimeTypes": {
+    ".wasm": "application/wasm",
+    ".js": "application/javascript; charset=utf-8"
+  },
+  "routes": [
+    {
+      "route": "/rocketsim.wasm",
+      "headers": {
+        "Content-Type": "application/wasm",
+        "Cache-Control": "public, max-age=31536000, immutable"
+      }
+    },
+    {
+      "route": "/rocketsim.js",
+      "headers": {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "public, max-age=31536000, immutable"
+      }
+    }
+  ]
+}

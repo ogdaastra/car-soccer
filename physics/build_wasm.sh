@@ -52,7 +52,7 @@ em++ -O3 \
   -s ALLOW_MEMORY_GROWTH=1 \
   -s FILESYSTEM=0 \
   -s EXPORTED_RUNTIME_METHODS='["HEAPF32","HEAPU32","HEAPU8"]' \
-  -s EXPORTED_FUNCTIONS='["_sim_init","_sim_step","_sim_set_controls","_sim_set_sensitivities","_sim_set_air_pitch_safety","_sim_set_infinite_boost","_sim_set_dodge_deadzone","_sim_set_car_body","_sim_reset_kickoff","_sim_clear_goal","_sim_freeplay_action","_sim_get_state_ptr","_sim_get_state_floats","_sim_get_arena_vert_count","_sim_get_arena_verts_ptr","_sim_get_arena_index_count","_sim_get_arena_indices_ptr","_sim_get_arena_tags_ptr"]'
+  -s EXPORTED_FUNCTIONS='["_sim_init","_sim_step","_sim_set_controls","_sim_set_sensitivities","_sim_set_air_pitch_safety","_sim_set_infinite_boost","_sim_set_dodge_deadzone","_sim_set_car_body","_sim_reset_kickoff","_sim_clear_goal","_sim_freeplay_action","_sim_get_state_ptr","_sim_get_state_floats","_sim_get_arena_vert_count","_sim_get_arena_verts_ptr","_sim_get_arena_index_count","_sim_get_arena_indices_ptr","_sim_get_arena_tags_ptr","_sim_clear_cars","_sim_add_car","_sim_set_local_slot","_sim_set_car_controls","_sim_set_car_config","_sim_set_cars_frozen","_sim_reset_match_kickoff","_sim_get_car_count","_sim_get_multi_car_ptr","_sim_get_multi_car_stride","_sim_get_last_touch_slot"]'
 
 ls -lh "$ROOT_DIR/public/rocketsim.js" "$ROOT_DIR/public/rocketsim.wasm"
 echo "WASM build complete!"

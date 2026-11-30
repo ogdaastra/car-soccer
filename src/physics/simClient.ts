@@ -34,6 +34,40 @@ export interface BoostPadSnapshot {
   cooldown: number; // 0 = active
 }
 
+export interface MultiCarState {
+  slot: number;
+  team: 0 | 1;
+  bodyIndex: number;
+  paintIndex: number;
+  posRL: [number, number, number];
+  velRL: [number, number, number];
+  angVelRL: [number, number, number];
+  fwdRL: [number, number, number];
+  rightRL: [number, number, number];
+  upRL: [number, number, number];
+  boost: number;
+  isOnGround: boolean;
+  isSupersonic: boolean;
+  isJumping: boolean;
+  hasJumped: boolean;
+  hasDoubleJumped: boolean;
+  hasFlipped: boolean;
+  isFlipping: boolean;
+  isBoosting: boolean;
+  isDemoed: boolean;
+  isAutoFlipping: boolean;
+  demoRespawnTimer: number;
+  forwardSpeedUU: number;
+  wheelSusp: [number, number, number, number];
+  wheelSteer: [number, number, number, number];
+  lastBallHitTick: number;
+  handbrakeVal: number;
+  worldContact: boolean;
+  worldContactNormalRL: [number, number, number];
+  hasFlipOrJump: boolean;
+  hasFlipReset: boolean;
+}
+
 export interface SimSnapshot {
   tickCount: number;
   carPosRL: [number, number, number];
@@ -90,6 +124,47 @@ export interface SimSnapshot {
   postGoalTicks: number;
   postGoalTimeDilation: number;
   groundNormalRL: [number, number, number];
+  isDemoed: boolean;
+  demoRespawnTimer: number;
+  lastTouchSlot: number;
+  carCount: number;
+  cars: MultiCarState[];
+}
+
+export function createEmptyMultiCar(slot: number): MultiCarState {
+  return {
+    slot,
+    team: 0,
+    bodyIndex: 0,
+    paintIndex: 0,
+    posRL: [0, -1800, 17],
+    velRL: [0, 0, 0],
+    angVelRL: [0, 0, 0],
+    fwdRL: [0, 1, 0],
+    rightRL: [-1, 0, 0],
+    upRL: [0, 0, 1],
+    boost: 100,
+    isOnGround: true,
+    isSupersonic: false,
+    isJumping: false,
+    hasJumped: false,
+    hasDoubleJumped: false,
+    hasFlipped: false,
+    isFlipping: false,
+    isBoosting: false,
+    isDemoed: false,
+    isAutoFlipping: false,
+    demoRespawnTimer: 0,
+    forwardSpeedUU: 0,
+    wheelSusp: [20, 20, 20, 20],
+    wheelSteer: [0, 0, 0, 0],
+    lastBallHitTick: 0,
+    handbrakeVal: 0,
+    worldContact: false,
+    worldContactNormalRL: [0, 0, 1],
+    hasFlipOrJump: true,
+    hasFlipReset: false,
+  };
 }
 
 // Coordinate conversion: Rocket League (X left, Y orange-forward, Z up)
@@ -111,11 +186,8 @@ export function rlRotToThreeMatrix4(
   up: [number, number, number],
   target: THREE.Matrix4
 ): THREE.Matrix4 {
-  // M * right = (-right.x, right.z, -right.y) -> local +X
   _xAxis.set(-right[0], right[2], -right[1]);
-  // M * up = (-up.x, up.z, -up.y) -> local +Y
   _yAxis.set(-up[0], up[2], -up[1]);
-  // -M * fwd = (fwd.x, -fwd.z, fwd.y) -> local +Z (rear, so -Z is forward)
   _zAxis.set(fwd[0], -fwd[2], fwd[1]);
   return target.makeBasis(_xAxis, _yAxis, _zAxis);
 }
@@ -151,12 +223,43 @@ interface EmscriptenModule {
   _sim_get_arena_index_count: () => number;
   _sim_get_arena_indices_ptr: () => number;
   _sim_get_arena_tags_ptr: () => number;
+  // Multi-car exports
+  _sim_clear_cars?: () => void;
+  _sim_add_car?: (team: number, bodyIndex: number) => number;
+  _sim_set_local_slot?: (slot: number) => void;
+  _sim_set_car_controls?: (
+    slot: number,
+    throttle: number,
+    steer: number,
+    pitch: number,
+    yaw: number,
+    roll: number,
+    jump: number,
+    boost: number,
+    handbrake: number,
+    airPitchSafety: number
+  ) => void;
+  _sim_set_car_config?: (
+    slot: number,
+    bodyIndex: number,
+    dodgeDeadzone: number,
+    steerSens: number,
+    aerialSens: number
+  ) => void;
+  _sim_set_cars_frozen?: (frozen: number) => void;
+  _sim_reset_match_kickoff?: (seed: number) => void;
+  _sim_get_car_count?: () => number;
+  _sim_get_multi_car_ptr?: () => number;
+  _sim_get_multi_car_stride?: () => number;
+  _sim_get_last_touch_slot?: () => number;
 }
 
 export class RocketSimClient {
   private mod!: EmscriptenModule;
   private statePtr = 0;
   private stateFloats = 272;
+  private multiCarPtr = 0;
+  private multiCarStride = 40;
   public readonly state: SimSnapshot;
 
   constructor() {
@@ -172,6 +275,11 @@ export class RocketSimClient {
     const pads: BoostPadSnapshot[] = [];
     for (let i = 0; i < 34; i++) {
       pads.push({ x: 0, y: 0, z: 70, isBig: i < 6, cooldown: 0 });
+    }
+
+    const cars: MultiCarState[] = [];
+    for (let i = 0; i < 6; i++) {
+      cars.push(createEmptyMultiCar(i));
     }
 
     this.state = {
@@ -229,6 +337,11 @@ export class RocketSimClient {
       postGoalTicks: 0,
       postGoalTimeDilation: 1.0,
       groundNormalRL: [0, 0, 1],
+      isDemoed: false,
+      demoRespawnTimer: 0,
+      lastTouchSlot: -1,
+      carCount: 1,
+      cars,
     };
   }
 
@@ -244,9 +357,10 @@ export class RocketSimClient {
     this.mod._sim_init();
     this.statePtr = this.mod._sim_get_state_ptr();
     this.stateFloats = this.mod._sim_get_state_floats();
+    this.multiCarPtr = this.mod._sim_get_multi_car_ptr?.() ?? 0;
+    this.multiCarStride = this.mod._sim_get_multi_car_stride?.() ?? 40;
     this.readState();
 
-    // Copy shared DFH Stadium arena geometry out of WASM memory
     const vertCount = this.mod._sim_get_arena_vert_count();
     const vertsPtr = this.mod._sim_get_arena_verts_ptr();
     const indexCount = this.mod._sim_get_arena_index_count();
@@ -265,6 +379,65 @@ export class RocketSimClient {
 
     return { verticesUU, indices, surfaceTags };
   }
+
+  // --- Multi-Car Online Match Control ---
+
+  clearCars(): void {
+    this.mod._sim_clear_cars?.();
+    this.state.carCount = 0;
+  }
+
+  addCar(team: 0 | 1, bodyIndex: number): number {
+    const slot = this.mod._sim_add_car?.(team, bodyIndex) ?? -1;
+    this.readState();
+    return slot;
+  }
+
+  setLocalSlot(slot: number): void {
+    this.mod._sim_set_local_slot?.(slot);
+    this.readState();
+  }
+
+  setCarControls(slot: number, c: CarControlsInput, airPitchSafety = false): void {
+    this.mod._sim_set_car_controls?.(
+      slot,
+      c.throttle,
+      c.steer,
+      c.pitch,
+      c.yaw,
+      c.roll,
+      c.jump ? 1 : 0,
+      c.boost ? 1 : 0,
+      c.handbrake ? 1 : 0,
+      airPitchSafety ? 1 : 0
+    );
+  }
+
+  setCarConfig(
+    slot: number,
+    bodyIndex: number,
+    dodgeDeadzone: number,
+    steerSens: number,
+    aerialSens: number
+  ): void {
+    this.mod._sim_set_car_config?.(slot, bodyIndex, dodgeDeadzone, steerSens, aerialSens);
+    this.readState();
+  }
+
+  setCarsFrozen(frozen: boolean): void {
+    this.mod._sim_set_cars_frozen?.(frozen ? 1 : 0);
+  }
+
+  resetMatchKickoff(seed: number): void {
+    this.mod._sim_reset_match_kickoff?.(seed);
+    this.readState();
+  }
+
+  getLastTouchSlot(): number {
+    return this.mod._sim_get_last_touch_slot?.() ?? -1;
+  }
+
+  // --- Single-Player / Free Play Control ---
 
   setControls(c: CarControlsInput): void {
     this.mod._sim_set_controls(
@@ -452,6 +625,70 @@ export class RocketSimClient {
       s.groundNormalRL[0] = f[o + 266];
       s.groundNormalRL[1] = f[o + 267];
       s.groundNormalRL[2] = f[o + 268];
+      s.isDemoed = f[o + 269] > 0.5;
+      s.demoRespawnTimer = f[o + 270];
+      s.lastTouchSlot = Math.round(f[o + 271]);
+    }
+
+    const carCount = Math.min(this.mod._sim_get_car_count?.() ?? 1, 6);
+    s.carCount = carCount;
+    if (this.multiCarPtr && carCount > 0) {
+      const mo = this.multiCarPtr >> 2;
+      for (let slot = 0; slot < carCount; slot++) {
+        const b = mo + slot * this.multiCarStride;
+        const c = s.cars[slot];
+        c.slot = slot;
+        c.posRL[0] = f[b + 0];
+        c.posRL[1] = f[b + 1];
+        c.posRL[2] = f[b + 2];
+        c.velRL[0] = f[b + 3];
+        c.velRL[1] = f[b + 4];
+        c.velRL[2] = f[b + 5];
+        c.angVelRL[0] = f[b + 6];
+        c.angVelRL[1] = f[b + 7];
+        c.angVelRL[2] = f[b + 8];
+        c.fwdRL[0] = f[b + 9];
+        c.fwdRL[1] = f[b + 10];
+        c.fwdRL[2] = f[b + 11];
+        c.rightRL[0] = f[b + 12];
+        c.rightRL[1] = f[b + 13];
+        c.rightRL[2] = f[b + 14];
+        c.upRL[0] = f[b + 15];
+        c.upRL[1] = f[b + 16];
+        c.upRL[2] = f[b + 17];
+        c.boost = f[b + 18];
+        const flags = Math.round(f[b + 19]);
+        c.isOnGround = (flags & 1) !== 0;
+        c.isSupersonic = (flags & 2) !== 0;
+        c.isJumping = (flags & 4) !== 0;
+        c.hasJumped = (flags & 8) !== 0;
+        c.hasDoubleJumped = (flags & 16) !== 0;
+        c.hasFlipped = (flags & 32) !== 0;
+        c.isFlipping = (flags & 64) !== 0;
+        c.isBoosting = (flags & 128) !== 0;
+        c.isDemoed = (flags & 256) !== 0;
+        c.isAutoFlipping = (flags & 512) !== 0;
+        c.demoRespawnTimer = f[b + 20];
+        c.team = Math.round(f[b + 21]) === 1 ? 1 : 0;
+        c.bodyIndex = Math.round(f[b + 22]);
+        c.forwardSpeedUU = f[b + 23];
+        c.wheelSusp[0] = f[b + 24];
+        c.wheelSusp[1] = f[b + 25];
+        c.wheelSusp[2] = f[b + 26];
+        c.wheelSusp[3] = f[b + 27];
+        c.wheelSteer[0] = f[b + 28];
+        c.wheelSteer[1] = f[b + 29];
+        c.wheelSteer[2] = f[b + 30];
+        c.wheelSteer[3] = f[b + 31];
+        c.lastBallHitTick = Math.round(f[b + 32]);
+        c.handbrakeVal = f[b + 33];
+        c.worldContactNormalRL[0] = f[b + 34];
+        c.worldContactNormalRL[1] = f[b + 35];
+        c.worldContactNormalRL[2] = f[b + 36];
+        c.worldContact = f[b + 37] > 0.5;
+        c.hasFlipOrJump = f[b + 38] > 0.5;
+        c.hasFlipReset = f[b + 39] > 0.5;
+      }
     }
   }
 }

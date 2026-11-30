@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CAR_BODIES, CAR_PAINT_PRESETS, CarBodySpec, CarPaintPreset } from '../physics/constants';
-import { SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
+import { MultiCarState, SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 
 function mergeCarGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
   if (geos.length === 0) return null;
@@ -109,8 +109,13 @@ export class CarRenderer {
   private tmpHard = new THREE.Vector3();
   private brakeIdleColor = new THREE.Color(0xc81e1e);
   private brakeHotColor = new THREE.Color(0xff4242);
+  private scene: THREE.Scene;
+  private nameplateSprite: THREE.Sprite | null = null;
+  private nameplateKey = '';
+  private isVisibleFlag = true;
 
   constructor(scene: THREE.Scene, envMap: THREE.Texture | null = null) {
+    this.scene = scene;
     this.envMap = envMap;
     this.group.add(this.bodyMeshGroup);
     this.buildBoostFlames();
@@ -120,6 +125,71 @@ export class CarRenderer {
     this.rebuildBody(0);
     scene.add(this.group);
     scene.add(this.debugGroup);
+  }
+
+  public setVisible(visible: boolean): void {
+    this.isVisibleFlag = visible;
+    this.group.visible = visible;
+    if (!visible) {
+      this.contactShadow.visible = false;
+      this.boostFlameL.visible = false;
+      this.boostFlameR.visible = false;
+      this.ballArrowGroup.visible = false;
+      if (this.nameplateSprite) this.nameplateSprite.visible = false;
+    }
+  }
+
+  public setNameplate(name: string | null, team: 0 | 1): void {
+    if (!name) {
+      if (this.nameplateSprite) this.nameplateSprite.visible = false;
+      this.nameplateKey = '';
+      return;
+    }
+    const key = `${team}:${name}`;
+    if (key === this.nameplateKey && this.nameplateSprite) {
+      this.nameplateSprite.visible = this.isVisibleFlag;
+      return;
+    }
+    this.nameplateKey = key;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 256, 64);
+
+    // Sleek RL team-colored nameplate pill
+    const bg = team === 0 ? 'rgba(14, 116, 214, 0.88)' : 'rgba(220, 92, 18, 0.90)';
+    const border = team === 0 ? '#7dd3fc' : '#fdba74';
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(10, 10, 236, 44, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.slice(0, 14), 128, 33);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    if (!this.nameplateSprite) {
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+      this.nameplateSprite = new THREE.Sprite(mat);
+      this.nameplateSprite.scale.set(170, 42.5, 1);
+      this.nameplateSprite.renderOrder = 20;
+      this.scene.add(this.nameplateSprite);
+    } else {
+      const mat = this.nameplateSprite.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
+    this.nameplateSprite.visible = this.isVisibleFlag;
   }
 
   public setEnvMap(envMap: THREE.Texture | null): void {
@@ -811,6 +881,17 @@ export class CarRenderer {
       this.ballArrowGroup.rotation.set(0, yaw, 0);
     }
 
+    // Hide local car cleanly while demolished (3.0 s RL respawn)
+    if (state.isDemoed) {
+      this.group.visible = false;
+      this.contactShadow.visible = false;
+      this.boostFlameL.visible = false;
+      this.boostFlameR.visible = false;
+      this.ballArrowGroup.visible = false;
+      return;
+    }
+    this.group.visible = this.isVisibleFlag;
+
     // Debug raycasts & contact points
     if (this.debugGroup.visible) {
       this.comDot.position.copy(this.tmpPos);
@@ -830,6 +911,80 @@ export class CarRenderer {
         this.contactDots[i].position.copy(this.tmpContact);
         this.contactDots[i].visible = w.inContact;
       }
+    }
+  }
+
+  public updateFromMultiCar(car: MultiCarState, dt: number): void {
+    if (!this.isVisibleFlag || car.isDemoed) {
+      this.group.visible = false;
+      this.contactShadow.visible = false;
+      this.boostFlameL.visible = false;
+      this.boostFlameR.visible = false;
+      this.ballArrowGroup.visible = false;
+      if (this.nameplateSprite) this.nameplateSprite.visible = false;
+      return;
+    }
+
+    this.group.visible = true;
+    if (car.bodyIndex !== this.currentBodyIndex) {
+      this.rebuildBody(car.bodyIndex);
+    }
+
+    rlPosToThree(car.posRL[0], car.posRL[1], car.posRL[2], this.tmpPos);
+    this.group.position.copy(this.tmpPos);
+    rlRotToThreeMatrix4(car.fwdRL, car.rightRL, car.upRL, this.tmpMat4);
+    this.group.quaternion.setFromRotationMatrix(this.tmpMat4);
+
+    this.exhaustWorldLeft.copy(this.exhaustLocalLeft).applyQuaternion(this.group.quaternion).add(this.tmpPos);
+    this.exhaustWorldRight.copy(this.exhaustLocalRight).applyQuaternion(this.group.quaternion).add(this.tmpPos);
+
+    const spec = CAR_BODIES[car.bodyIndex] ?? CAR_BODIES[0];
+    this.wheelSpinAngle += (car.forwardSpeedUU / 14) * dt;
+    for (let i = 0; i < 4; i++) {
+      const wMesh = this.wheelMeshes[i];
+      const wSpin = this.wheelSpins[i];
+      const arm = this.suspensionArms[i];
+      if (!wMesh || !wSpin) continue;
+      const isFront = i < 2;
+      const isLeft = i % 2 === 1;
+      const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
+      const localX = isLeft ? -offset[1] : offset[1];
+      const localY = offset[2] - car.wheelSusp[i];
+      const localZ = -offset[0];
+      wMesh.position.set(localX, localY, localZ);
+      wMesh.rotation.y = isFront ? -car.wheelSteer[i] : 0;
+      wSpin.rotation.x = -this.wheelSpinAngle;
+      if (arm) {
+        arm.position.set(localX * 0.5, (offset[2] - 8 + localY) * 0.5, localZ);
+        arm.rotation.z = Math.atan2(localY - (offset[2] - 8), localX);
+      }
+    }
+
+    this.boostFlameL.visible = car.isBoosting;
+    this.boostFlameR.visible = car.isBoosting;
+    if (car.isBoosting) {
+      const pL = 0.85 + Math.random() * 0.36;
+      const pR = 0.85 + Math.random() * 0.36;
+      this.boostFlameL.scale.set(pL, pL, 0.85 + Math.random() * 0.55);
+      this.boostFlameR.scale.set(pR, pR, 0.85 + Math.random() * 0.55);
+    }
+
+    const heightAboveFloor = Math.max(0, car.posRL[2] - 17);
+    const shadowAlpha = Math.max(0, 0.78 * (1 - heightAboveFloor / 320));
+    this.contactShadow.visible = shadowAlpha > 0.03;
+    if (this.contactShadow.visible) {
+      this.contactShadow.position.set(this.tmpPos.x, 1.8, this.tmpPos.z);
+      this.contactShadow.rotation.y = Math.atan2(-car.fwdRL[0], -car.fwdRL[1]);
+      const spread = 1 + heightAboveFloor / 260;
+      this.contactShadow.scale.set(spread, 1, spread);
+      (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowAlpha;
+    }
+
+    this.ballArrowGroup.visible = false;
+
+    if (this.nameplateSprite && this.nameplateKey) {
+      this.nameplateSprite.visible = true;
+      this.nameplateSprite.position.set(this.tmpPos.x, this.tmpPos.y + 82, this.tmpPos.z);
     }
   }
 }
