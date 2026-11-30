@@ -95,6 +95,12 @@ export class SettingsDrawer {
     if (el) el.checked = val;
   }
 
+  syncInfiniteBoost(val: boolean): void {
+    this.state.infiniteBoost = val;
+    const el = this.root.querySelector<HTMLInputElement>('#chk-consume-boost');
+    if (el) el.checked = !val;
+  }
+
   private render(): void {
     this.root.innerHTML = `
       <div class="lab-backdrop" id="lab-backdrop">
@@ -226,8 +232,8 @@ export class SettingsDrawer {
       <section class="lab-section">
         <h3>Practice &amp; Diagnostics</h3>
         <label class="toggle-row">
-          <span>Infinite Boost (Free Play Standard)</span>
-          <input type="checkbox" id="chk-inf-boost" ${this.state.infiniteBoost ? 'checked' : ''} />
+          <span>Consume Boost (33.3/s · Collect Boost Pads)</span>
+          <input type="checkbox" id="chk-consume-boost" ${!this.state.infiniteBoost ? 'checked' : ''} />
         </label>
         <label class="toggle-row">
           <span>Exact Hitbox &amp; 4-Wheel Raycast Overlay (<kbd>H</kbd>)</span>
@@ -298,8 +304,9 @@ export class SettingsDrawer {
       });
     });
 
-    el.querySelector<HTMLInputElement>('#chk-inf-boost')!.addEventListener('change', (e) => {
-      this.state.infiniteBoost = (e.target as HTMLInputElement).checked;
+    el.querySelector<HTMLInputElement>('#chk-consume-boost')!.addEventListener('change', (e) => {
+      const consume = (e.target as HTMLInputElement).checked;
+      this.state.infiniteBoost = !consume;
       this.cb.onInfiniteBoostChange(this.state.infiniteBoost);
     });
     el.querySelector<HTMLInputElement>('#chk-debug-hitbox')!.addEventListener('change', (e) => {

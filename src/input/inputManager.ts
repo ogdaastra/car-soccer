@@ -64,6 +64,8 @@ export class InputManager {
   // Ensures rapid jump double-taps (< 1 render frame) during speedflips are never dropped,
   // and clears after 1 physics tick so short taps are not stretched at 60 FPS.
   private jumpPressLatch = false;
+  // Sub-frame edge action latch so fast taps on Ball Cam (F/C), Reset (R), etc. never drop between frames
+  private pendingEdgeActions = new Set<ActionId>();
 
   // RL PlayerController_TA.ApplyAirPitchSafety (KBM-only):
   // Holding W (Throttle + Pitch Down) while leaving the ground won't pitch nose-down until W is released
@@ -142,6 +144,7 @@ export class InputManager {
     this.keys.clear();
     this.mouseButtons.clear();
     this.jumpPressLatch = false;
+    this.pendingEdgeActions.clear();
     for (const def of ACTION_DEFS) {
       this.prevActionPressed[def.id] = false;
     }
@@ -261,14 +264,38 @@ export class InputManager {
     }
   }
 
-  private tokenMatchesJump(token: InputToken): boolean {
-    const j = this.keybinds.jump;
-    for (const slot of [j.kbmPrimary, j.kbmSecondary]) {
+  private tokenMatchesAction(actionId: ActionId, token: InputToken): boolean {
+    const slots = this.keybinds[actionId];
+    for (const slot of [slots.kbmPrimary, slots.kbmSecondary]) {
       if (!slot || slot.kind !== token.kind) continue;
       if (slot.kind === 'key' && token.kind === 'key' && slot.code === token.code) return true;
       if (slot.kind === 'mouse' && token.kind === 'mouse' && slot.button === token.button) return true;
     }
     return false;
+  }
+
+  private latchEdgeActionsForToken(token: InputToken): void {
+    if (this.tokenMatchesAction('jump', token)) {
+      this.jumpPressLatch = true;
+    }
+    const edgeIds: readonly ActionId[] = [
+      'ballCam',
+      'resetShot',
+      'toggleDebug',
+      'fpDribble',
+      'fpPass',
+      'fpPop',
+      'fpShot',
+      'fpWall',
+      'fpAerialPass',
+      'fpPossession',
+    ];
+    for (const id of edgeIds) {
+      if (id === 'ballCam' && this.ballCamMode === 'hold') continue;
+      if (this.tokenMatchesAction(id, token)) {
+        this.pendingEdgeActions.add(id);
+      }
+    }
   }
 
   private bindEvents(): void {
@@ -297,9 +324,7 @@ export class InputManager {
 
       if (!e.repeat) {
         this.lastDeviceWasGamepad = false;
-        if (this.tokenMatchesJump({ kind: 'key', code: e.code })) {
-          this.jumpPressLatch = true;
-        }
+        this.latchEdgeActionsForToken({ kind: 'key', code: e.code });
       }
 
       this.keys.add(e.code);
@@ -313,6 +338,7 @@ export class InputManager {
       this.keys.clear();
       this.mouseButtons.clear();
       this.jumpPressLatch = false;
+      this.pendingEdgeActions.clear();
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
@@ -322,8 +348,8 @@ export class InputManager {
       }
       this.lastDeviceWasGamepad = false;
       this.mouseButtons.add(e.button);
-      if (e.button >= 0 && e.button <= 4 && this.tokenMatchesJump({ kind: 'mouse', button: e.button as 0 | 1 | 2 | 3 | 4 })) {
-        this.jumpPressLatch = true;
+      if (e.button >= 0 && e.button <= 4) {
+        this.latchEdgeActionsForToken({ kind: 'mouse', button: e.button as 0 | 1 | 2 | 3 | 4 });
       }
     });
 
@@ -548,9 +574,10 @@ export class InputManager {
 
     // 6. Ball Cam (Toggle or Hold mode)
     const ballCamNow = this.readActionDigital('ballCam', gp, ls, rs);
+    const ballCamLatched = this.pendingEdgeActions.has('ballCam');
     if (this.ballCamMode === 'hold') {
       this.callbacks.onSetBallCam(ballCamNow);
-    } else if (ballCamNow && !this.prevActionPressed.ballCam) {
+    } else if ((ballCamNow && !this.prevActionPressed.ballCam) || ballCamLatched) {
       this.callbacks.onToggleBallCam();
     }
     this.prevActionPressed.ballCam = ballCamNow;
@@ -558,7 +585,7 @@ export class InputManager {
     // 7. Edge-triggered commands (unified across keyboard, mouse & gamepad)
     const checkEdge = (id: ActionId, fn: () => void) => {
       const now = this.readActionDigital(id, gp, ls, rs);
-      if (now && !this.prevActionPressed[id]) fn();
+      if ((now && !this.prevActionPressed[id]) || this.pendingEdgeActions.has(id)) fn();
       this.prevActionPressed[id] = now;
     };
 
@@ -571,6 +598,8 @@ export class InputManager {
     checkEdge('fpWall', () => this.callbacks.onFreeplayAction(5));
     checkEdge('fpAerialPass', () => this.callbacks.onFreeplayAction(6));
     checkEdge('fpPossession', () => this.callbacks.onFreeplayAction(7));
+
+    this.pendingEdgeActions.clear();
 
     return c;
   }

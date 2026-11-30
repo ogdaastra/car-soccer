@@ -159,8 +159,15 @@ function rotToUp(r: RotUE, out: Vec3RL): void {
 }
 
 function vecToRotSafe(vx: number, vy: number, vz: number, fallbackYaw: number, out: RotUE): void {
+  const len = Math.hypot(vx, vy, vz);
+  if (len < 1e-6) {
+    out.pitch = 0;
+    out.yaw = fallbackYaw;
+    out.roll = 0;
+    return;
+  }
   const horiz = Math.hypot(vx, vy);
-  if (horiz < 1.0) {
+  if (horiz < len * 1e-4) {
     out.pitch = vz >= 0 ? 16384 : -16384;
     out.yaw = fallbackYaw;
     out.roll = 0;
@@ -480,7 +487,11 @@ export class CameraController {
     const cz = lerp(fz, uz * dirSign, pitchBlend);
 
     vecToRotSafe(cx, cy, cz, inRot.yaw, this.tmpRotA);
-    const targetPitch = this.tmpRotA.pitch + Math.min(viewPitchUE, 16384 - this.tmpRotA.pitch);
+    const targetPitch = clamp(
+      this.tmpRotA.pitch + Math.min(viewPitchUE, 16384 - this.tmpRotA.pitch),
+      -16000,
+      16000
+    );
     this.tmpRotA.pitch = targetPitch;
     this.tmpRotA.roll = 0;
 
@@ -587,6 +598,9 @@ export class CameraController {
       const tx = this.airGroundBlend >= 1.0 ? state.carUpRL[0] * focusZ : 0;
       const ty = this.airGroundBlend >= 1.0 ? state.carUpRL[1] * focusZ : 0;
       const tz = this.airGroundBlend >= 1.0 ? state.carUpRL[2] * focusZ : focusZ;
+      if (this.firstExecution) {
+        this.focusOffsetInterp.reset();
+      }
       this.focusOffsetInterp.update(tx, ty, tz, CAR_CAM.focusOffsetInterpRate, 0, dt);
       offX = this.focusOffsetInterp.loc.x;
       offY = this.focusOffsetInterp.loc.y;

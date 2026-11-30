@@ -6,6 +6,7 @@ export interface HudCallbacks {
   onFreeplayAction: (actionId: number) => void;
   onReset: () => void;
   onToggleBallCam: () => void;
+  onToggleInfiniteBoost: () => void;
   onToggleDebug: () => void;
   onToggleDrawer: () => void;
 }
@@ -15,6 +16,7 @@ export class HudController {
   private boostValEl!: HTMLElement;
   private boostArcEl!: SVGCircleElement;
   private boostInfEl!: HTMLElement;
+  private boostModeBtnEl!: HTMLButtonElement;
   private camBadgeEl!: HTMLElement;
   private flipPillEl!: HTMLElement;
   private flipLabelEl!: HTMLElement;
@@ -104,6 +106,7 @@ export class HudController {
       </div>
 
       <div class="hud-bottom-right">
+        <button class="boost-mode-badge" id="boost-mode-badge" title="Toggle boost consumption (33.3/s + boost pads)">BOOST: ∞</button>
         <div class="boost-meter" aria-label="Boost gauge">
           <svg viewBox="0 0 124 124" class="boost-svg">
             <circle cx="62" cy="62" r="52" class="boost-track" />
@@ -128,6 +131,7 @@ export class HudController {
     this.boostValEl = this.root.querySelector('#boost-value')!;
     this.boostArcEl = this.root.querySelector('#boost-arc')!;
     this.boostInfEl = this.root.querySelector('#boost-inf')!;
+    this.boostModeBtnEl = this.root.querySelector('#boost-mode-badge')!;
     this.camBadgeEl = this.root.querySelector('#cam-badge')!;
     this.flipPillEl = this.root.querySelector('#flip-pill')!;
     this.flipLabelEl = this.root.querySelector('#flip-label')!;
@@ -152,6 +156,7 @@ export class HudController {
     this.root.querySelector('#btn-fp-debug')!.addEventListener('click', () => cb.onToggleDebug());
     this.root.querySelector('#btn-fp-settings')!.addEventListener('click', () => cb.onToggleDrawer());
     this.camBadgeEl.addEventListener('click', () => cb.onToggleBallCam());
+    this.boostModeBtnEl.addEventListener('click', () => cb.onToggleInfiniteBoost());
     this.root.querySelector('#btn-close-toast')!.addEventListener('click', () => {
       this.controlsHintEl.classList.add('hidden');
     });
@@ -216,7 +221,12 @@ export class HudController {
     }
     if (state.infiniteBoost !== this.lastInfMode) {
       this.lastInfMode = state.infiniteBoost;
-      this.boostInfEl.textContent = state.infiniteBoost ? '∞ FREE PLAY' : 'BOOST';
+      this.boostInfEl.textContent = state.infiniteBoost ? '∞ FREE PLAY' : 'CONSUMED';
+      this.boostModeBtnEl.textContent = state.infiniteBoost ? 'BOOST: ∞' : 'BOOST: CONSUMED';
+      this.boostModeBtnEl.classList.toggle('consumed', !state.infiniteBoost);
+      this.boostModeBtnEl.title = state.infiniteBoost
+        ? 'Infinite boost ON — click to enable boost consumption (33.3/s & boost pads)'
+        : 'Boost consumed at 33.3/s (collect pads to refill) — click for infinite boost';
     }
     const isLow = !state.infiniteBoost && boostClamped < 20;
     if (isLow !== this.lastLowBoost) {

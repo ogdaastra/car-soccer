@@ -427,10 +427,18 @@ async function bootstrap(): Promise<void> {
     setDrawerOpen(!drawer.isOpen);
   };
 
+  const setInfiniteBoostMode = (infinite: boolean) => {
+    labState.infiniteBoost = infinite;
+    sim.setInfiniteBoost(infinite);
+    drawer.syncInfiniteBoost(infinite);
+    persistNow();
+  };
+
   const hud = new HudController(hudRoot, {
     onFreeplayAction: triggerFreeplayAction,
     onReset: () => resetFreePlay(5),
     onToggleBallCam: () => cameraController.toggleBallCam(),
+    onToggleInfiniteBoost: () => setInfiniteBoostMode(!labState.infiniteBoost),
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
     onToggleDrawer: toggleDrawer,
   });
@@ -462,10 +470,7 @@ async function bootstrap(): Promise<void> {
       applyGraphicsQuality(q);
       persistNow();
     },
-    onInfiniteBoostChange: (val) => {
-      sim.setInfiniteBoost(val);
-      persistNow();
-    },
+    onInfiniteBoostChange: (val) => setInfiniteBoostMode(val),
     onTimeScaleChange: (scale) => {
       timeScale = scale;
     },
