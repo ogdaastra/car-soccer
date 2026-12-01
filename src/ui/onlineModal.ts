@@ -1,17 +1,18 @@
-import { CAR_BODIES } from '../physics/constants';
+import { CAR_BODIES, GAME_MODE_LIST, GameModeId } from '../physics/constants';
 import { AzurePublicRoom, MatchFormat, QueueStatusPayload, RoomStatePayload } from '../net/protocol';
 import { AzureConnectionPref, BackendCapabilities } from '../net/onlineManager';
 
 export interface OnlineModalCallbacks {
-  onCreateAzure: (format: MatchFormat, name: string, connPref: AzureConnectionPref) => void;
+  onCreateAzure: (format: MatchFormat, gameMode: GameModeId, name: string, connPref: AzureConnectionPref) => void;
   onJoinAzure: (roomCode: string, name: string, connPref: AzureConnectionPref) => void;
   onRefreshAzureRooms: () => Promise<{ available: boolean; rooms: AzurePublicRoom[] }>;
-  onWsCreateRoom: (wsUrl: string, format: MatchFormat, name: string) => void;
+  onWsCreateRoom: (wsUrl: string, format: MatchFormat, gameMode: GameModeId, name: string) => void;
   onWsJoinRoom: (wsUrl: string, roomCode: string, name: string) => void;
   onWsQuickMatch: (wsUrl: string, format: MatchFormat, name: string) => void;
   onCancelQueue: () => void;
   onSwitchTeam: (team: 0 | 1) => void;
   onSetFormat: (format: MatchFormat) => void;
+  onSetGameMode: (mode: GameModeId) => void;
   onStartMatch: () => void;
   onRematch: () => void;
   onReturnLobby: () => void;
@@ -25,6 +26,7 @@ interface OnlinePrefs {
   name: string;
   wsUrl: string;
   format: MatchFormat;
+  gameMode: GameModeId;
   connPref: AzureConnectionPref;
 }
 
@@ -34,6 +36,12 @@ function escapeHtml(raw: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function modeLabel(mode: GameModeId | undefined): string {
+  if (mode === 'heatseeker') return 'Heatseeker';
+  if (mode === 'dropshot') return 'Dropshot';
+  return 'Soccar';
 }
 
 function loadOnlinePrefs(): OnlinePrefs {
@@ -49,6 +57,7 @@ function loadOnlinePrefs(): OnlinePrefs {
             : `Player${Math.floor(100 + Math.random() * 899)}`,
         wsUrl: typeof p.wsUrl === 'string' && p.wsUrl.trim() ? p.wsUrl.trim() : defaultWs,
         format: p.format === '2v2' || p.format === '3v3' ? p.format : '1v1',
+        gameMode: p.gameMode === 'heatseeker' || p.gameMode === 'dropshot' ? p.gameMode : 'soccar',
         connPref: p.connPref === 'relay' ? 'relay' : 'auto',
       };
     }
@@ -59,6 +68,7 @@ function loadOnlinePrefs(): OnlinePrefs {
     name: `Player${Math.floor(100 + Math.random() * 899)}`,
     wsUrl: defaultWs,
     format: '1v1',
+    gameMode: 'soccar',
     connPref: 'auto',
   };
 }
@@ -230,7 +240,7 @@ export class OnlineModal {
         <div class="online-modal" role="dialog" aria-label="Online Multiplayer">
           <header class="online-head">
             <div>
-              <div class="lab-kicker">AZURE-HOSTED 120HZ ONLINE MULTIPLAYER · 1V1 · 2V2 · 3V3</div>
+              <div class="lab-kicker">AZURE-HOSTED 120HZ ONLINE · SOCCAR · HEATSEEKER · DROPSHOT</div>
               <h2 class="lab-title">PLAY ONLINE</h2>
             </div>
             <button class="lab-close-btn" id="btn-online-close">Close</button>
@@ -296,6 +306,7 @@ export class OnlineModal {
     const myPlayer = st.players.find((p) => p.id === st.yourId);
     const inviteUrl = this.buildInviteLink(st);
     const copied = performance.now() < this.copiedUntil;
+    const curMode: GameModeId = st.gameMode ?? 'soccar';
 
     const transportLabel =
       st.transport === 'azure_rtc'
@@ -337,7 +348,19 @@ export class OnlineModal {
       )
       .join('');
 
-    const inMatch = st.phase === 'countdown' || st.phase === 'playing' || st.phase === 'goal_scored';
+    const modeBtns = GAME_MODE_LIST.map(
+      (m) =>
+        `<button class="seg-btn ${curMode === m.id ? 'active' : ''}" data-room-mode="${m.id}" ${
+          !isHost || st.phase !== 'lobby' ? 'disabled' : ''
+        }>${m.name}</button>`
+    ).join('');
+
+    const inMatch =
+      st.phase === 'countdown' ||
+      st.phase === 'playing' ||
+      st.phase === 'goal_scored' ||
+      st.phase === 'goal_replay';
+    const winCond = curMode === 'heatseeker' ? 'First to 7' : '5:00';
 
     el.innerHTML = `
       <div class="room-banner">
@@ -348,6 +371,11 @@ export class OnlineModal {
         <div class="room-share-actions">
           <button class="online-btn secondary" id="btn-copy-invite">${copied ? 'Copied Invite Link!' : 'Copy Invite Link'}</button>
         </div>
+      </div>
+
+      <div class="room-format-row">
+        <span>Game Mode</span>
+        <div class="seg-group" style="width: 290px;">${modeBtns}</div>
       </div>
 
       <div class="room-format-row">
@@ -389,12 +417,12 @@ export class OnlineModal {
             `
             : st.phase === 'post_match'
             ? `
-              ${isHost ? `<button class="online-btn primary" id="btn-room-rematch">Rematch (5:00)</button>` : '<span class="wait-note">Waiting for Host to start rematch...</span>'}
+              ${isHost ? `<button class="online-btn primary" id="btn-room-rematch">Rematch (${winCond})</button>` : '<span class="wait-note">Waiting for Host to start rematch...</span>'}
               ${isHost ? `<button class="online-btn secondary" id="btn-return-lobby">Lobby</button>` : ''}
             `
             : isHost
-            ? `<button class="online-btn primary" id="btn-start-match">Start ${st.format.toUpperCase()} Match (5:00)</button>`
-            : `<span class="wait-note">Waiting for Host to start match...</span>`
+            ? `<button class="online-btn primary" id="btn-start-match">Start ${modeLabel(curMode)} ${st.format.toUpperCase()} (${winCond})</button>`
+            : `<span class="wait-note">Waiting for Host to start ${modeLabel(curMode)} match...</span>`
         }
         <button class="online-btn danger" id="btn-leave-room">Leave to Free Play</button>
       </div>
@@ -404,6 +432,9 @@ export class OnlineModal {
       navigator.clipboard?.writeText(inviteUrl).catch(() => {});
       this.copiedUntil = performance.now() + 2200;
       this.renderBody();
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-room-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => this.cb.onSetGameMode(btn.dataset.roomMode as GameModeId));
     });
     el.querySelectorAll<HTMLButtonElement>('[data-room-fmt]').forEach((btn) => {
       btn.addEventListener('click', () => this.cb.onSetFormat(btn.dataset.roomFmt as MatchFormat));
@@ -450,6 +481,7 @@ export class OnlineModal {
           r.phase === 'lobby'
             ? `<span class="pill-tag you">LOBBY</span>`
             : `<span class="pill-tag host">IN MATCH</span>`;
+        const mTag = modeLabel(r.gameMode).toUpperCase();
         return `
           <div class="live-room-row">
             <div class="live-room-info">
@@ -458,7 +490,7 @@ export class OnlineModal {
                 <span class="live-room-code">${r.roomCode}</span>
                 ${statusTag}
               </div>
-              <div class="live-room-meta">${r.format.toUpperCase()} · ${r.playerCount}/${r.maxPlayers} players</div>
+              <div class="live-room-meta">${mTag} · ${r.format.toUpperCase()} · ${r.playerCount}/${r.maxPlayers} players</div>
             </div>
             <button class="online-btn secondary mini-join" data-join-room="${r.roomCode}" ${isFull ? 'disabled' : ''}>
               ${isFull ? 'Full' : 'Join'}
@@ -497,6 +529,11 @@ export class OnlineModal {
       )
       .join('');
 
+    const modeBtns = GAME_MODE_LIST.map(
+      (m) =>
+        `<button class="seg-btn ${this.prefs.gameMode === m.id ? 'active' : ''}" data-pick-mode="${m.id}">${m.name}</button>`
+    ).join('');
+
     el.innerHTML = `
       <div class="online-field-row">
         <label for="inp-player-name">Your Display Name</label>
@@ -516,6 +553,7 @@ export class OnlineModal {
         <div class="online-card">
           <div class="online-card-title">Host Room on This Azure Site</div>
           <p class="online-card-sub">100% hosted on your Azure domain via <code>/api/signal</code> (no blocked third-party domains). Uses direct LAN/WebRTC when allowed, or automatically falls back to pure HTTPS port 443 through strict corporate firewalls.</p>
+          <div class="seg-group" style="margin-bottom: 8px;">${modeBtns}</div>
           <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
           <div class="conn-pref-row">
             <span>Network Mode</span>
@@ -524,7 +562,7 @@ export class OnlineModal {
               <button class="seg-btn ${this.prefs.connPref === 'relay' ? 'active' : ''}" data-conn-pref="relay">Firewall-Safe HTTPS Only</button>
             </div>
           </div>
-          <button class="online-btn primary full" id="btn-p2p-create">Create ${this.prefs.format.toUpperCase()} Azure Room</button>
+          <button class="online-btn primary full" id="btn-p2p-create">Create ${modeLabel(this.prefs.gameMode)} ${this.prefs.format.toUpperCase()} Azure Room</button>
         </div>
 
         <div class="online-card">
@@ -566,6 +604,7 @@ export class OnlineModal {
 
         <div class="online-card">
           <div class="online-card-title">Custom Server Room</div>
+          <div class="seg-group" style="margin-bottom: 8px;">${modeBtns}</div>
           <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
           <div class="join-row" style="margin-bottom: 10px;">
             <button class="online-btn secondary" id="btn-ws-create">Create Room</button>
@@ -606,6 +645,14 @@ export class OnlineModal {
       });
     });
 
+    el.querySelectorAll<HTMLButtonElement>('[data-pick-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.prefs.gameMode = btn.dataset.pickMode as GameModeId;
+        saveOnlinePrefs(this.prefs);
+        this.renderBody();
+      });
+    });
+
     if (this.activeTab === 'azure') {
       el.querySelectorAll<HTMLButtonElement>('[data-conn-pref]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -620,7 +667,7 @@ export class OnlineModal {
         this.joinCodeInput = codeInput.value.toUpperCase();
       });
       el.querySelector('#btn-p2p-create')!.addEventListener('click', () => {
-        this.cb.onCreateAzure(this.prefs.format, syncName(), this.prefs.connPref);
+        this.cb.onCreateAzure(this.prefs.format, this.prefs.gameMode, syncName(), this.prefs.connPref);
       });
       el.querySelector('#btn-p2p-join')!.addEventListener('click', () => {
         this.cb.onJoinAzure(codeInput.value, syncName(), this.prefs.connPref);
@@ -649,7 +696,7 @@ export class OnlineModal {
         });
       });
       el.querySelector('#btn-ws-create')!.addEventListener('click', () => {
-        this.cb.onWsCreateRoom(syncWs(), this.prefs.format, syncName());
+        this.cb.onWsCreateRoom(syncWs(), this.prefs.format, this.prefs.gameMode, syncName());
       });
       el.querySelector('#btn-ws-join')!.addEventListener('click', () => {
         this.cb.onWsJoinRoom(syncWs(), codeInput.value, syncName());

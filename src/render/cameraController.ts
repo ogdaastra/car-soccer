@@ -909,4 +909,138 @@ export class CameraController {
     this.lastCamTargetThree[1] = this.tmpTargetThree.y;
     this.lastCamTargetThree[2] = this.tmpTargetThree.z;
   }
+
+  // Smooth Replay Director Camera (tracks scorer + ball in a cinematic arena broadcast view)
+  private dirCamPosRL: Vec3RL = { x: 0, y: -1200, z: 420 };
+  private dirTargetRL: Vec3RL = { x: 0, y: 0, z: 120 };
+  private dirInit = false;
+
+  resetDirector(): void {
+    this.dirInit = false;
+  }
+
+  updateReplayDirector(
+    state: SimSnapshot,
+    camera: THREE.PerspectiveCamera,
+    realDt: number,
+    focusSlot = -1
+  ): void {
+    const dt = Math.max(0.001, Math.min(realDt, 0.05));
+    const bx = state.ballPosRL[0];
+    const by = state.ballPosRL[1];
+    const bz = Math.max(state.ballPosRL[2], -60);
+
+    // Find scorer / focus car if available
+    let focusCar = state.cars[0] ?? null;
+    if (focusSlot >= 0) {
+      for (let i = 0; i < state.carCount; i++) {
+        if (state.cars[i].slot === focusSlot && !state.cars[i].isDemoed) {
+          focusCar = state.cars[i];
+          break;
+        }
+      }
+    }
+
+    // Target: frame ball predominantly, with slight bias toward scorer car before goal explosion
+    let tx = bx;
+    let ty = by;
+    let tz = bz + 35;
+    if (focusCar && !state.ballExploded && state.goalScoredTeam === -1) {
+      tx = lerp(bx, focusCar.posRL[0], 0.28);
+      ty = lerp(by, focusCar.posRL[1], 0.28);
+      tz = lerp(bz, focusCar.posRL[2] + 45, 0.22);
+    }
+
+    // Desired camera position: cinematic 3/4 trailing-side angle behind scorer -> ball vector,
+    // or dramatic elevated midfield pull-back during goal explosion!
+    let desX: number;
+    let desY: number;
+    let desZ: number;
+
+    if (state.ballExploded || state.goalScoredTeam !== -1) {
+      // Pull back into midfield looking into the goal explosion
+      const goalSideSign = state.goalExplosionOriginRL[1] >= 0 ? 1 : -1;
+      desX = clamp(bx * 0.45 + (bx >= 0 ? -720 : 720), -3200, 3200);
+      desY = clamp(by - goalSideSign * 1450, -4300, 4300);
+      desZ = clamp(Math.max(bz + 340, 460), 280, 1400);
+    } else if (focusCar) {
+      const dx = bx - focusCar.posRL[0];
+      const dy = by - focusCar.posRL[1];
+      const dist = Math.hypot(dx, dy);
+      let nx: number;
+      let ny: number;
+      if (dist > 60) {
+        nx = dx / dist;
+        ny = dy / dist;
+      } else {
+        nx = focusCar.fwdRL[0];
+        ny = focusCar.fwdRL[1];
+        const fl = Math.hypot(nx, ny) || 1;
+        nx /= fl;
+        ny /= fl;
+      }
+      // Side offset so car & ball don't eclipse each other
+      const sideSign = focusCar.posRL[0] >= 0 ? -1 : 1;
+      const sideX = -ny * sideSign;
+      const sideY = nx * sideSign;
+      const backDist = clamp(dist * 0.45 + 520, 520, 1080);
+      desX = focusCar.posRL[0] - nx * backDist + sideX * 260;
+      desY = focusCar.posRL[1] - ny * backDist + sideY * 260;
+      desZ = Math.max(focusCar.posRL[2], bz) * 0.55 + 260;
+    } else {
+      const sideSign = bx >= 0 ? -1 : 1;
+      desX = bx + sideSign * 850;
+      desY = by - (by >= 0 ? 950 : -950);
+      desZ = bz + 380;
+    }
+
+    // Clamp cleanly inside arena bounds (Dropshot vs Soccar)
+    const maxX = state.gameMode === 'dropshot' ? 3500 : 3650;
+    const maxY = state.gameMode === 'dropshot' ? 3900 : 4750;
+    desX = clamp(desX, -maxX, maxX);
+    desY = clamp(desY, -maxY, maxY);
+    desZ = clamp(desZ, 160, 1550);
+
+    if (!this.dirInit) {
+      this.dirCamPosRL.x = desX;
+      this.dirCamPosRL.y = desY;
+      this.dirCamPosRL.z = desZ;
+      this.dirTargetRL.x = tx;
+      this.dirTargetRL.y = ty;
+      this.dirTargetRL.z = tz;
+      this.dirInit = true;
+    } else {
+      const aPos = smoothAlpha(3.6, dt);
+      const aTgt = smoothAlpha(7.5, dt);
+      this.dirCamPosRL.x += (desX - this.dirCamPosRL.x) * aPos;
+      this.dirCamPosRL.y += (desY - this.dirCamPosRL.y) * aPos;
+      this.dirCamPosRL.z += (desZ - this.dirCamPosRL.z) * aPos;
+      this.dirTargetRL.x += (tx - this.dirTargetRL.x) * aTgt;
+      this.dirTargetRL.y += (ty - this.dirTargetRL.y) * aTgt;
+      this.dirTargetRL.z += (tz - this.dirTargetRL.z) * aTgt;
+    }
+
+    // Cinema H-FOV ~92 deg
+    const replayHFov = 92;
+    this.lastHFov = replayHFov;
+    const aspect = Math.max(camera.aspect, 0.4);
+    const hFovRad = THREE.MathUtils.degToRad(replayHFov);
+    const vFovDeg = clamp(THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hFovRad / 2) / aspect)), 22, 115);
+    if (Math.abs(camera.fov - vFovDeg) > 0.02) {
+      camera.fov = vFovDeg;
+      camera.updateProjectionMatrix();
+    }
+
+    rlPosToThree(this.dirCamPosRL.x, this.dirCamPosRL.y, this.dirCamPosRL.z, camera.position);
+    camera.up.set(0, 1, 0);
+    rlPosToThree(this.dirTargetRL.x, this.dirTargetRL.y, this.dirTargetRL.z, this.tmpTargetThree);
+    camera.lookAt(this.tmpTargetThree);
+
+    this.lastCamPosThree[0] = camera.position.x;
+    this.lastCamPosThree[1] = camera.position.y;
+    this.lastCamPosThree[2] = camera.position.z;
+    this.lastCamTargetThree[0] = this.tmpTargetThree.x;
+    this.lastCamTargetThree[1] = this.tmpTargetThree.y;
+    this.lastCamTargetThree[2] = this.tmpTargetThree.z;
+  }
 }

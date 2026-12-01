@@ -91,6 +91,55 @@ export interface CarBodySpec {
   restZ: number;
 }
 
+export type GameModeId = 'soccar' | 'heatseeker' | 'dropshot';
+export type MapLightingTheme = 'day' | 'night';
+
+export const GAME_MODE_LIST: Array<{
+  id: GameModeId;
+  num: 0 | 1 | 2;
+  name: string;
+  shortName: string;
+  tagline: string;
+  winScore: number; // 0 = timer-based, >0 = score cap (Heatseeker = 7)
+}> = [
+  {
+    id: 'soccar',
+    num: 0,
+    name: 'Soccar',
+    shortName: 'Soccar',
+    tagline: 'DFH Stadium · Standard 5:00 RL physics & boost pads',
+    winScore: 0,
+  },
+  {
+    id: 'heatseeker',
+    num: 1,
+    name: 'Heatseeker',
+    shortName: 'Heatseeker',
+    tagline: 'Homing curve ball (2900→4600 UU/s) · Infinite boost · First to 7',
+    winScore: 7,
+  },
+  {
+    id: 'dropshot',
+    num: 2,
+    name: 'Dropshot',
+    shortName: 'Dropshot',
+    tagline: 'Core 707 Hex Arena · 140 breakable tiles · 3-stage charge · Auto boost',
+    winScore: 0,
+  },
+];
+
+export function gameModeToInt(mode: GameModeId): 0 | 1 | 2 {
+  if (mode === 'heatseeker') return 1;
+  if (mode === 'dropshot') return 2;
+  return 0;
+}
+
+export function intToGameMode(num: number): GameModeId {
+  if (num === 1) return 'heatseeker';
+  if (num === 2) return 'dropshot';
+  return 'soccar';
+}
+
 export const CAR_BODIES: CarBodySpec[] = [
   {
     id: 0,
@@ -163,6 +212,18 @@ export const CAR_BODIES: CarBodySpec[] = [
     frontWheelOffset: [51.25, 25.9, 21.504988],
     backWheelOffset: [-33.75, 29.5, 21.504988],
     restZ: 18.78,
+  },
+  {
+    id: 6,
+    name: 'Fennec',
+    tagline: 'Boxy rally hatch · Exact Octane hitbox',
+    hitboxSize: [120.50738, 86.69941, 38.659073],
+    hitboxOffset: [13.87566, 0, 20.754988],
+    frontWheelRadius: 12.5,
+    backWheelRadius: 15.0,
+    frontWheelOffset: [51.25, 25.9, 20.754988],
+    backWheelOffset: [-33.75, 29.5, 20.754988],
+    restZ: 17.01,
   },
 ];
 

@@ -53,6 +53,10 @@ function sanitizeFormat(raw) {
   return raw === '2v2' || raw === '3v3' ? raw : '1v1';
 }
 
+function sanitizeGameMode(raw) {
+  return raw === 'heatseeker' || raw === 'dropshot' ? raw : 'soccar';
+}
+
 function pushBounded(arr, item, limit) {
   if (arr.length >= limit) {
     arr.splice(0, arr.length - limit + 1);
@@ -97,6 +101,7 @@ function listPublicRooms(now) {
       roomCode: room.code,
       hostName: room.hostName,
       format: room.format,
+      gameMode: room.gameMode || 'soccar',
       phase: room.phase,
       playerCount: room.playerCount,
       maxPlayers: room.maxPlayers,
@@ -113,11 +118,15 @@ function applyHostMeta(room, meta) {
     room.format = meta.format;
     room.maxPlayers = FORMAT_MAX_PLAYERS[meta.format];
   }
+  if (meta.gameMode === 'soccar' || meta.gameMode === 'heatseeker' || meta.gameMode === 'dropshot') {
+    room.gameMode = meta.gameMode;
+  }
   if (
     meta.phase === 'lobby' ||
     meta.phase === 'countdown' ||
     meta.phase === 'playing' ||
     meta.phase === 'goal_scored' ||
+    meta.phase === 'goal_replay' ||
     meta.phase === 'post_match'
   ) {
     room.phase = meta.phase;
@@ -194,6 +203,7 @@ function handleSignalRequest(method, body, now = Date.now()) {
     }
 
     const format = sanitizeFormat(body.format);
+    const gameMode = sanitizeGameMode(body.gameMode);
     const maxPlayers = FORMAT_MAX_PLAYERS[format];
     const hostId = `h_${randHex(6)}`;
     const hostToken = randHex(16);
@@ -208,6 +218,7 @@ function handleSignalRequest(method, body, now = Date.now()) {
       hostToken,
       hostName,
       format,
+      gameMode,
       phase: 'lobby',
       playerCount: 1,
       maxPlayers,

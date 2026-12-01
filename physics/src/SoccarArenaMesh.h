@@ -11,7 +11,8 @@ struct ArenaMeshData {
     // Triangle indices (3 uint32 per triangle, CCW inward-facing normals)
     std::vector<uint32_t> indices;
     // Surface tag per triangle:
-    // 0 = floor/pitch, 1 = wall/ramp, 2 = ceiling, 3 = blue goal, 4 = orange goal
+    // 0 = floor/pitch, 1 = upper wall/top ramp, 2 = ceiling, 3 = blue goal, 4 = orange goal,
+    // 5 = opaque lower wall-pitch cove lip / Dropshot apron & center divider
     std::vector<uint8_t> surfaceTags;
 };
 
@@ -24,8 +25,16 @@ struct ArenaMeshData {
 //   Goals: half-width 896 UU, height 640 UU, depth 880 UU, interior fillets R = 96 UU
 ArenaMeshData BuildSoccarArenaMesh();
 
+// Generates the clean-room, watertight Core 707 Dropshot hexagonal arena collision & visual mesh
+// matching RocketSim's 140 breakable hex tiles (70/team) and ARENA_HEIGHT_DROPSHOT (2024 UU).
+ArenaMeshData BuildDropshotArenaMesh();
+
 // Serializes the arena mesh (collision surfaces only, in Bullet Units = UU / 50)
 // into RocketSim's CollisionMeshFile (.cmf) binary buffer format for RocketSim::InitFromMem().
 std::vector<uint8_t> BuildSoccarCMFBuffer(const ArenaMeshData& meshData);
+
+// Serializes the Dropshot arena mesh (hex walls, curved ramps, outer floor apron, center divider;
+// excludes ceiling handled by btStaticPlaneShape and omits tile interiors so ball falls through broken tiles).
+std::vector<uint8_t> BuildDropshotCMFBuffer(const ArenaMeshData& meshData);
 
 } // namespace CarSoccer

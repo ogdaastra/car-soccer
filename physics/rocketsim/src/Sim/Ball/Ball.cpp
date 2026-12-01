@@ -356,10 +356,10 @@ void Ball::_OnHit(
 				chargeLevel = 3;
 		}
 		
-		if (chargeLevel > 1) {
-			float newTargetDir = (car->team == Team::BLUE) ? 1 : -1;
-			_internalState.dsInfo.yTargetDir = newTargetDir;
-		}
+		// In Rocket League Dropshot, ANY touch colors the ball to that player's team
+		// so it can only damage the opposing team's floor tiles (never own floor or neutral kickoff).
+		float newTargetDir = (car->team == Team::BLUE) ? 1.0f : -1.0f;
+		_internalState.dsInfo.yTargetDir = newTargetDir;
 	}
 }
 
@@ -425,9 +425,10 @@ bool Ball::_OnDropshotTileCollision(
 	if (vel.z > -RLConst::Dropshot::MIN_DOWNWARD_SPEED_TO_DAMAGE)
 		return false;
 
-	if (dsInfo.chargeLevel > 1 && dsInfo.yTargetDir != 0)
-		if (RS_SGN(tilePos.y) != dsInfo.yTargetDir)
-			return false; // Wrong side of the arena
+	// Neutral kickoff ball (yTargetDir == 0) cannot damage tiles,
+	// and a team-colored ball can only damage the opponent's half.
+	if (dsInfo.yTargetDir == 0 || RS_SGN(tilePos.y) != dsInfo.yTargetDir)
+		return false;
 
 	// All checks passed
 

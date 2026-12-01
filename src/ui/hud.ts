@@ -1,7 +1,19 @@
-import { RL_CONST } from '../physics/constants';
+import { MapLightingTheme, RL_CONST } from '../physics/constants';
 import { SimSnapshot } from '../physics/simClient';
 import { KeybindMap, formatActionKbmPair, formatActionPrimaryKbm } from '../input/keybinds';
-import { DemoEventPayload, GoalEventPayload, RoomStatePayload } from '../net/protocol';
+import { ChatMessagePayload, DemoEventPayload, GoalEventPayload, RoomStatePayload } from '../net/protocol';
+import { ReplayCameraMode, ReplayClipMeta, ReplayPlaybackKind } from '../replay/replayManager';
+
+export const QUICK_CHAT_PHRASES = [
+  'Nice shot!',
+  'What a save!',
+  'Great pass!',
+  'Thanks!',
+  'Close one!',
+  'Calculated.',
+  'Whoops...',
+  'GG!',
+] as const;
 
 export interface HudCallbacks {
   onFreeplayAction: (actionId: number) => void;
@@ -9,11 +21,23 @@ export interface HudCallbacks {
   onToggleBallCam: () => void;
   onToggleInfiniteBoost: () => void;
   onToggleDebug: () => void;
+  onToggleTheme: () => void;
+  onOpenReplayTheater: () => void;
   onToggleDrawer: () => void;
   onOpenOnline: () => void;
   onRematch: () => void;
   onReturnLobby: () => void;
   onLeaveOnline: () => void;
+  onSendChat: (text: string, isQuick: boolean) => void;
+  onChatFocusChange: (focused: boolean) => void;
+  onSkipGoalReplay: () => void;
+  onReplayTogglePause: () => void;
+  onReplaySeek: (timeSec: number) => void;
+  onReplaySetSpeed: (speed: number) => void;
+  onReplayCycleCamera: () => void;
+  onReplaySave: () => void;
+  onReplayLoad: () => void;
+  onReplayExit: () => void;
 }
 
 export interface HudMatchContext {
@@ -26,6 +50,26 @@ export interface HudMatchContext {
   pingMs: number;
 }
 
+export interface HudReplayContext {
+  kind: ReplayPlaybackKind;
+  paused: boolean;
+  speed: number;
+  cameraMode: ReplayCameraMode;
+  currentTimeSec: number;
+  durationSec: number;
+  meta: ReplayClipMeta | null;
+  skipCount?: number;
+  skipNeeded?: number;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function formatClock(sec: number, overtime: boolean): string {
   const clamped = Math.max(0, overtime ? Math.floor(sec) : Math.ceil(sec));
   const m = Math.floor(clamped / 60);
@@ -33,13 +77,30 @@ function formatClock(sec: number, overtime: boolean): string {
   return `${overtime ? '+' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
+function formatReplayTime(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const m = Math.floor(clamped / 60);
+  const rem = clamped - m * 60;
+  const sWhole = Math.floor(rem);
+  const tenths = Math.floor((rem - sWhole) * 10);
+  return `${m}:${sWhole < 10 ? '0' : ''}${sWhole}.${tenths}`;
+}
+
+interface StoredChatLine {
+  msg: ChatMessagePayload;
+  receivedAt: number;
+}
+
 export class HudController {
   private root: HTMLElement;
+  private cb: HudCallbacks;
   private boostValEl!: HTMLElement;
   private boostArcEl!: SVGCircleElement;
   private boostInfEl!: HTMLElement;
   private boostModeBtnEl!: HTMLButtonElement;
   private onlineBtnEl!: HTMLButtonElement;
+  private themeBtnEl!: HTMLButtonElement;
+  private replayBtnEl!: HTMLButtonElement;
   private fpActionsWrapEl!: HTMLElement;
   private camBadgeEl!: HTMLElement;
   private flipPillEl!: HTMLElement;
@@ -55,6 +116,7 @@ export class HudController {
   private controlsHintEl!: HTMLElement;
   private controlsToastGridEl!: HTMLElement;
   private supersonicVignetteEl!: HTMLElement;
+  private modePillEl!: HTMLElement;
 
   // Online match HUD elements
   private scoreboardEl!: HTMLElement;
@@ -66,6 +128,31 @@ export class HudController {
   private demoFeedEl!: HTMLElement;
   private demoRespawnEl!: HTMLElement;
   private postMatchEl!: HTMLElement;
+
+  // Online Chat HUD elements
+  private chatWidgetEl!: HTMLElement;
+  private chatFeedEl!: HTMLElement;
+  private chatInputRowEl!: HTMLElement;
+  private chatInputEl!: HTMLInputElement;
+  private quickChatBarEl!: HTMLElement;
+  private chatLines: StoredChatLine[] = [];
+  private chatInputOpen = false;
+  private lastChatFadeAt = 0;
+
+  // Replay HUD elements
+  private goalReplayBannerEl!: HTMLElement;
+  private goalReplaySubEl!: HTMLElement;
+  private skipReplayBtnEl!: HTMLButtonElement;
+  private replayTheaterBarEl!: HTMLElement;
+  private repPlayBtnEl!: HTMLButtonElement;
+  private repScrubberEl!: HTMLInputElement;
+  private repTimeEl!: HTMLElement;
+  private repCamBtnEl!: HTMLButtonElement;
+  private repTitleEl!: HTMLElement;
+  private repSpeedBtns!: NodeListOf<HTMLButtonElement>;
+  private isScrubbing = false;
+  private lastReplayKind: ReplayPlaybackKind = 'none';
+  private lastReplayDuration = 0;
 
   private readonly boostCircumference = 2 * Math.PI * 52;
   private lastGoalTeam = -1;
@@ -81,6 +168,8 @@ export class HudController {
   private lastSupersonic: boolean | null = null;
   private lastGamepad: boolean | null = null;
   private lastTelemetryAt = 0;
+  private lastModePillAt = 0;
+  private lastModePillText = '';
 
   private lastOnlineActive: boolean | null = null;
   private lastInMatch: boolean | null = null;
@@ -96,10 +185,15 @@ export class HudController {
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
+    this.cb = callbacks;
     this.render(callbacks);
   }
 
   private render(cb: HudCallbacks): void {
+    const quickBtns = QUICK_CHAT_PHRASES.map(
+      (phrase) => `<button class="qchat-btn" data-qchat="${escapeHtml(phrase)}">${escapeHtml(phrase)}</button>`
+    ).join('');
+
     this.root.innerHTML = `
       <div class="supersonic-vignette" id="supersonic-vignette"></div>
 
@@ -114,7 +208,7 @@ export class HudController {
           <div class="sb-team blue" id="sb-blue">0</div>
           <div class="sb-center">
             <div class="sb-clock" id="sb-clock">5:00</div>
-            <div class="sb-meta" id="sb-meta">1V1 · P2P</div>
+            <div class="sb-meta" id="sb-meta">1V1 · AZURE</div>
           </div>
           <div class="sb-team orange" id="sb-orange">0</div>
         </div>
@@ -128,15 +222,29 @@ export class HudController {
             <button class="hud-chip" id="btn-fp-wall" title="Wall-to-Air Dribble Setup"><kbd id="kbd-fp-wall">5</kbd> Wall</button>
             <button class="hud-chip" id="btn-fp-reset" title="Reset Shot"><kbd id="kbd-fp-reset">R</kbd> Reset</button>
             <button class="hud-chip" id="btn-fp-debug" title="Toggle Hitbox & Wheel Rays"><kbd id="kbd-fp-debug">H</kbd> Hitbox</button>
+            <button class="hud-chip" id="btn-fp-replay" title="Open Replay Theater">Replay</button>
           </span>
+          <button class="hud-chip" id="btn-fp-theme" title="Toggle Daytime / Nighttime Stadium">Day</button>
           <button class="hud-chip hud-chip-online" id="btn-fp-online" title="Play Online 1v1 / 2v2 / 3v3">Online</button>
           <button class="hud-chip hud-chip-primary" id="btn-fp-settings" title="Physics Lab & Settings (Esc)"><kbd>Esc</kbd> Lab</button>
         </div>
       </div>
 
+      <div class="mode-status-pill hidden" id="mode-status-pill"></div>
+
       <div class="telemetry-panel hidden" id="telemetry-panel">
         <div class="telemetry-header">120HZ TELEMETRY</div>
         <div class="telemetry-grid" id="telemetry-body"></div>
+      </div>
+
+      <div class="online-chat-widget hidden" id="online-chat-widget" aria-label="Online Match Chat">
+        <div class="online-chat-feed" id="online-chat-feed"></div>
+        <div class="online-quick-chat hidden" id="online-quick-chat">${quickBtns}</div>
+        <div class="online-chat-input-row" id="online-chat-input-row">
+          <input class="online-chat-input" id="online-chat-input" type="text" maxlength="120" placeholder="Press T to chat..." autocomplete="off" />
+          <button class="chat-send-btn" id="btn-chat-quick" title="Toggle Quick Chat">QC</button>
+          <button class="chat-send-btn primary" id="btn-chat-send">Send</button>
+        </div>
       </div>
 
       <div class="countdown-overlay hidden" id="countdown-overlay">3</div>
@@ -146,6 +254,38 @@ export class HudController {
       <div class="goal-banner hidden" id="goal-banner">
         <div class="goal-title" id="goal-title">GOAL SCORED</div>
         <div class="goal-speed" id="goal-speed">0 KM/H</div>
+      </div>
+
+      <div class="goal-replay-banner hidden" id="goal-replay-banner">
+        <div class="gr-left">
+          <span class="gr-rec-dot"></span>
+          <span class="gr-label">GOAL REPLAY</span>
+          <span class="gr-sub" id="goal-replay-sub">DIRECTOR CAM</span>
+        </div>
+        <button class="gr-skip-btn" id="btn-skip-replay">Skip Replay <kbd>Space</kbd></button>
+      </div>
+
+      <div class="replay-theater-bar hidden" id="replay-theater-bar" aria-label="Replay Theater Controls">
+        <div class="rep-top-row">
+          <span class="rep-badge">REPLAY THEATER</span>
+          <span class="rep-title" id="rep-title">Recent Gameplay</span>
+          <span class="rep-time" id="rep-time">0:00.0 / 0:00.0</span>
+        </div>
+        <input type="range" class="rep-scrubber" id="rep-scrubber" min="0" max="1000" value="0" />
+        <div class="rep-controls-row">
+          <button class="rep-btn primary" id="btn-rep-play">Pause</button>
+          <div class="rep-speed-group">
+            <button class="rep-btn rep-speed" data-rep-speed="0.25">0.25×</button>
+            <button class="rep-btn rep-speed" data-rep-speed="0.5">0.5×</button>
+            <button class="rep-btn rep-speed active" data-rep-speed="1">1×</button>
+            <button class="rep-btn rep-speed" data-rep-speed="2">2×</button>
+          </div>
+          <button class="rep-btn" id="btn-rep-cam">Cam: Director</button>
+          <div class="rep-spacer"></div>
+          <button class="rep-btn" id="btn-rep-save">Save</button>
+          <button class="rep-btn" id="btn-rep-load">Load</button>
+          <button class="rep-btn danger" id="btn-rep-exit">Exit <kbd>Esc</kbd></button>
+        </div>
       </div>
 
       <div class="postmatch-overlay hidden" id="postmatch-overlay"></div>
@@ -198,6 +338,8 @@ export class HudController {
     this.boostInfEl = this.root.querySelector('#boost-inf')!;
     this.boostModeBtnEl = this.root.querySelector('#boost-mode-badge')!;
     this.onlineBtnEl = this.root.querySelector('#btn-fp-online')!;
+    this.themeBtnEl = this.root.querySelector('#btn-fp-theme')!;
+    this.replayBtnEl = this.root.querySelector('#btn-fp-replay')!;
     this.fpActionsWrapEl = this.root.querySelector('#hud-fp-group')!;
     this.camBadgeEl = this.root.querySelector('#cam-badge')!;
     this.flipPillEl = this.root.querySelector('#flip-pill')!;
@@ -213,6 +355,7 @@ export class HudController {
     this.controlsHintEl = this.root.querySelector('#controls-toast')!;
     this.controlsToastGridEl = this.root.querySelector('#controls-toast-grid')!;
     this.supersonicVignetteEl = this.root.querySelector('#supersonic-vignette')!;
+    this.modePillEl = this.root.querySelector('#mode-status-pill')!;
 
     this.scoreboardEl = this.root.querySelector('#match-scoreboard')!;
     this.sbBlueEl = this.root.querySelector('#sb-blue')!;
@@ -224,6 +367,23 @@ export class HudController {
     this.demoRespawnEl = this.root.querySelector('#demo-respawn')!;
     this.postMatchEl = this.root.querySelector('#postmatch-overlay')!;
 
+    this.chatWidgetEl = this.root.querySelector('#online-chat-widget')!;
+    this.chatFeedEl = this.root.querySelector('#online-chat-feed')!;
+    this.chatInputRowEl = this.root.querySelector('#online-chat-input-row')!;
+    this.chatInputEl = this.root.querySelector('#online-chat-input')!;
+    this.quickChatBarEl = this.root.querySelector('#online-quick-chat')!;
+
+    this.goalReplayBannerEl = this.root.querySelector('#goal-replay-banner')!;
+    this.goalReplaySubEl = this.root.querySelector('#goal-replay-sub')!;
+    this.skipReplayBtnEl = this.root.querySelector('#btn-skip-replay')!;
+    this.replayTheaterBarEl = this.root.querySelector('#replay-theater-bar')!;
+    this.repPlayBtnEl = this.root.querySelector('#btn-rep-play')!;
+    this.repScrubberEl = this.root.querySelector('#rep-scrubber')!;
+    this.repTimeEl = this.root.querySelector('#rep-time')!;
+    this.repCamBtnEl = this.root.querySelector('#btn-rep-cam')!;
+    this.repTitleEl = this.root.querySelector('#rep-title')!;
+    this.repSpeedBtns = this.root.querySelectorAll<HTMLButtonElement>('.rep-speed');
+
     this.root.querySelector('#btn-fp-dribble')!.addEventListener('click', () => cb.onFreeplayAction(1));
     this.root.querySelector('#btn-fp-pass')!.addEventListener('click', () => cb.onFreeplayAction(2));
     this.root.querySelector('#btn-fp-pop')!.addEventListener('click', () => cb.onFreeplayAction(3));
@@ -231,6 +391,8 @@ export class HudController {
     this.root.querySelector('#btn-fp-wall')!.addEventListener('click', () => cb.onFreeplayAction(5));
     this.root.querySelector('#btn-fp-reset')!.addEventListener('click', () => cb.onReset());
     this.root.querySelector('#btn-fp-debug')!.addEventListener('click', () => cb.onToggleDebug());
+    this.replayBtnEl.addEventListener('click', () => cb.onOpenReplayTheater());
+    this.themeBtnEl.addEventListener('click', () => cb.onToggleTheme());
     this.onlineBtnEl.addEventListener('click', () => cb.onOpenOnline());
     this.root.querySelector('#btn-fp-settings')!.addEventListener('click', () => cb.onToggleDrawer());
     this.camBadgeEl.addEventListener('click', () => cb.onToggleBallCam());
@@ -239,6 +401,85 @@ export class HudController {
       this.controlsHintEl.classList.add('hidden');
     });
 
+    // Online Chat event wiring
+    const submitChat = () => {
+      const txt = this.chatInputEl.value.trim();
+      if (txt) {
+        cb.onSendChat(txt, false);
+        this.chatInputEl.value = '';
+      }
+      this.closeChatInput();
+    };
+    this.chatInputEl.addEventListener('focus', () => {
+      this.chatInputOpen = true;
+      this.chatInputRowEl.classList.add('active');
+      this.quickChatBarEl.classList.remove('hidden');
+      this.refreshChatFeedVisibility(performance.now());
+      cb.onChatFocusChange(true);
+    });
+    this.chatInputEl.addEventListener('blur', () => {
+      // Delay blur close slightly so clicking Send or a Quick Chat button finishes first
+      window.setTimeout(() => {
+        if (document.activeElement !== this.chatInputEl) {
+          this.chatInputOpen = false;
+          this.chatInputRowEl.classList.remove('active');
+          this.quickChatBarEl.classList.add('hidden');
+          cb.onChatFocusChange(false);
+        }
+      }, 140);
+    });
+    this.chatInputEl.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitChat();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closeChatInput();
+      }
+    });
+    this.root.querySelector('#btn-chat-send')!.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      submitChat();
+    });
+    this.root.querySelector('#btn-chat-quick')!.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      this.quickChatBarEl.classList.toggle('hidden');
+    });
+    this.quickChatBarEl.addEventListener('mousedown', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-qchat]');
+      if (!target) return;
+      e.preventDefault();
+      const phrase = target.dataset.qchat;
+      if (phrase) {
+        cb.onSendChat(phrase, true);
+        this.closeChatInput();
+      }
+    });
+
+    // Replay Controls event wiring
+    this.skipReplayBtnEl.addEventListener('click', () => cb.onSkipGoalReplay());
+    this.repPlayBtnEl.addEventListener('click', () => cb.onReplayTogglePause());
+    this.repScrubberEl.addEventListener('pointerdown', () => {
+      this.isScrubbing = true;
+    });
+    this.repScrubberEl.addEventListener('pointerup', () => {
+      this.isScrubbing = false;
+    });
+    this.repScrubberEl.addEventListener('input', () => {
+      const frac = Number(this.repScrubberEl.value) / 1000;
+      cb.onReplaySeek(frac * this.lastReplayDuration);
+    });
+    this.repSpeedBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cb.onReplaySetSpeed(Number(btn.dataset.repSpeed || '1'));
+      });
+    });
+    this.repCamBtnEl.addEventListener('click', () => cb.onReplayCycleCamera());
+    this.root.querySelector('#btn-rep-save')!.addEventListener('click', () => cb.onReplaySave());
+    this.root.querySelector('#btn-rep-load')!.addEventListener('click', () => cb.onReplayLoad());
+    this.root.querySelector('#btn-rep-exit')!.addEventListener('click', () => cb.onReplayExit());
+
     // Delegate post-match buttons cleanly
     this.postMatchEl.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
@@ -246,6 +487,129 @@ export class HudController {
       else if (target?.id === 'btn-pm-lobby') cb.onReturnLobby();
       else if (target?.id === 'btn-pm-leave') cb.onLeaveOnline();
     });
+  }
+
+  syncThemeButton(theme: MapLightingTheme): void {
+    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : 'Night';
+    this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : 'Nighttime'} (click to toggle)`;
+  }
+
+  isChatInputFocused(): boolean {
+    return this.chatInputOpen || document.activeElement === this.chatInputEl;
+  }
+
+  openChatInput(): void {
+    if (this.chatWidgetEl.classList.contains('hidden')) return;
+    this.chatInputOpen = true;
+    this.chatInputRowEl.classList.add('active');
+    this.quickChatBarEl.classList.remove('hidden');
+    this.chatInputEl.focus();
+    this.cb.onChatFocusChange(true);
+  }
+
+  closeChatInput(): void {
+    this.chatInputOpen = false;
+    this.chatInputRowEl.classList.remove('active');
+    this.quickChatBarEl.classList.add('hidden');
+    if (document.activeElement === this.chatInputEl) {
+      this.chatInputEl.blur();
+    }
+    this.cb.onChatFocusChange(false);
+  }
+
+  clearChat(): void {
+    this.chatLines.length = 0;
+    this.chatFeedEl.innerHTML = '';
+    this.closeChatInput();
+  }
+
+  pushChatMessage(msg: ChatMessagePayload): void {
+    const now = performance.now();
+    this.chatLines.push({ msg, receivedAt: now });
+    if (this.chatLines.length > 9) {
+      this.chatLines.shift();
+    }
+    this.renderChatFeed(now);
+  }
+
+  private renderChatFeed(nowMs: number): void {
+    this.chatFeedEl.innerHTML = this.chatLines
+      .map((entry) => {
+        const m = entry.msg;
+        const ageSec = (nowMs - entry.receivedAt) / 1000;
+        const faded = !this.chatInputOpen && ageSec > 10;
+        const teamCls = m.senderTeam === 0 ? 'blue' : m.senderTeam === 1 ? 'orange' : 'sys';
+        const qCls = m.isQuick ? ' quick' : '';
+        return `
+          <div class="chat-line ${teamCls}${qCls}${faded ? ' faded' : ''}">
+            <span class="chat-sender">${escapeHtml(m.senderName)}:</span>
+            <span class="chat-text">${escapeHtml(m.text)}</span>
+          </div>
+        `;
+      })
+      .join('');
+    this.chatFeedEl.scrollTop = this.chatFeedEl.scrollHeight;
+  }
+
+  private refreshChatFeedVisibility(nowMs: number): void {
+    if (this.chatLines.length === 0) return;
+    const children = this.chatFeedEl.children;
+    for (let i = 0; i < this.chatLines.length && i < children.length; i++) {
+      const ageSec = (nowMs - this.chatLines[i].receivedAt) / 1000;
+      const faded = !this.chatInputOpen && ageSec > 10;
+      children[i].classList.toggle('faded', faded);
+    }
+  }
+
+  updateReplayUI(ctx: HudReplayContext): void {
+    this.lastReplayDuration = Math.max(0.01, ctx.durationSec);
+    if (ctx.kind !== this.lastReplayKind) {
+      this.lastReplayKind = ctx.kind;
+      this.goalReplayBannerEl.classList.toggle('hidden', ctx.kind !== 'goal_instant');
+      this.replayTheaterBarEl.classList.toggle('hidden', ctx.kind !== 'theater');
+      if (ctx.kind !== 'none') {
+        this.controlsHintEl.classList.add('hidden');
+      }
+    }
+
+    if (ctx.kind === 'goal_instant') {
+      const m = ctx.meta;
+      const subParts: string[] = [];
+      if (m?.scorerName) subParts.push(`SCORED BY ${m.scorerName.toUpperCase()}`);
+      if (m && m.speedKmh > 0) subParts.push(`${Math.round(m.speedKmh)} KM/H`);
+      subParts.push(
+        ctx.cameraMode === 'director'
+          ? 'DIRECTOR CAM'
+          : ctx.cameraMode === 'ball_cam'
+            ? 'BALL CAM'
+            : 'CAR CAM'
+      );
+      this.goalReplaySubEl.textContent = subParts.join(' · ');
+
+      if (ctx.skipNeeded && ctx.skipNeeded > 1) {
+        this.skipReplayBtnEl.innerHTML = `Skip Replay (${ctx.skipCount ?? 0}/${ctx.skipNeeded}) <kbd>Space</kbd>`;
+      } else {
+        this.skipReplayBtnEl.innerHTML = `Skip Replay <kbd>Space</kbd>`;
+      }
+    } else if (ctx.kind === 'theater') {
+      this.repTitleEl.textContent = ctx.meta?.title || 'Replay Theater';
+      this.repPlayBtnEl.textContent = ctx.paused ? 'Play' : 'Pause';
+      this.repTimeEl.textContent = `${formatReplayTime(ctx.currentTimeSec)} / ${formatReplayTime(ctx.durationSec)}`;
+      if (!this.isScrubbing) {
+        const frac = Math.max(0, Math.min(1, ctx.currentTimeSec / Math.max(0.01, ctx.durationSec)));
+        this.repScrubberEl.value = String(Math.round(frac * 1000));
+      }
+      this.repSpeedBtns.forEach((btn) => {
+        const spd = Number(btn.dataset.repSpeed || '1');
+        btn.classList.toggle('active', Math.abs(spd - ctx.speed) < 0.01);
+      });
+      this.repCamBtnEl.textContent =
+        ctx.cameraMode === 'director'
+          ? 'Cam: Director'
+          : ctx.cameraMode === 'ball_cam'
+            ? 'Cam: Ball'
+            : 'Cam: Car';
+    }
   }
 
   showDemoEvent(ev: DemoEventPayload, nowMs = performance.now()): void {
@@ -309,7 +673,11 @@ export class HudController {
     const inMatch =
       isOnline &&
       room !== null &&
-      (room.phase === 'countdown' || room.phase === 'playing' || room.phase === 'goal_scored' || room.phase === 'post_match');
+      (room.phase === 'countdown' ||
+        room.phase === 'playing' ||
+        room.phase === 'goal_scored' ||
+        room.phase === 'goal_replay' ||
+        room.phase === 'post_match');
 
     if (isOnline !== this.lastOnlineActive || inMatch !== this.lastInMatch) {
       this.lastOnlineActive = isOnline;
@@ -317,8 +685,64 @@ export class HudController {
       this.fpActionsWrapEl.classList.toggle('hidden', inMatch);
       this.boostModeBtnEl.classList.toggle('hidden', inMatch);
       this.scoreboardEl.classList.toggle('hidden', !inMatch);
+      this.chatWidgetEl.classList.toggle('hidden', !isOnline);
       this.onlineBtnEl.classList.toggle('connected', isOnline);
       this.onlineBtnEl.textContent = isOnline && room ? `Online · ${room.roomCode}` : 'Online';
+    }
+
+    if (isOnline && nowMs - this.lastChatFadeAt > 500) {
+      this.lastChatFadeAt = nowMs;
+      this.refreshChatFeedVisibility(nowMs);
+    }
+
+    // Mode Telemetry Pill (Heatseeker homing speed / Dropshot charge stage & tile counter)
+    if (state.gameMode === 'soccar') {
+      if (this.lastModePillText !== '') {
+        this.lastModePillText = '';
+        this.modePillEl.classList.add('hidden');
+      }
+    } else if (nowMs - this.lastModePillAt >= 90) {
+      this.lastModePillAt = nowMs;
+      let pillText = '';
+      let cls = 'mode-status-pill';
+      if (state.gameMode === 'heatseeker') {
+        const kmh = Math.round(
+          (state.hsTargetSpeed > 0
+            ? state.hsTargetSpeed
+            : Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2])) * RL_CONST.UU_TO_KMH
+        );
+        const dirText =
+          state.hsTargetDir > 0
+            ? '→ ORANGE NET'
+            : state.hsTargetDir < 0
+              ? '→ BLUE NET'
+              : 'KICKOFF SERVE';
+        pillText = `HEATSEEKER · ${kmh} KM/H ${dirText}`;
+        cls += ' mode-hs';
+      } else {
+        let blueIntact = 0;
+        let orangeIntact = 0;
+        for (let i = 0; i < 70; i++) {
+          if (state.dropshotTiles[i] < 2) blueIntact++;
+          if (state.dropshotTiles[70 + i] < 2) orangeIntact++;
+        }
+        const stageText =
+          state.dsChargeLevel >= 3
+            ? 'ULTRA (19 TILES)'
+            : state.dsChargeLevel === 2
+              ? 'CHARGED (7 TILES)'
+              : 'STAGE 1 (1 TILE)';
+        const teamText =
+          state.dsTargetDir > 0 ? 'BLUE BALL' : state.dsTargetDir < 0 ? 'ORANGE BALL' : 'NEUTRAL';
+        pillText = `DROPSHOT · ${teamText} · ${stageText} · TILES B:${blueIntact} / O:${orangeIntact}`;
+        cls += state.dsTargetDir > 0 ? ' mode-ds-blue' : state.dsTargetDir < 0 ? ' mode-ds-orange' : ' mode-ds';
+      }
+      if (inMatch) cls += ' below-sb';
+      if (pillText !== this.lastModePillText || this.modePillEl.className !== cls) {
+        this.lastModePillText = pillText;
+        this.modePillEl.className = cls;
+        this.modePillEl.textContent = pillText;
+      }
     }
 
     // Online Match Scoreboard, Countdown, Demo Respawn & Post-Match Summary
@@ -338,7 +762,8 @@ export class HudController {
         this.sbClockEl.classList.toggle('overtime', match.overtime);
       }
       const pingStr = match.isHost && room.transport !== 'ws' ? 'HOST' : `${match.pingMs}ms`;
-      const metaStr = `${room.format.toUpperCase()} · ${room.roomCode} · ${pingStr}`;
+      const modeTag = room.gameMode && room.gameMode !== 'soccar' ? `${room.gameMode.toUpperCase()} · ` : '';
+      const metaStr = `${modeTag}${room.format.toUpperCase()} · ${room.roomCode} · ${pingStr}`;
       if (metaStr !== this.lastSbMeta) {
         this.lastSbMeta = metaStr;
         this.sbMetaEl.textContent = metaStr;
@@ -365,7 +790,7 @@ export class HudController {
       }
 
       // Local demo respawn banner
-      if (state.isDemoed) {
+      if (state.isDemoed && room.phase !== 'goal_replay') {
         this.demoRespawnEl.textContent = `DEMOLISHED · RESPAWNING IN ${state.demoRespawnTimer.toFixed(1)}s`;
         this.demoRespawnEl.classList.remove('hidden');
       } else {
@@ -387,7 +812,7 @@ export class HudController {
             .map(
               (p) => `
               <div class="pm-row ${p.team === 0 ? 'blue' : 'orange'}">
-                <span>${p.name}</span>
+                <span>${escapeHtml(p.name)}</span>
                 <span>${p.team === 0 ? 'BLUE' : 'ORANGE'}</span>
                 <span>${p.goals} G</span>
                 <span>${p.demos} DEMO</span>
@@ -447,16 +872,24 @@ export class HudController {
       this.lastBoostOffset = offsetStr;
       this.boostArcEl.style.strokeDashoffset = offsetStr;
     }
-    if (state.infiniteBoost !== this.lastInfMode) {
-      this.lastInfMode = state.infiniteBoost;
-      this.boostInfEl.textContent = state.infiniteBoost ? '∞ FREE PLAY' : 'CONSUMED';
-      this.boostModeBtnEl.textContent = state.infiniteBoost ? 'BOOST: ∞' : 'BOOST: CONSUMED';
-      this.boostModeBtnEl.classList.toggle('consumed', !state.infiniteBoost);
-      this.boostModeBtnEl.title = state.infiniteBoost
+    const effectiveInf = state.infiniteBoost || state.gameMode === 'heatseeker';
+    if (effectiveInf !== this.lastInfMode) {
+      this.lastInfMode = effectiveInf;
+      this.boostInfEl.textContent =
+        state.gameMode === 'heatseeker'
+          ? '∞ HEATSEEKER'
+          : state.gameMode === 'dropshot' && !state.infiniteBoost
+            ? 'AUTO +10/S'
+            : effectiveInf
+              ? '∞ FREE PLAY'
+              : 'CONSUMED';
+      this.boostModeBtnEl.textContent = effectiveInf ? 'BOOST: ∞' : 'BOOST: CONSUMED';
+      this.boostModeBtnEl.classList.toggle('consumed', !effectiveInf);
+      this.boostModeBtnEl.title = effectiveInf
         ? 'Infinite boost ON — click to enable boost consumption (33.3/s & boost pads)'
         : 'Boost consumed at 33.3/s (collect pads to refill) — click for infinite boost';
     }
-    const isLow = !state.infiniteBoost && boostClamped < 20;
+    const isLow = !effectiveInf && boostClamped < 20;
     if (isLow !== this.lastLowBoost) {
       this.lastLowBoost = isLow;
       this.boostArcEl.classList.toggle('low', isLow);
@@ -525,10 +958,11 @@ export class HudController {
       this.gpBadgeEl.classList.toggle('hidden', !gamepadConnected);
     }
 
-    // 4. Goal banner (scorer attribution in Online mode, net label in Free Play)
-    if (state.goalScoredTeam !== this.lastGoalTeam) {
-      this.lastGoalTeam = state.goalScoredTeam;
-      if (state.goalScoredTeam === -1) {
+    // 4. Goal banner (suppress duplicate big banner during active replay playback)
+    const bannerGoalTeam = this.lastReplayKind !== 'none' ? -1 : state.goalScoredTeam;
+    if (bannerGoalTeam !== this.lastGoalTeam) {
+      this.lastGoalTeam = bannerGoalTeam;
+      if (bannerGoalTeam === -1) {
         this.goalBannerEl.classList.add('hidden');
       } else {
         const kmh = state.goalSpeedKmh;
@@ -543,9 +977,9 @@ export class HudController {
           this.goalBannerEl.classList.toggle('blue', ev.scoringTeam === 0);
         } else {
           this.goalTitleEl.textContent =
-            state.goalScoredTeam === 1 ? 'ORANGE NET SCORED!' : 'BLUE NET SCORED!';
-          this.goalBannerEl.classList.toggle('orange', state.goalScoredTeam === 1);
-          this.goalBannerEl.classList.toggle('blue', state.goalScoredTeam === 0);
+            bannerGoalTeam === 1 ? 'ORANGE NET SCORED!' : 'BLUE NET SCORED!';
+          this.goalBannerEl.classList.toggle('orange', bannerGoalTeam === 1);
+          this.goalBannerEl.classList.toggle('blue', bannerGoalTeam === 0);
           this.goalSpeedEl.textContent = `${Math.round(kmh)} KM/H · ${Math.round(mph)} MPH`;
         }
         this.goalBannerEl.classList.remove('hidden');
@@ -562,6 +996,7 @@ export class HudController {
       const wc = state.wheelsWithContact.map((b) => (b ? '●' : '○')).join(' ');
 
       this.telemetryBodyEl.innerHTML = `
+        <div class="t-row"><span>Mode</span><b>${state.gameMode.toUpperCase()}</b></div>
         <div class="t-row"><span>Car Speed</span><b>${carSpd.toFixed(0)} UU/s (${(carSpd * RL_CONST.UU_TO_KMH).toFixed(1)} km/h)</b></div>
         <div class="t-row"><span>Car Pos</span><b>${state.carPosRL[0].toFixed(0)}, ${state.carPosRL[1].toFixed(0)}, ${state.carPosRL[2].toFixed(1)}</b></div>
         <div class="t-row"><span>Car AngVel</span><b>${angSpd.toFixed(2)} / 5.50 rad/s</b></div>

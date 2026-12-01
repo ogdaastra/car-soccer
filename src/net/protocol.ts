@@ -1,14 +1,17 @@
 // Shared Binary & JSON Multiplayer Wire Protocol (Zero DOM / Three.js dependencies)
 // Used identically by Browser P2P Host/Guest AND Dedicated Node.js Authoritative Server.
 
+import { GameModeId, gameModeToInt, intToGameMode } from '../physics/constants';
+
 export type MatchFormat = '1v1' | '2v2' | '3v3';
-export type MatchPhase = 'lobby' | 'countdown' | 'playing' | 'goal_scored' | 'post_match';
+export type MatchPhase = 'lobby' | 'countdown' | 'playing' | 'goal_scored' | 'goal_replay' | 'post_match';
 export type NetTransportKind = 'azure_rtc' | 'azure_relay' | 'p2p' | 'ws';
 
 export interface AzurePublicRoom {
   roomCode: string;
   hostName: string;
   format: MatchFormat;
+  gameMode?: GameModeId;
   phase: MatchPhase;
   playerCount: number;
   maxPlayers: number;
@@ -21,6 +24,7 @@ export const PHASE_TO_ID: Record<MatchPhase, number> = {
   playing: 2,
   goal_scored: 3,
   post_match: 4,
+  goal_replay: 5,
 };
 
 export const ID_TO_PHASE: readonly MatchPhase[] = [
@@ -29,6 +33,7 @@ export const ID_TO_PHASE: readonly MatchPhase[] = [
   'playing',
   'goal_scored',
   'post_match',
+  'goal_replay',
 ];
 
 export const FORMAT_MAX_PER_TEAM: Record<MatchFormat, number> = {
@@ -58,6 +63,7 @@ export interface RoomStatePayload {
   roomCode: string;
   transport: NetTransportKind;
   format: MatchFormat;
+  gameMode: GameModeId;
   phase: MatchPhase;
   hostId: string;
   yourId: string;
@@ -71,6 +77,8 @@ export interface RoomStatePayload {
   lastScorerName: string;
   lastScorerTeam: -1 | 0 | 1;
   isOwnGoal: boolean;
+  replaySkipCount?: number;
+  replaySkipNeeded?: number;
 }
 
 export interface GoalEventPayload {
@@ -78,6 +86,7 @@ export interface GoalEventPayload {
   scoredOnTeam: 0 | 1; // 0 = Blue net, 1 = Orange net
   scoringTeam: 0 | 1;  // 0 = Blue scored, 1 = Orange scored
   scorerName: string;
+  scorerSlot?: number;
   isOwnGoal: boolean;
   speedKmh: number;
   blueScore: number;
@@ -93,6 +102,17 @@ export interface DemoEventPayload {
   attackerName: string;
   victimTeam: 0 | 1;
   posRL: [number, number, number];
+}
+
+export interface ChatMessagePayload {
+  type: 'chat';
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderTeam: 0 | 1 | -1; // -1 = system
+  text: string;
+  isQuick: boolean;
+  ts: number;
 }
 
 export interface QueueStatusPayload {
@@ -115,10 +135,13 @@ export type ClientControlMsg =
   | { type: 'update_profile'; name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number }
   | { type: 'switch_team'; team: 0 | 1 }
   | { type: 'set_format'; format: MatchFormat }
+  | { type: 'set_mode'; gameMode: GameModeId }
   | { type: 'start_match' }
   | { type: 'rematch' }
   | { type: 'return_lobby' }
-  | { type: 'create_room'; format: MatchFormat; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
+  | { type: 'skip_replay' }
+  | { type: 'chat'; text: string; isQuick?: boolean }
+  | { type: 'create_room'; format: MatchFormat; gameMode?: GameModeId; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
   | { type: 'join_room'; roomCode: string; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
   | { type: 'quick_match'; format: MatchFormat; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
   | { type: 'cancel_queue' }
@@ -128,6 +151,7 @@ export type ServerControlMsg =
   | RoomStatePayload
   | GoalEventPayload
   | DemoEventPayload
+  | ChatMessagePayload
   | QueueStatusPayload
   | { type: 'pong'; ts: number }
   | { type: 'error'; message: string };
@@ -168,6 +192,7 @@ export interface NetCarFrame {
 export interface NetWorldSnapshot {
   tick: number;
   phase: MatchPhase;
+  gameMode: GameModeId;
   matchTimeSec: number;
   countdownSec: number;
   overtime: boolean;
@@ -188,8 +213,25 @@ export interface NetWorldSnapshot {
   ballAngVel: [number, number, number];
   ballQuat: [number, number, number, number];
   padCooldowns: Float32Array; // length 34
+  hsTargetSpeed: number;
+  hsTargetDir: number;
+  dsChargeLevel: number;
+  dsTargetDir: number;
+  dsAbsorbedForce: number;
+  dropshotTiles?: Uint8Array; // length 140 when gameMode === 'dropshot'
   cars: NetCarFrame[];
 }
+
+export function sanitizeChatText(raw: string | undefined): string {
+  return (raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim()
+    .slice(0, 120);
+}
+
+// Suppress unused import warnings in case helpers are used below
+export { gameModeToInt, intToGameMode };
 
 // --- Pure Math: Orthonormal 3x3 RotMat (fwd, right, up columns) <-> Unit Quaternion [x,y,z,w] ---
 
@@ -340,11 +382,40 @@ export function decodeInputPacket(buf: ArrayBuffer | Uint8Array): NetInputSample
 
 const SNAP_HEADER_BYTES = 160;
 const SNAP_CAR_BYTES = 76;
+const DROPSHOT_PACKED_BYTES = 35; // 140 tiles * 2 bits = 280 bits = 35 bytes
+
+export function packDropshotTiles(tiles: Uint8Array, out: Uint8Array, offset = 0): void {
+  for (let b = 0; b < DROPSHOT_PACKED_BYTES; b++) {
+    const i = b * 4;
+    const v0 = (tiles[i] ?? 0) & 3;
+    const v1 = (tiles[i + 1] ?? 0) & 3;
+    const v2 = (tiles[i + 2] ?? 0) & 3;
+    const v3 = (tiles[i + 3] ?? 0) & 3;
+    out[offset + b] = v0 | (v1 << 2) | (v2 << 4) | (v3 << 6);
+  }
+}
+
+export function unpackDropshotTiles(src: Uint8Array, offset = 0): Uint8Array {
+  const tiles = new Uint8Array(140);
+  for (let b = 0; b < DROPSHOT_PACKED_BYTES; b++) {
+    const byte = src[offset + b] ?? 0;
+    const i = b * 4;
+    tiles[i] = byte & 3;
+    tiles[i + 1] = (byte >> 2) & 3;
+    tiles[i + 2] = (byte >> 4) & 3;
+    tiles[i + 3] = (byte >> 6) & 3;
+  }
+  return tiles;
+}
 
 export function encodeSnapshotPacket(snap: NetWorldSnapshot): ArrayBuffer {
   const n = Math.min(snap.cars.length, 6);
-  const buf = new ArrayBuffer(SNAP_HEADER_BYTES + n * SNAP_CAR_BYTES);
+  const modeNum = gameModeToInt(snap.gameMode ?? 'soccar');
+  const includeTiles = modeNum === 2 && snap.dropshotTiles && snap.dropshotTiles.length >= 140;
+  const totalBytes = SNAP_HEADER_BYTES + n * SNAP_CAR_BYTES + (includeTiles ? DROPSHOT_PACKED_BYTES : 0);
+  const buf = new ArrayBuffer(totalBytes);
   const dv = new DataView(buf);
+  const u8 = new Uint8Array(buf);
   let o = 0;
 
   dv.setUint8(o++, BIN_TYPE_SNAPSHOT);
@@ -395,6 +466,14 @@ export function encodeSnapshotPacket(snap: NetWorldSnapshot): ArrayBuffer {
     const cd = snap.padCooldowns[i] ?? 0;
     dv.setUint8(o++, Math.min(255, Math.max(0, Math.round(cd * 10))));
   }
+  // Mode + Heatseeker + Dropshot header fields in bytes 146..154
+  dv.setUint8(o++, modeNum);
+  dv.setInt8(o++, Math.max(-1, Math.min(1, Math.round(snap.hsTargetDir ?? 0))));
+  dv.setUint16(o, Math.min(65535, Math.max(0, Math.round(snap.hsTargetSpeed ?? 0))), true); o += 2;
+  dv.setUint8(o++, Math.max(1, Math.min(3, Math.round(snap.dsChargeLevel ?? 1))));
+  dv.setInt8(o++, Math.max(-1, Math.min(1, Math.round(snap.dsTargetDir ?? 0))));
+  dv.setUint16(o, Math.min(65535, Math.max(0, Math.round(snap.dsAbsorbedForce ?? 0))), true); o += 2;
+  dv.setUint8(o++, includeTiles ? 1 : 0);
   // Padding up to SNAP_HEADER_BYTES (160)
   o = SNAP_HEADER_BYTES;
 
@@ -432,6 +511,10 @@ export function encodeSnapshotPacket(snap: NetWorldSnapshot): ArrayBuffer {
     dv.setInt8(o++, Math.max(-127, Math.min(127, Math.round(c.wheelSteerFront[0] * 100))));
     dv.setInt8(o++, Math.max(-127, Math.min(127, Math.round(c.wheelSteerFront[1] * 100))));
     o = start + SNAP_CAR_BYTES;
+  }
+
+  if (includeTiles && snap.dropshotTiles) {
+    packDropshotTiles(snap.dropshotTiles, u8, o);
   }
 
   return buf;
@@ -510,6 +593,15 @@ export function decodeSnapshotPacket(buf: ArrayBuffer | Uint8Array): NetWorldSna
   for (let i = 0; i < 34; i++) {
     padCooldowns[i] = dv.getUint8(o++) / 10;
   }
+
+  // Mode + Heatseeker + Dropshot header fields (bytes 146..154)
+  const gameModeNum = dv.getUint8(o++);
+  const hsTargetDir = dv.getInt8(o++);
+  const hsTargetSpeed = dv.getUint16(o, true); o += 2;
+  const dsChargeLevel = Math.max(1, dv.getUint8(o++));
+  const dsTargetDir = dv.getInt8(o++);
+  const dsAbsorbedForce = dv.getUint16(o, true); o += 2;
+  const hasDropshotTiles = dv.getUint8(o++) !== 0;
   o = SNAP_HEADER_BYTES;
 
   const cars: NetCarFrame[] = [];
@@ -570,9 +662,15 @@ export function decodeSnapshotPacket(buf: ArrayBuffer | Uint8Array): NetWorldSna
     });
   }
 
+  let dropshotTiles: Uint8Array | undefined;
+  if (hasDropshotTiles && u8.byteLength >= o + DROPSHOT_PACKED_BYTES) {
+    dropshotTiles = unpackDropshotTiles(u8, o);
+  }
+
   return {
     tick,
     phase: ID_TO_PHASE[phaseId] ?? 'lobby',
+    gameMode: intToGameMode(gameModeNum),
     matchTimeSec,
     countdownSec,
     overtime,
@@ -593,6 +691,12 @@ export function decodeSnapshotPacket(buf: ArrayBuffer | Uint8Array): NetWorldSna
     ballAngVel,
     ballQuat,
     padCooldowns,
+    hsTargetSpeed,
+    hsTargetDir,
+    dsChargeLevel,
+    dsTargetDir,
+    dsAbsorbedForce,
+    dropshotTiles,
     cars,
   };
 }

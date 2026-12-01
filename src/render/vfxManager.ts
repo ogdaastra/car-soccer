@@ -209,6 +209,9 @@ export class VFXManager {
   public readonly goalFlashPos = new THREE.Vector3();
 
   private scene: THREE.Scene;
+  private elapsedTime = 0;
+  private lastBallRingTime = -10;
+  private lastBallSparkTime = -10;
   private boostSpawnAccum = 0;
   private driftSpawnAccum = 0;
   private scrapeSpawnAccum = 0;
@@ -224,6 +227,10 @@ export class VFXManager {
   private tmpEmitPos = new THREE.Vector3();
   private tmpEmitVel = new THREE.Vector3();
   private tmpLookTarget = new THREE.Vector3();
+
+  public getActiveShockwaveCount(): number {
+    return this.shockwaves.length;
+  }
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -497,7 +504,15 @@ export class VFXManager {
     this.spawnShockwave(this.tmpEmitPos, this.tmpCarFwd, 0x7dd3fc, 2.4, 0.20, 0.46);
   }
 
-  public triggerBallHit(state: SimSnapshot, intensity01: number): void {
+  public triggerBallHit(state: SimSnapshot, intensity01: number, impactSpeedUU?: number): boolean {
+    const extraSpd =
+      impactSpeedUU ??
+      Math.hypot(
+        state.lastBallHitExtraVel[0],
+        state.lastBallHitExtraVel[1],
+        state.lastBallHitExtraVel[2]
+      );
+
     rlPosToThree(state.ballPosRL[0], state.ballPosRL[1], state.ballPosRL[2], this.tmpBallPos);
     const rx = state.lastBallHitRelPosRL[0];
     const ry = state.lastBallHitRelPosRL[1];
@@ -516,29 +531,75 @@ export class VFXManager {
       this.tmpNormal.set(0, 1, 0);
     }
 
-    const scale = 1.8 + intensity01 * 3.4;
-    this.spawnShockwave(this.tmpHitPos, this.tmpNormal, intensity01 > 0.55 ? 0xfbbf24 : 0x7dd3fc, scale, 0.24);
-
-    // Small, crisp metallic RL ball-hit sparks
-    const sparkCount = Math.round(10 + intensity01 * 20);
-    for (let i = 0; i < sparkCount; i++) {
-      this.tmpEmitVel.set(Math.random() - 0.5, Math.random() - 0.32, Math.random() - 0.5).normalize();
-      const spd = 300 + Math.random() * (440 + intensity01 * 860);
-      this.tmpEmitVel.multiplyScalar(spd);
-      const hot = Math.random() > 0.32;
-      this.spawnParticle(
-        this.tmpHitPos,
-        this.tmpEmitVel,
-        0.16 + Math.random() * 0.18,
-        6.5 + intensity01 * 4.8,
-        0.8,
-        hot ? 1.0 : 0.42,
-        hot ? 0.78 + Math.random() * 0.2 : 0.88,
-        hot ? 0.25 : 1.0,
-        -680,
-        3.4
-      );
+    // Dribble carry suppression: gentle hood/roof touches (< 260 UU/s impulse) NEVER spawn shockwave rings,
+    // and only emit rare tiny micro-sparks so dribbling stays clean & readable!
+    if (extraSpd < 260) {
+      if (this.elapsedTime - this.lastBallSparkTime >= 0.18) {
+        this.lastBallSparkTime = this.elapsedTime;
+        for (let i = 0; i < 3; i++) {
+          this.tmpEmitVel.set(Math.random() - 0.5, Math.random() * 0.6 + 0.1, Math.random() - 0.5).normalize();
+          this.tmpEmitVel.multiplyScalar(140 + Math.random() * 180);
+          this.spawnParticle(
+            this.tmpHitPos,
+            this.tmpEmitVel,
+            0.12 + Math.random() * 0.08,
+            3.6,
+            0.5,
+            0.78,
+            0.9,
+            1.0,
+            -480,
+            3.8
+          );
+        }
+      }
+      return false;
     }
+
+    // Genuine hit/shot: enforce ring cooldown (240ms normal, 130ms power shot) & cap concurrent rings
+    const ringCooldown = extraSpd > 900 ? 0.13 : 0.24;
+    let spawnedRing = false;
+    if (this.elapsedTime - this.lastBallRingTime >= ringCooldown && this.shockwaves.length < 3) {
+      this.lastBallRingTime = this.elapsedTime;
+      const scale = 1.6 + intensity01 * 3.2;
+      const ringColor =
+        state.gameMode === 'heatseeker'
+          ? 0xd946ef
+          : state.gameMode === 'dropshot' && state.dsTargetDir !== 0
+            ? state.dsTargetDir > 0
+              ? 0x38bdf8
+              : 0xf97316
+            : intensity01 > 0.55
+              ? 0xfbbf24
+              : 0x7dd3fc;
+      this.spawnShockwave(this.tmpHitPos, this.tmpNormal, ringColor, scale, 0.22, 0.72);
+      spawnedRing = true;
+    }
+
+    // Small, crisp metallic RL ball-hit sparks (throttled on multi-tick contact)
+    if (this.elapsedTime - this.lastBallSparkTime >= 0.075) {
+      this.lastBallSparkTime = this.elapsedTime;
+      const sparkCount = Math.round(7 + intensity01 * 16);
+      for (let i = 0; i < sparkCount; i++) {
+        this.tmpEmitVel.set(Math.random() - 0.5, Math.random() - 0.32, Math.random() - 0.5).normalize();
+        const spd = 280 + Math.random() * (400 + intensity01 * 820);
+        this.tmpEmitVel.multiplyScalar(spd);
+        const hot = Math.random() > 0.32;
+        this.spawnParticle(
+          this.tmpHitPos,
+          this.tmpEmitVel,
+          0.15 + Math.random() * 0.16,
+          5.8 + intensity01 * 4.2,
+          0.7,
+          hot ? 1.0 : 0.42,
+          hot ? 0.78 + Math.random() * 0.2 : 0.88,
+          hot ? 0.25 : 1.0,
+          -680,
+          3.4
+        );
+      }
+    }
+    return spawnedRing;
   }
 
   public triggerGoalExplosion(state: SimSnapshot): void {
@@ -639,6 +700,7 @@ export class VFXManager {
 
   public update(state: SimSnapshot, carRenderer: CarRenderer, dt: number): void {
     if (dt <= 0) return;
+    this.elapsedTime += dt;
 
     rlPosToThree(state.carPosRL[0], state.carPosRL[1], state.carPosRL[2], this.tmpCarPos);
     this.tmpCarVel.set(-state.carVelRL[0], state.carVelRL[2], -state.carVelRL[1]);
@@ -745,17 +807,26 @@ export class VFXManager {
     this.supersonicTrailL.push(carRenderer.rearWheelWorldLeft, state.isSupersonic && !state.isDemoed);
     this.supersonicTrailR.push(carRenderer.rearWheelWorldRight, state.isSupersonic && !state.isDemoed);
 
-    // 5. Fast Ball Motion Ribbon Trail (> 1050 UU/s; killed immediately when ball explodes!)
+    // 5. Ball Motion Ribbon Trail (Heatseeker purple-magenta homing trail, Dropshot electric charge trail, or fast Soccar!)
     if (state.ballExploded) {
       this.ballTrail.clear();
     } else {
       const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
-      if (ballSpeed > 1800) {
-        this.ballTrail.setColor(state.ballPosRL[1] >= 0 ? 0xf97316 : 0x38bdf8);
+      if (state.gameMode === 'heatseeker' && state.hsTargetDir !== 0) {
+        const heatNorm = Math.max(0, Math.min(1, (state.hsTargetSpeed - 2900) / 1700));
+        this.ballTrail.setColor(heatNorm > 0.55 ? 0xf0abfc : heatNorm > 0.2 ? 0xc026d3 : 0x38bdf8);
+        this.ballTrail.push(this.tmpBallPos, ballSpeed > 450);
+      } else if (state.gameMode === 'dropshot' && state.dsTargetDir !== 0) {
+        this.ballTrail.setColor(state.dsTargetDir > 0 ? 0x38bdf8 : 0xf97316);
+        this.ballTrail.push(this.tmpBallPos, state.dsChargeLevel >= 2 || ballSpeed > 950);
       } else {
-        this.ballTrail.setColor(0xe2e8f0);
+        if (ballSpeed > 1800) {
+          this.ballTrail.setColor(state.ballPosRL[1] >= 0 ? 0xf97316 : 0x38bdf8);
+        } else {
+          this.ballTrail.setColor(0xe2e8f0);
+        }
+        this.ballTrail.push(this.tmpBallPos, ballSpeed > 1050);
       }
-      this.ballTrail.push(this.tmpBallPos, ballSpeed > 1050);
     }
 
     // 6. Zero-work idle particle path: skip loop & GPU buffer uploads when 0 particles active!

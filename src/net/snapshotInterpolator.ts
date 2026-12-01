@@ -117,6 +117,13 @@ export class SnapshotInterpolator {
 
   private hydrateMeta(out: SimSnapshot, snap: NetWorldSnapshot): void {
     out.tickCount = snap.tick;
+    out.gameMode = snap.gameMode ?? 'soccar';
+    out.hsTargetSpeed = snap.hsTargetSpeed ?? 0;
+    out.hsTargetDir = snap.hsTargetDir ?? 0;
+    out.dsChargeLevel = snap.dsChargeLevel ?? 1;
+    out.dsTargetDir = snap.dsTargetDir ?? 0;
+    out.dsAbsorbedForce = snap.dsAbsorbedForce ?? 0;
+    out.ballRadius = out.gameMode === 'dropshot' ? 100.2565 : 91.24999;
     out.goalScoredTeam = snap.goalScoredTeam;
     out.goalSpeedKmh = snap.goalSpeedKmh;
     out.postGoalTicks = snap.postGoalTicks;
@@ -131,10 +138,14 @@ export class SnapshotInterpolator {
     out.lastBallHitExtraVel[0] = snap.lastBallHitExtraVel[0];
     out.lastBallHitExtraVel[1] = snap.lastBallHitExtraVel[1];
     out.lastBallHitExtraVel[2] = snap.lastBallHitExtraVel[2];
-    out.infiniteBoost = false;
+    out.infiniteBoost = out.gameMode === 'heatseeker';
 
     for (let i = 0; i < 34; i++) {
       out.boostPads[i].cooldown = snap.padCooldowns[i] ?? 0;
+    }
+
+    if (snap.dropshotTiles && snap.dropshotTiles.length >= 140) {
+      out.dropshotTiles.set(snap.dropshotTiles.subarray(0, 140));
     }
   }
 
@@ -149,7 +160,9 @@ export class SnapshotInterpolator {
     const ex = snap.phase === 'countdown' || snap.ballExploded ? 0 : extraSec;
     out.ballPosRL[0] = snap.ballPos[0] + snap.ballVel[0] * ex;
     out.ballPosRL[1] = snap.ballPos[1] + snap.ballVel[1] * ex;
-    out.ballPosRL[2] = Math.max(91.25, snap.ballPos[2] + snap.ballVel[2] * ex);
+    // In Dropshot the ball can drop below z=0 through broken tiles to score!
+    const minBallZ = out.gameMode === 'dropshot' ? -300 : 91.25;
+    out.ballPosRL[2] = Math.max(minBallZ, snap.ballPos[2] + snap.ballVel[2] * ex);
     out.ballVelRL[0] = snap.ballVel[0];
     out.ballVelRL[1] = snap.ballVel[1];
     out.ballVelRL[2] = snap.ballVel[2];

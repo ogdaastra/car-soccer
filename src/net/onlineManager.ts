@@ -1,9 +1,11 @@
 import type Peer from 'peerjs';
 import type { DataConnection, PeerOptions } from 'peerjs';
+import { GameModeId } from '../physics/constants';
 import { CarControlsInput, RocketSimClient, SimSnapshot } from '../physics/simClient';
 import { MatchHostEngine } from './matchHost';
 import {
   AzurePublicRoom,
+  ChatMessagePayload,
   ClientControlMsg,
   DemoEventPayload,
   GoalEventPayload,
@@ -49,6 +51,7 @@ export interface OnlineCallbacks {
   onStatusChange: (status: string, isError?: boolean) => void;
   onGoalEvent: (ev: GoalEventPayload) => void;
   onDemoEvent: (ev: DemoEventPayload) => void;
+  onChatMessage?: (msg: ChatMessagePayload) => void;
   onDisconnect: () => void;
 }
 
@@ -191,7 +194,8 @@ export class OnlineManager {
     return (
       this.roomState.phase === 'countdown' ||
       this.roomState.phase === 'playing' ||
-      this.roomState.phase === 'goal_scored'
+      this.roomState.phase === 'goal_scored' ||
+      this.roomState.phase === 'goal_replay'
     );
   }
 
@@ -351,7 +355,8 @@ export class OnlineManager {
   async createAzureRoom(
     format: MatchFormat,
     profile: LocalPlayerProfile,
-    connPref: AzureConnectionPref = 'auto'
+    connPref: AzureConnectionPref = 'auto',
+    gameMode: GameModeId = 'soccar'
   ): Promise<void> {
     this.teardownConnections();
     const gen = this.sessionGen;
@@ -371,16 +376,16 @@ export class OnlineManager {
     }>({
       action: 'create',
       format,
+      gameMode,
       hostName: cleanName,
     });
 
     if (gen !== this.sessionGen) return;
 
     if (!resp.httpOk || !resp.data?.ok || !resp.data.roomCode || !resp.data.peerId || !resp.data.hostToken) {
-      // If /api/signal isn't deployed on this host (e.g. non-Azure static preview), offer fallback
       if (!forceRelay && (resp.status === 404 || resp.status === 405 || resp.status === 0)) {
         this.setStatus('Azure /api/signal not found on this host — falling back to PeerJS...');
-        this.createP2PRoom(format, profile);
+        this.createP2PRoom(format, profile, undefined, gameMode);
         return;
       }
       this.mode = 'offline';
@@ -409,8 +414,13 @@ export class OnlineManager {
         this.broadcastP2PJson(ev);
         this.cb.onDemoEvent(ev);
       },
+      onChatMessage: (msg) => {
+        this.broadcastP2PJson(msg);
+        this.cb.onChatMessage?.(msg);
+      },
     });
     engine.setFormat(format);
+    engine.setGameMode(gameMode);
     engine.addPlayer(
       peerId,
       cleanName,
@@ -469,7 +479,6 @@ export class OnlineManager {
     if (gen !== this.sessionGen) return;
 
     if (!resp.httpOk || !resp.data?.ok || !resp.data.peerId || !resp.data.hostId) {
-      // Only fall back to PeerJS if the /api/signal endpoint itself does not exist (not when room code was 404 from our JSON API)
       if (!forceRelay && resp.data === null && (resp.status === 404 || resp.status === 405 || resp.status === 0)) {
         this.setStatus('Azure /api/signal not found on this host — falling back to PeerJS...');
         this.joinP2PRoom(code, profile);
@@ -502,6 +511,7 @@ export class OnlineManager {
     const hostPlayer = this.hostEngine.players.find((p) => p.isHost) ?? this.hostEngine.players[0];
     return {
       format: this.hostEngine.format,
+      gameMode: this.hostEngine.gameMode,
       phase: this.hostEngine.phase,
       playerCount: this.hostEngine.players.length,
       hostName: hostPlayer?.name ?? 'Host',
@@ -553,6 +563,7 @@ export class OnlineManager {
       action: 'create',
       roomCode: sess.roomCode,
       format: this.hostEngine.format,
+      gameMode: this.hostEngine.gameMode,
       hostName: hostPlayer?.name ?? 'Host',
     });
     if (gen !== this.sessionGen || !this.azureSession || !resp.data?.ok) return;
@@ -948,6 +959,10 @@ export class OnlineManager {
       engine.updatePlayerProfile(remoteId, msg);
     } else if (msg.type === 'switch_team') {
       engine.switchTeam(remoteId, msg.team);
+    } else if (msg.type === 'chat') {
+      engine.handleChat(remoteId, msg.text, msg.isQuick);
+    } else if (msg.type === 'skip_replay') {
+      engine.voteSkipReplay(remoteId);
     } else if (msg.type === 'ping') {
       this.sendToAzureGuest(
         remoteId,
@@ -1381,7 +1396,12 @@ export class OnlineManager {
     return base;
   }
 
-  async createP2PRoom(format: MatchFormat, profile: LocalPlayerProfile, signalingUrl?: string): Promise<void> {
+  async createP2PRoom(
+    format: MatchFormat,
+    profile: LocalPlayerProfile,
+    signalingUrl?: string,
+    gameMode: GameModeId = 'soccar'
+  ): Promise<void> {
     this.teardownConnections();
     const gen = this.sessionGen;
     const code = generateRoomCode();
@@ -1417,8 +1437,13 @@ export class OnlineManager {
           this.broadcastP2PJson(ev);
           this.cb.onDemoEvent(ev);
         },
+        onChatMessage: (msg) => {
+          this.broadcastP2PJson(msg);
+          this.cb.onChatMessage?.(msg);
+        },
       });
       engine.setFormat(format);
+      engine.setGameMode(gameMode);
       engine.addPlayer(
         id,
         sanitizePlayerName(profile.name),
@@ -1623,6 +1648,10 @@ export class OnlineManager {
       engine.updatePlayerProfile(remoteId, msg);
     } else if (msg.type === 'switch_team') {
       engine.switchTeam(remoteId, msg.team);
+    } else if (msg.type === 'chat') {
+      engine.handleChat(remoteId, msg.text, msg.isQuick);
+    } else if (msg.type === 'skip_replay') {
+      engine.voteSkipReplay(remoteId);
     } else if (msg.type === 'ping') {
       conn.send(JSON.stringify({ type: 'pong', ts: msg.ts } satisfies ServerControlMsg));
     }
@@ -1779,10 +1808,16 @@ export class OnlineManager {
     };
   }
 
-  connectWsCreateRoom(wsUrl: string, format: MatchFormat, profile: LocalPlayerProfile): void {
+  connectWsCreateRoom(
+    wsUrl: string,
+    format: MatchFormat,
+    profile: LocalPlayerProfile,
+    gameMode: GameModeId = 'soccar'
+  ): void {
     this.openWebSocket(wsUrl, () => ({
       type: 'create_room',
       format,
+      gameMode,
       name: sanitizePlayerName(profile.name),
       bodyIndex: profile.bodyIndex,
       paintIndex: profile.paintIndex,
@@ -1855,6 +1890,8 @@ export class OnlineManager {
       this.cb.onGoalEvent(msg);
     } else if (msg.type === 'demo_event') {
       this.cb.onDemoEvent(msg);
+    } else if (msg.type === 'chat') {
+      this.cb.onChatMessage?.(msg);
     } else if (msg.type === 'pong') {
       this.pingMs = Math.max(1, Math.round(performance.now() - msg.ts));
     } else if (msg.type === 'error') {
@@ -1897,6 +1934,33 @@ export class OnlineManager {
       this.hostEngine.setFormat(format);
     } else if (this.isHost) {
       this.sendClientControl({ type: 'set_format', format });
+    }
+  }
+
+  setGameMode(gameMode: GameModeId): void {
+    if (this.mode === 'p2p_host' && this.hostEngine) {
+      this.hostEngine.setGameMode(gameMode);
+    } else if (this.isHost) {
+      this.sendClientControl({ type: 'set_mode', gameMode });
+    }
+  }
+
+  sendChat(text: string, isQuick = false): void {
+    const cleaned = text.trim().slice(0, 120);
+    if (!cleaned || !this.isOnline) return;
+    if (this.mode === 'p2p_host' && this.hostEngine) {
+      this.hostEngine.handleChat(this.hostEngine.hostId, cleaned, isQuick);
+    } else {
+      this.sendClientControl({ type: 'chat', text: cleaned, isQuick });
+    }
+  }
+
+  skipGoalReplay(): void {
+    if (!this.isOnline) return;
+    if (this.mode === 'p2p_host' && this.hostEngine) {
+      this.hostEngine.voteSkipReplay(this.hostEngine.hostId);
+    } else {
+      this.sendClientControl({ type: 'skip_replay' });
     }
   }
 

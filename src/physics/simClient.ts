@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GameModeId, gameModeToInt, intToGameMode } from './constants';
 
 export interface CarControlsInput {
   throttle: number;  // -1..1
@@ -15,6 +16,12 @@ export interface ArenaGeometryData {
   verticesUU: Float32Array;
   indices: Uint32Array;
   surfaceTags: Uint8Array;
+}
+
+export interface ArenaBundleData {
+  soccar: ArenaGeometryData;
+  dropshot: ArenaGeometryData | null;
+  dropshotTilePositions: Float32Array; // 140 * 2 floats [x, y] in RL UU (0..69 Blue, 70..139 Orange)
 }
 
 export interface WheelDebug {
@@ -129,6 +136,15 @@ export interface SimSnapshot {
   lastTouchSlot: number;
   carCount: number;
   cars: MultiCarState[];
+  // GameMode, Heatseeker & Dropshot state
+  gameMode: GameModeId;
+  hsTargetSpeed: number;     // 2900..4600 UU/s in Heatseeker
+  hsTargetDir: number;       // -1 = Blue net, 0 = neutral, +1 = Orange net
+  dsChargeLevel: number;     // 1 = normal (1 tile), 2 = charged (7 tiles), 3 = supercharged (19 tiles)
+  dsAbsorbedForce: number;   // 0..11000+ UU/s
+  dsTargetDir: number;       // -1 = Blue half, 0 = neutral, +1 = Orange half
+  ballRadius: number;        // 91.25 Soccar/Heatseeker vs 100.26 Dropshot
+  dropshotTiles: Uint8Array; // 140 bytes: 0 = intact, 1 = damaged, 2 = broken
 }
 
 export function createEmptyMultiCar(slot: number): MultiCarState {
@@ -198,6 +214,9 @@ interface EmscriptenModule {
   HEAPU8: Uint8Array;
   _sim_init: () => number;
   _sim_step: (ticks: number) => void;
+  _sim_set_game_mode?: (mode: number) => void;
+  _sim_get_game_mode?: () => number;
+  _sim_reset_dropshot_tiles?: () => void;
   _sim_set_controls: (
     throttle: number,
     steer: number,
@@ -223,6 +242,14 @@ interface EmscriptenModule {
   _sim_get_arena_index_count: () => number;
   _sim_get_arena_indices_ptr: () => number;
   _sim_get_arena_tags_ptr: () => number;
+  // Dropshot mesh & 140-tile exports
+  _sim_get_dropshot_arena_vert_count?: () => number;
+  _sim_get_dropshot_arena_verts_ptr?: () => number;
+  _sim_get_dropshot_arena_index_count?: () => number;
+  _sim_get_dropshot_arena_indices_ptr?: () => number;
+  _sim_get_dropshot_arena_tags_ptr?: () => number;
+  _sim_get_dropshot_tile_positions_ptr?: () => number;
+  _sim_get_dropshot_tiles_ptr?: () => number;
   // Multi-car exports
   _sim_clear_cars?: () => void;
   _sim_add_car?: (team: number, bodyIndex: number) => number;
@@ -257,9 +284,10 @@ interface EmscriptenModule {
 export class RocketSimClient {
   private mod!: EmscriptenModule;
   private statePtr = 0;
-  private stateFloats = 272;
+  private stateFloats = 280;
   private multiCarPtr = 0;
   private multiCarStride = 40;
+  private dropshotTilesPtr = 0;
   public readonly state: SimSnapshot;
 
   constructor() {
@@ -342,10 +370,18 @@ export class RocketSimClient {
       lastTouchSlot: -1,
       carCount: 1,
       cars,
+      gameMode: 'soccar',
+      hsTargetSpeed: 0,
+      hsTargetDir: 0,
+      dsChargeLevel: 1,
+      dsAbsorbedForce: 0,
+      dsTargetDir: 0,
+      ballRadius: 91.24999,
+      dropshotTiles: new Uint8Array(140),
     };
   }
 
-  async init(): Promise<ArenaGeometryData> {
+  async init(): Promise<ArenaBundleData> {
     const loaderUrl = `${import.meta.env.BASE_URL}rocketsim.js`;
     const imported = await import(/* @vite-ignore */ loaderUrl);
     const createModule = imported.default as (opts?: Record<string, unknown>) => Promise<EmscriptenModule>;
@@ -359,6 +395,7 @@ export class RocketSimClient {
     this.stateFloats = this.mod._sim_get_state_floats();
     this.multiCarPtr = this.mod._sim_get_multi_car_ptr?.() ?? 0;
     this.multiCarStride = this.mod._sim_get_multi_car_stride?.() ?? 40;
+    this.dropshotTilesPtr = this.mod._sim_get_dropshot_tiles_ptr?.() ?? 0;
     this.readState();
 
     const vertCount = this.mod._sim_get_arena_vert_count();
@@ -367,17 +404,71 @@ export class RocketSimClient {
     const indicesPtr = this.mod._sim_get_arena_indices_ptr();
     const tagsPtr = this.mod._sim_get_arena_tags_ptr();
 
-    const verticesUU = new Float32Array(
-      this.mod.HEAPF32.subarray(vertsPtr >> 2, (vertsPtr >> 2) + vertCount * 3)
-    );
-    const indices = new Uint32Array(
-      this.mod.HEAPU32.subarray(indicesPtr >> 2, (indicesPtr >> 2) + indexCount)
-    );
-    const surfaceTags = new Uint8Array(
-      this.mod.HEAPU8.subarray(tagsPtr, tagsPtr + Math.floor(indexCount / 3))
-    );
+    const soccar: ArenaGeometryData = {
+      verticesUU: new Float32Array(
+        this.mod.HEAPF32.subarray(vertsPtr >> 2, (vertsPtr >> 2) + vertCount * 3)
+      ),
+      indices: new Uint32Array(
+        this.mod.HEAPU32.subarray(indicesPtr >> 2, (indicesPtr >> 2) + indexCount)
+      ),
+      surfaceTags: new Uint8Array(
+        this.mod.HEAPU8.subarray(tagsPtr, tagsPtr + Math.floor(indexCount / 3))
+      ),
+    };
 
-    return { verticesUU, indices, surfaceTags };
+    let dropshot: ArenaGeometryData | null = null;
+    if (
+      this.mod._sim_get_dropshot_arena_vert_count &&
+      this.mod._sim_get_dropshot_arena_verts_ptr &&
+      this.mod._sim_get_dropshot_arena_index_count &&
+      this.mod._sim_get_dropshot_arena_indices_ptr &&
+      this.mod._sim_get_dropshot_arena_tags_ptr
+    ) {
+      const dsVerts = this.mod._sim_get_dropshot_arena_vert_count();
+      const dsVertsPtr = this.mod._sim_get_dropshot_arena_verts_ptr();
+      const dsIdx = this.mod._sim_get_dropshot_arena_index_count();
+      const dsIdxPtr = this.mod._sim_get_dropshot_arena_indices_ptr();
+      const dsTagsPtr = this.mod._sim_get_dropshot_arena_tags_ptr();
+      if (dsVerts > 0 && dsIdx > 0) {
+        dropshot = {
+          verticesUU: new Float32Array(
+            this.mod.HEAPF32.subarray(dsVertsPtr >> 2, (dsVertsPtr >> 2) + dsVerts * 3)
+          ),
+          indices: new Uint32Array(
+            this.mod.HEAPU32.subarray(dsIdxPtr >> 2, (dsIdxPtr >> 2) + dsIdx)
+          ),
+          surfaceTags: new Uint8Array(
+            this.mod.HEAPU8.subarray(dsTagsPtr, dsTagsPtr + Math.floor(dsIdx / 3))
+          ),
+        };
+      }
+    }
+
+    let dropshotTilePositions = new Float32Array(140 * 2);
+    const dsPosPtr = this.mod._sim_get_dropshot_tile_positions_ptr?.() ?? 0;
+    if (dsPosPtr) {
+      dropshotTilePositions = new Float32Array(
+        this.mod.HEAPF32.subarray(dsPosPtr >> 2, (dsPosPtr >> 2) + 140 * 2)
+      );
+    }
+
+    return { soccar, dropshot, dropshotTilePositions };
+  }
+
+  // --- GameMode Control ---
+
+  setGameMode(mode: GameModeId): void {
+    this.mod._sim_set_game_mode?.(gameModeToInt(mode));
+    this.readState();
+  }
+
+  getGameMode(): GameModeId {
+    return intToGameMode(this.mod._sim_get_game_mode?.() ?? 0);
+  }
+
+  resetDropshotTiles(): void {
+    this.mod._sim_reset_dropshot_tiles?.();
+    this.readState();
   }
 
   // --- Multi-Car Online Match Control ---
@@ -628,6 +719,22 @@ export class RocketSimClient {
       s.isDemoed = f[o + 269] > 0.5;
       s.demoRespawnTimer = f[o + 270];
       s.lastTouchSlot = Math.round(f[o + 271]);
+    }
+
+    if (this.stateFloats >= 280) {
+      s.gameMode = intToGameMode(Math.round(f[o + 272]));
+      s.hsTargetSpeed = f[o + 273];
+      s.hsTargetDir = f[o + 274];
+      s.dsChargeLevel = Math.max(1, Math.round(f[o + 275]));
+      s.dsAbsorbedForce = f[o + 276];
+      s.dsTargetDir = f[o + 277];
+      s.ballRadius = f[o + 278] > 10 ? f[o + 278] : 91.24999;
+    }
+
+    if (s.gameMode === 'dropshot' && this.dropshotTilesPtr) {
+      s.dropshotTiles.set(
+        this.mod.HEAPU8.subarray(this.dropshotTilesPtr, this.dropshotTilesPtr + 140)
+      );
     }
 
     const carCount = Math.min(this.mod._sim_get_car_count?.() ?? 1, 6);

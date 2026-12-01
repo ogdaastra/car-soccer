@@ -1,8 +1,10 @@
-// Authoritative Rocket League Match State Machine (1v1, 2v2, 3v3)
+// Authoritative Rocket League Match State Machine (1v1, 2v2, 3v3 · Soccar / Heatseeker / Dropshot)
 // Runs on the P2P Host browser against RocketSimClient (120Hz WASM) and mirrors the Dedicated Server rules 1:1.
 
+import { GameModeId } from '../physics/constants';
 import { CarControlsInput, RocketSimClient } from '../physics/simClient';
 import {
+  ChatMessagePayload,
   DemoEventPayload,
   FORMAT_MAX_PER_TEAM,
   GoalEventPayload,
@@ -15,6 +17,7 @@ import {
   PlayerInfo,
   RoomStatePayload,
   rotMatToQuat,
+  sanitizeChatText,
   sanitizePlayerName,
 } from './protocol';
 
@@ -24,17 +27,21 @@ export interface ManagedPlayer extends PlayerInfo {
   aerialSens: number;
   latestInput: CarControlsInput;
   airPitchSafety: boolean;
+  lastChatAtMs: number;
 }
 
 export interface MatchHostCallbacks {
   onRoomStateChanged: () => void;
   onGoalEvent: (ev: GoalEventPayload) => void;
   onDemoEvent: (ev: DemoEventPayload) => void;
+  onChatMessage?: (msg: ChatMessagePayload) => void;
 }
 
 const MATCH_DURATION_SEC = 300; // Standard 5:00 Rocket League match
 const COUNTDOWN_SEC = 3.0;
 const POST_GOAL_TICKS = 360; // Exact 3.0 game seconds (ScoreSlomoCurve)
+const GOAL_REPLAY_SEC = 6.5; // Instant Goal Replay duration unless all players skip
+const HEATSEEKER_WIN_GOALS = 7;
 
 function zeroControls(): CarControlsInput {
   return {
@@ -53,6 +60,7 @@ export class MatchHostEngine {
   public roomCode: string;
   public transport: NetTransportKind;
   public format: MatchFormat = '1v1';
+  public gameMode: GameModeId = 'soccar';
   public phase: MatchPhase = 'lobby';
   public hostId: string;
   public players: ManagedPlayer[] = [];
@@ -73,6 +81,9 @@ export class MatchHostEngine {
   private kickoffCounter = 1;
   private goalHandledForCurrent = false;
   private padCooldownBuf = new Float32Array(34);
+  private replayElapsedSec = 0;
+  private replaySkipVotes = new Set<string>();
+  private chatSeq = 1;
 
   constructor(
     sim: RocketSimClient,
@@ -113,7 +124,7 @@ export class MatchHostEngine {
       name: sanitizePlayerName(name),
       team,
       slot: -1,
-      bodyIndex: Math.max(0, Math.min(5, bodyIndex)),
+      bodyIndex: Math.max(0, Math.min(6, bodyIndex)),
       paintIndex: team === 0 ? (paintIndex === 1 ? 0 : paintIndex) : 1,
       isHost,
       goals: 0,
@@ -124,6 +135,7 @@ export class MatchHostEngine {
       aerialSens,
       latestInput: zeroControls(),
       airPitchSafety: false,
+      lastChatAtMs: 0,
     };
     this.players.push(player);
     this.cb.onRoomStateChanged();
@@ -134,8 +146,8 @@ export class MatchHostEngine {
     const idx = this.players.findIndex((p) => p.id === id);
     if (idx === -1) return;
     this.players.splice(idx, 1);
+    this.replaySkipVotes.delete(id);
 
-    // If match was running and everyone left or only 0 players remain, return to lobby
     if (this.players.length === 0) {
       this.phase = 'lobby';
       return;
@@ -146,8 +158,12 @@ export class MatchHostEngine {
       this.players[0].isHost = true;
     }
 
+    if (this.phase === 'goal_replay' && this.replaySkipVotes.size >= this.players.length) {
+      this.finishGoalReplay();
+      return;
+    }
+
     if (this.phase !== 'lobby' && this.phase !== 'post_match') {
-      // Rebuild active roster cleanly if someone disconnects mid-match
       this.rebuildSimRosterAndKickoff();
     }
     this.cb.onRoomStateChanged();
@@ -160,7 +176,7 @@ export class MatchHostEngine {
     const p = this.players.find((x) => x.id === id);
     if (!p) return;
     if (patch.name !== undefined) p.name = sanitizePlayerName(patch.name);
-    if (patch.bodyIndex !== undefined) p.bodyIndex = Math.max(0, Math.min(5, patch.bodyIndex));
+    if (patch.bodyIndex !== undefined) p.bodyIndex = Math.max(0, Math.min(6, patch.bodyIndex));
     if (patch.paintIndex !== undefined) p.paintIndex = Math.max(0, Math.min(4, patch.paintIndex));
     if (patch.dodgeDeadzone !== undefined) p.dodgeDeadzone = patch.dodgeDeadzone;
     if (patch.steerSens !== undefined) p.steerSens = patch.steerSens;
@@ -179,7 +195,6 @@ export class MatchHostEngine {
     const targetCount = this.players.filter((x) => x.team === team).length;
     if (targetCount >= maxPerTeam) return;
     p.team = team;
-    // Give clean team-coded default paint when switching sides
     p.paintIndex = team === 0 ? 0 : 1;
     this.cb.onRoomStateChanged();
   }
@@ -188,6 +203,47 @@ export class MatchHostEngine {
     if (this.phase !== 'lobby') return;
     this.format = format;
     this.cb.onRoomStateChanged();
+  }
+
+  setGameMode(mode: GameModeId): void {
+    if (this.phase !== 'lobby') return;
+    if (this.gameMode === mode) return;
+    this.gameMode = mode;
+    this.sim.setGameMode(mode);
+    this.cb.onRoomStateChanged();
+  }
+
+  handleChat(senderId: string, rawText: string, isQuick = false): ChatMessagePayload | null {
+    const p = this.players.find((x) => x.id === senderId);
+    if (!p) return null;
+    const now = Date.now();
+    if (now - p.lastChatAtMs < 350) return null;
+    const text = sanitizeChatText(rawText);
+    if (!text) return null;
+    p.lastChatAtMs = now;
+    const msg: ChatMessagePayload = {
+      type: 'chat',
+      id: `c-${now}-${this.chatSeq++}`,
+      senderId: p.id,
+      senderName: p.name,
+      senderTeam: p.team,
+      text,
+      isQuick: !!isQuick,
+      ts: now,
+    };
+    this.cb.onChatMessage?.(msg);
+    return msg;
+  }
+
+  voteSkipReplay(playerId: string): void {
+    if (this.phase !== 'goal_replay') return;
+    if (!this.players.some((p) => p.id === playerId)) return;
+    this.replaySkipVotes.add(playerId);
+    if (this.replaySkipVotes.size >= this.players.length) {
+      this.finishGoalReplay();
+    } else {
+      this.cb.onRoomStateChanged();
+    }
   }
 
   setPlayerPing(id: string, pingMs: number): void {
@@ -220,6 +276,8 @@ export class MatchHostEngine {
     this.lastScorerName = '';
     this.lastScorerTeam = -1;
     this.isOwnGoal = false;
+    this.replayElapsedSec = 0;
+    this.replaySkipVotes.clear();
     for (const p of this.players) {
       p.goals = 0;
       p.demos = 0;
@@ -230,14 +288,16 @@ export class MatchHostEngine {
 
   returnToLobby(): void {
     this.phase = 'lobby';
+    this.replaySkipVotes.clear();
     this.sim.setCarsFrozen(true);
     this.cb.onRoomStateChanged();
   }
 
   private rebuildSimRosterAndKickoff(): void {
+    this.sim.setGameMode(this.gameMode);
     this.sim.clearCars();
-    this.sim.setInfiniteBoost(false);
-    // Add Blue team first, then Orange team for predictable slot indices
+    // Heatseeker has native infinite boost via MutatorConfig; Dropshot uses native 10/s auto-recharge!
+    this.sim.setInfiniteBoost(this.gameMode === 'heatseeker');
     const ordered = [
       ...this.players.filter((p) => p.team === 0),
       ...this.players.filter((p) => p.team === 1),
@@ -264,21 +324,55 @@ export class MatchHostEngine {
     this.phase = 'countdown';
     this.countdownSec = COUNTDOWN_SEC;
     this.goalHandledForCurrent = false;
+    this.replayElapsedSec = 0;
+    this.replaySkipVotes.clear();
     for (let i = 0; i < 6; i++) this.prevDemoed[i] = false;
     this.cb.onRoomStateChanged();
   }
 
+  private isMatchDecidedAfterGoal(): boolean {
+    if (this.gameMode === 'heatseeker') {
+      if (this.blueScore >= HEATSEEKER_WIN_GOALS || this.orangeScore >= HEATSEEKER_WIN_GOALS) {
+        return true;
+      }
+    }
+    if (this.overtime) return true;
+    if (this.matchTimeSec <= 0 && this.blueScore !== this.orangeScore) return true;
+    return false;
+  }
+
+  private finishGoalReplay(): void {
+    this.replaySkipVotes.clear();
+    this.replayElapsedSec = 0;
+    if (this.isMatchDecidedAfterGoal()) {
+      this.finishMatch();
+    } else {
+      this.beginKickoffCountdown();
+    }
+  }
+
   /**
    * Advances authoritative match logic by `ticks` fixed 120Hz physics steps (`dt = ticks / 120`).
-   * `realDt` is real wall seconds (used for 3-2-1 countdown regardless of slow-mo).
+   * `realDt` is real wall seconds (used for 3-2-1 countdown and Goal Replay timer).
    */
   stepFixedTicks(ticks: number, realDt: number): void {
     if (this.phase === 'lobby' || this.phase === 'post_match') return;
 
+    if (this.phase === 'goal_replay') {
+      this.replayElapsedSec += realDt;
+      if (this.replayElapsedSec >= GOAL_REPLAY_SEC) {
+        this.finishGoalReplay();
+      }
+      return;
+    }
+
     if (this.phase === 'countdown') {
       this.countdownSec = Math.max(0, this.countdownSec - realDt);
       this.sim.setCarsFrozen(true);
-      if (ticks > 0) this.sim.step(ticks);
+      // In Heatseeker & Dropshot, keep kickoff ball poised until countdown hits GO!
+      if (this.gameMode === 'soccar' && ticks > 0) {
+        this.sim.step(ticks);
+      }
       if (this.countdownSec <= 0) {
         this.phase = 'playing';
         this.sim.setCarsFrozen(false);
@@ -289,7 +383,6 @@ export class MatchHostEngine {
 
     if (ticks <= 0) return;
 
-    // Push latest controls for every connected player into their RocketSim car slot
     for (const p of this.players) {
       if (p.slot >= 0) {
         this.sim.setCarControls(p.slot, p.latestInput, p.airPitchSafety);
@@ -305,7 +398,6 @@ export class MatchHostEngine {
       const car = st.cars[i];
       if (car.isDemoed && !this.prevDemoed[car.slot]) {
         const victim = this.players.find((p) => p.slot === car.slot);
-        // Attribute attacker to closest opposing car (prefer supersonic)
         let bestAttacker: ManagedPlayer | undefined;
         let bestScore = Infinity;
         for (let j = 0; j < st.carCount; j++) {
@@ -342,8 +434,6 @@ export class MatchHostEngine {
       if (st.goalScoredTeam !== -1 && !this.goalHandledForCurrent) {
         this.goalHandledForCurrent = true;
         this.phase = 'goal_scored';
-        // goalScoredTeam == 1 means ball entered Orange net (+Y) -> Blue scored!
-        // goalScoredTeam == 0 means ball entered Blue net (-Y) -> Orange scored!
         const scoredOnTeam: 0 | 1 = st.goalScoredTeam === 1 ? 1 : 0;
         const scoringTeam: 0 | 1 = scoredOnTeam === 1 ? 0 : 1;
 
@@ -365,6 +455,7 @@ export class MatchHostEngine {
           scoredOnTeam,
           scoringTeam,
           scorerName: this.lastScorerName,
+          scorerSlot: toucher?.slot ?? -1,
           isOwnGoal,
           speedKmh: st.goalSpeedKmh,
           blueScore: this.blueScore,
@@ -379,12 +470,11 @@ export class MatchHostEngine {
         this.matchTimeSec += stepGameSec;
       } else {
         this.matchTimeSec = Math.max(0, this.matchTimeSec - stepGameSec);
-        // Exact Rocket League 0:00 rule: match only ends when ball touches the ground!
         if (this.matchTimeSec <= 0) {
-          const ballOnGround = st.ballPosRL[2] <= 96.5 && Math.abs(st.ballVelRL[2]) < 45;
+          const groundZ = this.gameMode === 'dropshot' ? 105.0 : 96.5;
+          const ballOnGround = st.ballPosRL[2] <= groundZ && Math.abs(st.ballVelRL[2]) < 45;
           if (ballOnGround) {
             if (this.blueScore === this.orangeScore) {
-              // Enter Sudden Death Overtime!
               this.overtime = true;
               this.matchTimeSec = 0;
               this.beginKickoffCountdown();
@@ -397,15 +487,13 @@ export class MatchHostEngine {
       return;
     }
 
-    // 3. Post-goal slow-mo phase (360 ticks = exact 3.0 game seconds)
+    // 3. Post-goal slow-mo phase (360 ticks = exact 3.0 game seconds) -> Instant Goal Replay!
     if (this.phase === 'goal_scored' && st.postGoalTicks >= POST_GOAL_TICKS) {
-      if (this.overtime) {
-        this.finishMatch();
-      } else if (this.matchTimeSec <= 0 && this.blueScore !== this.orangeScore) {
-        this.finishMatch();
-      } else {
-        this.beginKickoffCountdown();
-      }
+      this.phase = 'goal_replay';
+      this.replayElapsedSec = 0;
+      this.replaySkipVotes.clear();
+      this.sim.setCarsFrozen(true);
+      this.cb.onRoomStateChanged();
     }
   }
 
@@ -423,6 +511,7 @@ export class MatchHostEngine {
       roomCode: this.roomCode,
       transport: this.transport,
       format: this.format,
+      gameMode: this.gameMode,
       phase: this.phase,
       hostId: this.hostId,
       yourId: viewerId,
@@ -447,6 +536,8 @@ export class MatchHostEngine {
       lastScorerName: this.lastScorerName,
       lastScorerTeam: this.lastScorerTeam,
       isOwnGoal: this.isOwnGoal,
+      replaySkipCount: this.replaySkipVotes.size,
+      replaySkipNeeded: this.players.length,
     };
   }
 
@@ -495,6 +586,7 @@ export class MatchHostEngine {
     return {
       tick: st.tickCount,
       phase: this.phase,
+      gameMode: this.gameMode,
       matchTimeSec: this.matchTimeSec,
       countdownSec: this.countdownSec,
       overtime: this.overtime,
@@ -523,6 +615,12 @@ export class MatchHostEngine {
       ballAngVel: [st.ballAngVelRL[0], st.ballAngVelRL[1], st.ballAngVelRL[2]],
       ballQuat: rotMatToQuat(st.ballFwdRL, st.ballRightRL, st.ballUpRL),
       padCooldowns: this.padCooldownBuf,
+      hsTargetSpeed: st.hsTargetSpeed,
+      hsTargetDir: st.hsTargetDir,
+      dsChargeLevel: st.dsChargeLevel,
+      dsTargetDir: st.dsTargetDir,
+      dsAbsorbedForce: st.dsAbsorbedForce,
+      dropshotTiles: this.gameMode === 'dropshot' ? st.dropshotTiles : undefined,
       cars,
     };
   }

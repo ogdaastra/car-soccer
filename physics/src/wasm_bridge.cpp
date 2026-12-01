@@ -18,8 +18,9 @@ using namespace RocketSim;
 
 namespace {
 
-constexpr int STATE_FLOATS = 272;
+constexpr int STATE_FLOATS = 280;
 constexpr int NUM_BOOST_PADS = 34;
+constexpr int NUM_DROPSHOT_TILES = 140;
 constexpr int MAX_CARS = 6;
 constexpr int MULTI_CAR_STRIDE = 40;
 
@@ -32,13 +33,17 @@ bool g_carAirPitchSafety[MAX_CARS] = {};
 uint64_t g_carLastBallHitTick[MAX_CARS] = {};
 int g_localSlot = 0;
 
+int g_gameMode = 0; // 0 = Soccar, 1 = Heatseeker, 2 = Dropshot
 CarSoccer::ArenaMeshData g_arenaMesh;
+CarSoccer::ArenaMeshData g_dropshotArenaMesh;
 float g_stateBuf[STATE_FLOATS] = {};
 float g_multiCarBuf[MAX_CARS * MULTI_CAR_STRIDE] = {};
+float g_dropshotTilePosBuf[NUM_DROPSHOT_TILES * 2] = {};
+uint8_t g_dropshotTileStateBuf[NUM_DROPSHOT_TILES] = {};
 
 bool g_infiniteBoost = true;
 bool g_carsFrozen = false;
-int g_carBodyIndex = 0; // 0=Octane, 1=Dominus, 2=Plank, 3=Breakout, 4=Hybrid, 5=Merc
+int g_carBodyIndex = 0; // 0=Octane, 1=Dominus, 2=Plank, 3=Breakout, 4=Hybrid, 5=Merc, 6=Fennec (Octane hitbox)
 float g_dodgeDeadzone = 0.5f;
 float g_steerSensitivity = 1.0f;
 float g_aerialSensitivity = 1.0f;
@@ -50,6 +55,14 @@ uint64_t g_lastBallHitTick = 0;
 int g_lastTouchSlot = -1;
 Vec g_lastBallHitExtraVel = {0, 0, 0};
 Vec g_lastBallHitRelPos = {0, 0, 0};
+
+GameMode ToRocketSimGameMode(int mode) {
+    switch (mode) {
+        case 1: return GameMode::HEATSEEKER;
+        case 2: return GameMode::DROPSHOT;
+        default: return GameMode::SOCCAR;
+    }
+}
 
 // Exact Rocket League ScoreSlomoCurve (notes/match-rules-audit.md MR-6.1..6.6):
 // Keys over post-goal game seconds: (0.125, 1.0) -> (0.225, 0.1875) -> (0.625, 1.0)
@@ -73,7 +86,19 @@ const CarConfig& GetCarConfigByIndex(int idx) {
         case 3: return CAR_CONFIG_BREAKOUT;
         case 4: return CAR_CONFIG_HYBRID;
         case 5: return CAR_CONFIG_MERC;
+        case 6: return CAR_CONFIG_OCTANE; // Fennec uses the exact Octane hitbox in Rocket League
         default: return CAR_CONFIG_OCTANE;
+    }
+}
+
+void CacheDropshotTilePositions() {
+    for (int team = 0; team <= 1; ++team) {
+        for (int i = 0; i < RLConst::Dropshot::NUM_TILES_PER_TEAM; ++i) {
+            Vec p = DropshotTiles::GetTilePos(team, i);
+            int flat = team * RLConst::Dropshot::NUM_TILES_PER_TEAM + i;
+            g_dropshotTilePosBuf[flat * 2 + 0] = p.x;
+            g_dropshotTilePosBuf[flat * 2 + 1] = p.y;
+        }
     }
 }
 
@@ -285,6 +310,13 @@ void SyncStateBuffer() {
         g_stateBuf[base + 2] = cfg.pos.z;
         g_stateBuf[base + 3] = ps.isActive ? 0.0f : ps.cooldown;
     }
+    for (int i = padCount; i < NUM_BOOST_PADS; ++i) {
+        int base = 112 + i * 4;
+        g_stateBuf[base + 0] = 0.0f;
+        g_stateBuf[base + 1] = 0.0f;
+        g_stateBuf[base + 2] = -9999.0f;
+        g_stateBuf[base + 3] = 99.0f;
+    }
 
     // 248..255: extended contact & VFX telemetry
     g_stateBuf[248] = cs.worldContact.hasContact ? 1.0f : 0.0f;
@@ -322,50 +354,139 @@ void SyncStateBuffer() {
     g_stateBuf[269] = cs.isDemoed ? 1.0f : 0.0f;
     g_stateBuf[270] = cs.demoRespawnTimer;
     g_stateBuf[271] = static_cast<float>(g_lastTouchSlot);
+
+    // 272..279: GameMode, Heatseeker & Dropshot telemetry
+    g_stateBuf[272] = static_cast<float>(g_gameMode);
+    g_stateBuf[273] = (g_gameMode == 1) ? bs.hsInfo.curTargetSpeed : 0.0f;
+    g_stateBuf[274] = (g_gameMode == 1) ? bs.hsInfo.yTargetDir : 0.0f;
+    g_stateBuf[275] = (g_gameMode == 2) ? static_cast<float>(bs.dsInfo.chargeLevel) : 0.0f;
+    g_stateBuf[276] = (g_gameMode == 2) ? bs.dsInfo.accumulatedHitForce : 0.0f;
+    g_stateBuf[277] = (g_gameMode == 2) ? bs.dsInfo.yTargetDir : 0.0f;
+    g_stateBuf[278] = g_arena->GetMutatorConfig().ballRadius;
+    g_stateBuf[279] = 0.0f;
+
+    if (g_gameMode == 2) {
+        const auto& tiles = g_arena->_dropshotTilesState;
+        for (int team = 0; team <= 1; ++team) {
+            for (int i = 0; i < RLConst::Dropshot::NUM_TILES_PER_TEAM; ++i) {
+                g_dropshotTileStateBuf[team * RLConst::Dropshot::NUM_TILES_PER_TEAM + i] =
+                    tiles.states[team][i].damageState;
+            }
+        }
+    }
 }
 
 void SpawnAtKickoff(int preset) {
     if (!g_arena || !g_car) return;
 
     CarState cs;
-    cs.boost = g_infiniteBoost ? 100.0f : RLConst::BOOST_SPAWN_AMOUNT;
+    const bool modeStartsFullBoost = (g_gameMode == 1 || g_gameMode == 2);
+    cs.boost = (g_infiniteBoost || modeStartsFullBoost) ? 100.0f : RLConst::BOOST_SPAWN_AMOUNT;
     cs.isOnGround = true;
 
-    switch (preset) {
-        case 1:
-            cs.pos = {-256.0f, -3840.0f, RLConst::CAR_SPAWN_REST_Z};
-            cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
-            break;
-        case 2:
-            cs.pos = {256.0f, -3840.0f, RLConst::CAR_SPAWN_REST_Z};
-            cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
-            break;
-        case 3:
-            cs.pos = {-2048.0f, -2560.0f, RLConst::CAR_SPAWN_REST_Z};
-            cs.rotMat = Angle(static_cast<float>(M_PI) * 0.25f, 0.0f, 0.0f).ToRotMat();
-            break;
-        case 4:
-            cs.pos = {2048.0f, -2560.0f, RLConst::CAR_SPAWN_REST_Z};
-            cs.rotMat = Angle(static_cast<float>(M_PI) * 0.75f, 0.0f, 0.0f).ToRotMat();
-            break;
-        case 5:
-            cs.pos = {0.0f, -1800.0f, RLConst::CAR_SPAWN_REST_Z};
-            cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
-            break;
-        case 0:
-        default:
-            cs.pos = {0.0f, -4608.0f, RLConst::CAR_SPAWN_REST_Z};
-            cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
-            break;
+    if (g_gameMode == 2) {
+        // Dropshot kickoff positions inside Core 707 hexagon
+        switch (preset) {
+            case 1:
+                cs.pos = {-256.0f, -3576.0f, RLConst::CAR_SPAWN_REST_Z + 1.5f};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 2:
+                cs.pos = {256.0f, -3576.0f, RLConst::CAR_SPAWN_REST_Z + 1.5f};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 3:
+                cs.pos = {-1867.0f, -2380.0f, RLConst::CAR_SPAWN_REST_Z + 1.5f};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.25f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 4:
+                cs.pos = {1867.0f, -2380.0f, RLConst::CAR_SPAWN_REST_Z + 1.5f};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.75f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 5:
+                cs.pos = {0.0f, -1950.0f, RLConst::CAR_SPAWN_REST_Z + 1.5f};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 0:
+            default:
+                cs.pos = {0.0f, -4088.0f, RLConst::CAR_SPAWN_REST_Z + 1.5f};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+        }
+    } else if (g_gameMode == 1) {
+        // Heatseeker defending spawn facing Orange net
+        switch (preset) {
+            case 1:
+                cs.pos = {-1000.0f, -4620.0f, RLConst::CAR_SPAWN_REST_Z};
+                break;
+            case 2:
+                cs.pos = {1000.0f, -4620.0f, RLConst::CAR_SPAWN_REST_Z};
+                break;
+            case 3:
+                cs.pos = {-2000.0f, -4620.0f, RLConst::CAR_SPAWN_REST_Z};
+                break;
+            case 4:
+                cs.pos = {2000.0f, -4620.0f, RLConst::CAR_SPAWN_REST_Z};
+                break;
+            case 5:
+            case 0:
+            default:
+                cs.pos = {0.0f, -4300.0f, RLConst::CAR_SPAWN_REST_Z};
+                break;
+        }
+        cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+    } else {
+        switch (preset) {
+            case 1:
+                cs.pos = {-256.0f, -3840.0f, RLConst::CAR_SPAWN_REST_Z};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 2:
+                cs.pos = {256.0f, -3840.0f, RLConst::CAR_SPAWN_REST_Z};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 3:
+                cs.pos = {-2048.0f, -2560.0f, RLConst::CAR_SPAWN_REST_Z};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.25f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 4:
+                cs.pos = {2048.0f, -2560.0f, RLConst::CAR_SPAWN_REST_Z};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.75f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 5:
+                cs.pos = {0.0f, -1800.0f, RLConst::CAR_SPAWN_REST_Z};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+            case 0:
+            default:
+                cs.pos = {0.0f, -4608.0f, RLConst::CAR_SPAWN_REST_Z};
+                cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
+                break;
+        }
     }
 
     g_car->SetState(cs);
     g_car->controls = CarControls();
 
     BallState bs;
-    bs.pos = {0.0f, 0.0f, RLConst::BALL_REST_Z};
-    bs.vel = {0.0f, 0.0f, 0.0f};
-    bs.angVel = {0.0f, 0.0f, 0.0f};
+    if (g_gameMode == 1) {
+        // Exact RL Heatseeker kickoff loft on Blue's side so the player can strike it to initiate homing
+        bs.pos = RLConst::Heatseeker::BALL_START_POS * Vec(1.0f, -1.0f, 1.0f);
+        bs.vel = RLConst::Heatseeker::BALL_START_VEL * Vec(1.0f, -1.0f, 1.0f);
+        bs.angVel = {0.0f, 0.0f, 0.0f};
+        bs.hsInfo.yTargetDir = 0.0f;
+        bs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+    } else if (g_gameMode == 2) {
+        // Dropshot kickoff: ball starts centered on floor and auto-launches up at 0.26s (985 UU/s)
+        bs.pos = {0.0f, 0.0f, RLConst::BALL_COLLISION_RADIUS_DROPSHOT};
+        bs.vel = {0.0f, 0.0f, 0.0f};
+        bs.angVel = {0.0f, 0.0f, 0.0f};
+        g_arena->SetDropshotTilesState({});
+    } else {
+        bs.pos = {0.0f, 0.0f, RLConst::BALL_REST_Z};
+        bs.vel = {0.0f, 0.0f, 0.0f};
+        bs.angVel = {0.0f, 0.0f, 0.0f};
+    }
     bs.isExploded = false;
     g_arena->ball->SetState(bs);
     g_arena->goalExplosion = Arena::GoalExplosion();
@@ -383,51 +504,113 @@ void SpawnAtKickoff(int preset) {
 
     // Settle 2 ticks so suspension rays initialize cleanly
     g_arena->Step(2);
-    if (g_infiniteBoost) {
+    if (g_infiniteBoost || modeStartsFullBoost) {
         g_car->_internalState.boost = 100.0f;
     }
     SyncStateBuffer();
 }
 
-} // namespace
+void RebuildArenaForCurrentMode(bool preserveCars) {
+    struct SavedCarSpec {
+        int team;
+        int body;
+        bool airPitchSafety;
+    };
+    std::vector<SavedCarSpec> saved;
+    if (preserveCars && !g_cars.empty()) {
+        for (size_t i = 0; i < g_cars.size(); ++i) {
+            saved.push_back({g_carTeams[i], g_carBodies[i], g_carAirPitchSafety[i]});
+        }
+    } else {
+        saved.push_back({0, g_carBodyIndex, g_airPitchSafety});
+    }
+    int prevLocal = g_localSlot;
 
-EXPORT_FN int sim_init() {
     if (g_arena) {
         delete g_arena;
         g_arena = nullptr;
-        g_car = nullptr;
-        g_cars.clear();
     }
-
-    if (RocketSim::GetStage() == RocketSimStage::UNINITIALIZED) {
-        g_arenaMesh = CarSoccer::BuildSoccarArenaMesh();
-        auto cmf = CarSoccer::BuildSoccarCMFBuffer(g_arenaMesh);
-
-        std::map<GameMode, std::vector<FileData>> meshMap;
-        meshMap[GameMode::SOCCAR].push_back(std::move(cmf));
-        RocketSim::InitFromMem(meshMap, true);
-    }
+    g_cars.clear();
+    g_car = nullptr;
 
     ArenaConfig arenaCfg;
-    arenaCfg.noBallRot = false; // Exact Rocket League rotating ball rigid body
-    g_arena = Arena::Create(GameMode::SOCCAR, arenaCfg, 120.0f);
-    CarConfig cfg = GetCarConfigByIndex(g_carBodyIndex);
-    cfg.dodgeDeadzone = g_dodgeDeadzone;
-    cfg.steeringSensitivity = g_steerSensitivity;
-    cfg.airControlSensitivity = g_aerialSensitivity;
-    g_car = g_arena->AddCar(Team::BLUE, cfg);
-    g_cars.clear();
-    g_cars.push_back(g_car);
-    g_carTeams[0] = 0;
-    g_carBodies[0] = g_carBodyIndex;
-    g_carAirPitchSafety[0] = g_airPitchSafety;
-    g_carLastBallHitTick[0] = 0;
-    g_localSlot = 0;
+    arenaCfg.noBallRot = false;
+    arenaCfg.minPos = Vec(-5800.0f, -6000.0f, -450.0f);
+    arenaCfg.maxPos = Vec( 5800.0f,  6000.0f, 2200.0f);
+
+    g_arena = Arena::Create(ToRocketSimGameMode(g_gameMode), arenaCfg, 120.0f);
+
+    for (size_t i = 0; i < saved.size() && i < MAX_CARS; ++i) {
+        int clampedBody = std::clamp(saved[i].body, 0, 6);
+        CarConfig cfg = GetCarConfigByIndex(clampedBody);
+        cfg.dodgeDeadzone = g_dodgeDeadzone;
+        cfg.steeringSensitivity = g_steerSensitivity;
+        cfg.airControlSensitivity = g_aerialSensitivity;
+        Team rlTeam = (saved[i].team == 1) ? Team::ORANGE : Team::BLUE;
+        Car* car = g_arena->AddCar(rlTeam, cfg);
+        g_cars.push_back(car);
+        g_carTeams[i] = saved[i].team;
+        g_carBodies[i] = clampedBody;
+        g_carAirPitchSafety[i] = saved[i].airPitchSafety;
+        g_carLastBallHitTick[i] = 0;
+    }
+
+    g_localSlot = std::clamp(prevLocal, 0, std::max(0, static_cast<int>(g_cars.size()) - 1));
+    g_car = g_cars.empty() ? nullptr : g_cars[g_localSlot];
     g_carsFrozen = false;
+    g_goalScoredTeam = -1;
+    g_goalSpeedKmh = 0.0f;
+    g_postGoalTicks = 0;
+    g_lastBallHitTick = 0;
+    g_lastTouchSlot = -1;
+}
+
+} // namespace
+
+EXPORT_FN int sim_init() {
+    if (RocketSim::GetStage() == RocketSimStage::UNINITIALIZED) {
+        g_arenaMesh = CarSoccer::BuildSoccarArenaMesh();
+        g_dropshotArenaMesh = CarSoccer::BuildDropshotArenaMesh();
+
+        auto soccarCmf = CarSoccer::BuildSoccarCMFBuffer(g_arenaMesh);
+        auto dropshotCmf = CarSoccer::BuildDropshotCMFBuffer(g_dropshotArenaMesh);
+
+        std::map<GameMode, std::vector<FileData>> meshMap;
+        meshMap[GameMode::SOCCAR].push_back(std::move(soccarCmf));
+        meshMap[GameMode::DROPSHOT].push_back(std::move(dropshotCmf));
+        RocketSim::InitFromMem(meshMap, true);
+
+        CacheDropshotTilePositions();
+    }
+
+    g_gameMode = 0;
+    RebuildArenaForCurrentMode(false);
 
     // Start in Free Play midfield position facing the ball
     SpawnAtKickoff(5);
     return 1;
+}
+
+EXPORT_FN void sim_set_game_mode(int mode) {
+    int clamped = std::clamp(mode, 0, 2);
+    if (g_arena && g_gameMode == clamped) return;
+    g_gameMode = clamped;
+    RebuildArenaForCurrentMode(true);
+    if (g_cars.size() == 1) {
+        SpawnAtKickoff(5);
+    } else {
+        SyncStateBuffer();
+    }
+}
+
+EXPORT_FN int sim_get_game_mode() {
+    return g_gameMode;
+}
+
+EXPORT_FN void sim_reset_dropshot_tiles() {
+    if (!g_arena || g_gameMode != 2) return;
+    g_arena->SetDropshotTilesState({});
+    SyncStateBuffer();
 }
 
 // --- Multi-Car Online Match Exports ---
@@ -453,7 +636,7 @@ EXPORT_FN int sim_add_car(int team, int bodyIndex) {
     if (!g_arena) return -1;
     if (static_cast<int>(g_cars.size()) >= MAX_CARS) return -1;
     int slot = static_cast<int>(g_cars.size());
-    int clampedBody = std::clamp(bodyIndex, 0, 5);
+    int clampedBody = std::clamp(bodyIndex, 0, 6);
     Team rlTeam = (team == 1) ? Team::ORANGE : Team::BLUE;
     CarConfig cfg = GetCarConfigByIndex(clampedBody);
     cfg.dodgeDeadzone = g_dodgeDeadzone;
@@ -508,7 +691,7 @@ EXPORT_FN void sim_set_car_config(
     int slot, int bodyIndex, float dodgeDeadzone, float steerSens, float aerialSens
 ) {
     if (!g_arena || slot < 0 || slot >= static_cast<int>(g_cars.size())) return;
-    int clampedBody = std::clamp(bodyIndex, 0, 5);
+    int clampedBody = std::clamp(bodyIndex, 0, 6);
     float dz = std::clamp(dodgeDeadzone, 0.1f, 1.0f);
     float ss = std::clamp(steerSens, 1.0f, 10.0f);
     float as = std::clamp(aerialSens, 1.0f, 10.0f);
@@ -548,7 +731,8 @@ EXPORT_FN void sim_set_cars_frozen(int frozen) {
 EXPORT_FN void sim_reset_match_kickoff(int seed) {
     if (!g_arena) return;
     MutatorConfig mut = g_arena->GetMutatorConfig();
-    mut.carSpawnBoostAmount = g_infiniteBoost ? 100.0f : RLConst::BOOST_SPAWN_AMOUNT;
+    const bool modeFullBoost = (g_gameMode == 1 || g_gameMode == 2);
+    mut.carSpawnBoostAmount = (g_infiniteBoost || modeFullBoost) ? 100.0f : RLConst::BOOST_SPAWN_AMOUNT;
     mut.demoMode = DemoMode::NORMAL;
     g_arena->SetMutatorConfig(mut);
 
@@ -570,8 +754,12 @@ EXPORT_FN void sim_reset_match_kickoff(int seed) {
     g_arena->goalExplosion = Arena::GoalExplosion();
     g_arena->goalBallSpeed = 0.0f;
 
-    // Settle 2 ticks so suspension rays initialize cleanly
+    // Settle 2 ticks so suspension rays initialize cleanly (without advancing Heatseeker/Dropshot kickoff velocity)
+    BallState savedBall = g_arena->ball->GetState();
     g_arena->Step(2);
+    if (g_gameMode == 1 || g_gameMode == 2) {
+        g_arena->ball->SetState(savedBall);
+    }
     for (Car* car : g_cars) {
         if (car) car->_internalState.boost = mut.carSpawnBoostAmount;
     }
@@ -694,7 +882,7 @@ EXPORT_FN void sim_set_dodge_deadzone(float dz) {
 }
 
 EXPORT_FN void sim_set_car_body(int bodyIndex) {
-    if (bodyIndex < 0 || bodyIndex > 5) return;
+    if (bodyIndex < 0 || bodyIndex > 6) return;
     g_carBodyIndex = bodyIndex;
     sim_set_car_config(g_localSlot, bodyIndex, g_dodgeDeadzone, g_steerSensitivity, g_aerialSensitivity);
 }
@@ -734,7 +922,7 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
 
     // Velocity-only actions (2=Pass, 3=Pop, 4=Defend Shot) respawn an exploded ball out of the net first
     if (wasExploded && (actionId == 2 || actionId == 3 || actionId == 4)) {
-        bs.pos = {0.0f, 0.0f, RLConst::BALL_REST_Z};
+        bs.pos = {0.0f, 0.0f, g_arena->GetMutatorConfig().ballRadius};
         bs.vel = {0.0f, 0.0f, 0.0f};
         bs.angVel = {0.0f, 0.0f, 0.0f};
     }
@@ -771,19 +959,31 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             break;
         }
         case 4: {
-            // Defend Shot: fire shot toward nearest goal
-            float goalY = (cs.pos.y < 0.0f) ? -5120.0f : 5120.0f;
-            Vec target = {0.0f, goalY, 320.0f};
-            Vec delta = target - bs.pos;
-            float dist = delta.Length();
-            float t = std::clamp(dist / 2200.0f, 0.5f, 1.5f);
-            bs.vel = {
-                delta.x / t,
-                delta.y / t,
-                (delta.z - 0.5f * RLConst::GRAVITY_Z * t * t) / t
-            };
-            bs.angVel = {0, 0, 0};
-            g_arena->ball->SetState(bs);
+            // Defend Shot: fire shot toward nearest goal (or active Heatseeker homing volley!)
+            if (g_gameMode == 1) {
+                float targetDir = (cs.pos.y < 0.0f) ? -1.0f : 1.0f;
+                bs.pos = {1400.0f, -targetDir * 3200.0f, 380.0f};
+                Vec dir = Vec(-1000.0f, targetDir * 3200.0f, 520.0f).Normalized();
+                bs.vel = dir * RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+                bs.angVel = {0, 0, 0};
+                bs.hsInfo.yTargetDir = targetDir;
+                bs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+                bs.hsInfo.timeSinceHit = 1.0f;
+                g_arena->ball->SetState(bs);
+            } else {
+                float goalY = (cs.pos.y < 0.0f) ? -5120.0f : 5120.0f;
+                Vec target = {0.0f, goalY, 320.0f};
+                Vec delta = target - bs.pos;
+                float dist = delta.Length();
+                float t = std::clamp(dist / 2200.0f, 0.5f, 1.5f);
+                bs.vel = {
+                    delta.x / t,
+                    delta.y / t,
+                    (delta.z - 0.5f * RLConst::GRAVITY_Z * t * t) / t
+                };
+                bs.angVel = {0, 0, 0};
+                g_arena->ball->SetState(bs);
+            }
             break;
         }
         case 5: {
@@ -797,7 +997,7 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             g_car->SetState(ncs);
 
             BallState nbs;
-            nbs.pos = {3150.0f, -440.0f, RLConst::BALL_REST_Z};
+            nbs.pos = {3150.0f, -440.0f, g_arena->GetMutatorConfig().ballRadius};
             nbs.vel = {1120.0f, 235.0f, 0.0f};
             nbs.angVel = {0, 0, 0};
             nbs.isExploded = false;
@@ -825,7 +1025,7 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
         case 7: {
             // Take Possession: place ball softly in front of car
             bs.pos = cs.pos + fwd2D * 220.0f;
-            bs.pos.z = std::max(cs.pos.z + 80.0f, RLConst::BALL_REST_Z);
+            bs.pos.z = std::max(cs.pos.z + 80.0f, g_arena->GetMutatorConfig().ballRadius);
             bs.vel = cs.vel * 0.85f;
             bs.angVel = {0, 0, 0};
             g_arena->ball->SetState(bs);
@@ -864,4 +1064,34 @@ EXPORT_FN const uint32_t* sim_get_arena_indices_ptr() {
 
 EXPORT_FN const uint8_t* sim_get_arena_tags_ptr() {
     return g_arenaMesh.surfaceTags.data();
+}
+
+// --- Dropshot Arena Mesh & 140-Tile Exports ---
+
+EXPORT_FN int sim_get_dropshot_arena_vert_count() {
+    return static_cast<int>(g_dropshotArenaMesh.verticesUU.size() / 3);
+}
+
+EXPORT_FN const float* sim_get_dropshot_arena_verts_ptr() {
+    return g_dropshotArenaMesh.verticesUU.data();
+}
+
+EXPORT_FN int sim_get_dropshot_arena_index_count() {
+    return static_cast<int>(g_dropshotArenaMesh.indices.size());
+}
+
+EXPORT_FN const uint32_t* sim_get_dropshot_arena_indices_ptr() {
+    return g_dropshotArenaMesh.indices.data();
+}
+
+EXPORT_FN const uint8_t* sim_get_dropshot_arena_tags_ptr() {
+    return g_dropshotArenaMesh.surfaceTags.data();
+}
+
+EXPORT_FN const float* sim_get_dropshot_tile_positions_ptr() {
+    return g_dropshotTilePosBuf;
+}
+
+EXPORT_FN const uint8_t* sim_get_dropshot_tiles_ptr() {
+    return g_dropshotTileStateBuf;
 }

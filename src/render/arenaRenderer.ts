@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { ArenaGeometryData, BoostPadSnapshot, rlPosToThree } from '../physics/simClient';
-import { RL_CONST } from '../physics/constants';
+import {
+  ArenaBundleData,
+  ArenaGeometryData,
+  BoostPadSnapshot,
+  rlPosToThree,
+} from '../physics/simClient';
+import { GameModeId, MapLightingTheme, RL_CONST } from '../physics/constants';
 
 /**
  * Normalizes and merges a batch of static geometries into a single draw call,
@@ -23,25 +28,27 @@ function mergeStaticGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | n
 }
 
 /**
- * Generates a glossy studio/stadium PMREM environment texture with crisp overhead
- * floodlight banks, cool twilight sky zenith, and warm dusk horizon.
- * Applied ONLY to the Car & Ball metallic/clearcoat materials (not globally to scene)
- * so the other 96% of screen pixels skip expensive PMREM cubemap lookups!
+ * Generates a studio/stadium PMREM environment map tailored to either Day or Night lighting.
+ * Applied ONLY to Car & Ball metallic materials so 96% of screen pixels skip cubemap lookups.
  */
-export function buildStadiumEnvironmentMap(renderer: THREE.WebGLRenderer): THREE.Texture {
+export function buildStadiumEnvironmentMap(
+  renderer: THREE.WebGLRenderer,
+  theme: MapLightingTheme = 'day'
+): THREE.Texture {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
+  const isDay = theme === 'day';
 
   const skyGeo = new THREE.SphereGeometry(50, 20, 14);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     uniforms: {
-      topColor: { value: new THREE.Color(0x0b1d3a) },
-      midColor: { value: new THREE.Color(0x1f4068) },
-      horizonColor: { value: new THREE.Color(0xe09f67) },
-      groundColor: { value: new THREE.Color(0x153528) },
+      topColor: { value: new THREE.Color(isDay ? 0x256be0 : 0x0a1a35) },
+      midColor: { value: new THREE.Color(isDay ? 0x7bc2fa : 0x1e3c66) },
+      horizonColor: { value: new THREE.Color(isDay ? 0xeef8ff : 0x86a8cc) },
+      groundColor: { value: new THREE.Color(isDay ? 0x2e7d4b : 0x163526) },
     },
     vertexShader: `
       varying vec3 vPos;
@@ -60,11 +67,11 @@ export function buildStadiumEnvironmentMap(renderer: THREE.WebGLRenderer): THREE
         float y = vPos.y;
         vec3 col;
         if (y >= 0.0) {
-          float h = pow(1.0 - clamp(y, 0.0, 1.0), 4.0);
-          col = mix(midColor, topColor, smoothstep(0.12, 0.85, y));
-          col = mix(col, horizonColor, h * 0.72);
+          float h = pow(1.0 - clamp(y, 0.0, 1.0), 3.2);
+          col = mix(midColor, topColor, smoothstep(0.10, 0.85, y));
+          col = mix(col, horizonColor, h * 0.78);
         } else {
-          col = mix(horizonColor * 0.45, groundColor, smoothstep(0.0, -0.35, y));
+          col = mix(horizonColor * 0.52, groundColor, smoothstep(0.0, -0.35, y));
         }
         gl_FragColor = vec4(col, 1.0);
       }
@@ -72,21 +79,39 @@ export function buildStadiumEnvironmentMap(renderer: THREE.WebGLRenderer): THREE
   });
   envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-  const lightPanelGeo = new THREE.PlaneGeometry(14, 3.2);
-  const warmLampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4.5, 4.3, 4.0), side: THREE.DoubleSide });
-  const coolLampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.6, 4.4, 5.2), side: THREE.DoubleSide });
-  const blueRibbonMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 1.8, 3.2), side: THREE.DoubleSide });
-  const orangeRibbonMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.3, 0.3), side: THREE.DoubleSide });
+  const lightPanelGeo = new THREE.PlaneGeometry(14, 3.4);
+  const warmLampMat = new THREE.MeshBasicMaterial({
+    color: isDay ? new THREE.Color(3.6, 3.4, 3.0) : new THREE.Color(4.2, 4.0, 3.7),
+    side: THREE.DoubleSide,
+  });
+  const coolLampMat = new THREE.MeshBasicMaterial({
+    color: isDay ? new THREE.Color(2.6, 3.2, 3.8) : new THREE.Color(3.2, 4.0, 4.8),
+    side: THREE.DoubleSide,
+  });
+  const blueRibbonMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.35, 1.4, 2.5),
+    side: THREE.DoubleSide,
+  });
+  const orangeRibbonMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.4, 1.0, 0.25),
+    side: THREE.DoubleSide,
+  });
 
-  const bankPositions: Array<[number, number, number, boolean]> = [
-    [-22, 24, -18, true],
-    [22, 24, -18, true],
-    [-22, 26, 0, false],
-    [22, 26, 0, false],
-    [-22, 24, 18, true],
-    [22, 24, 18, true],
-    [0, 32, 0, false],
-  ];
+  const bankPositions: Array<[number, number, number, boolean]> = isDay
+    ? [
+        [-18, 28, -22, true],
+        [22, 24, 16, false],
+        [0, 34, 0, true],
+      ]
+    : [
+        [-22, 24, -18, true],
+        [22, 24, -18, true],
+        [-22, 26, 0, false],
+        [22, 26, 0, false],
+        [-22, 24, 18, true],
+        [22, 24, 18, true],
+        [0, 32, 0, false],
+      ];
   for (const [x, y, z, warm] of bankPositions) {
     const m = new THREE.Mesh(lightPanelGeo, warm ? warmLampMat : coolLampMat);
     m.position.set(x, y, z);
@@ -105,7 +130,7 @@ export function buildStadiumEnvironmentMap(renderer: THREE.WebGLRenderer): THREE
   orangeRibbon.lookAt(0, 2, 0);
   envScene.add(orangeRibbon);
 
-  const envRT = pmrem.fromScene(envScene, 0.03);
+  const envRT = pmrem.fromScene(envScene, 0.035);
   pmrem.dispose();
   skyGeo.dispose();
   skyMat.dispose();
@@ -126,96 +151,79 @@ function createPitchTexture(): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  // Higher-contrast DFH Stadium alternating mowed grass bands (enhances ground speed & distance perception!)
+  // Lush DFH Stadium alternating mowed grass bands (rich natural turf in both Day & Night)
   const stripeCount = 20;
   const stripeH = h / stripeCount;
   for (let i = 0; i < stripeCount; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#185b37' : '#268150';
+    ctx.fillStyle = i % 2 === 0 ? '#237a43' : '#2f9452';
     ctx.fillRect(0, i * stripeH, w, stripeH + 1);
   }
 
-  // Subtle cross-mowed longitudinal lanes (16 lanes across width) so lateral depth & speed read cleanly
+  // Subtle cross-mowed longitudinal checker lanes (16 lanes) for clear lateral speed & depth cues
   const laneCount = 16;
   for (let i = 0; i < laneCount; i++) {
-    if (i % 2 === 0) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
-      ctx.fillRect((i * w) / laneCount, 0, w / laneCount, h);
-    } else {
-      ctx.fillStyle = 'rgba(4, 24, 12, 0.035)';
-      ctx.fillRect((i * w) / laneCount, 0, w / laneCount, h);
-    }
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.048)' : 'rgba(6, 30, 14, 0.042)';
+    ctx.fillRect((i * w) / laneCount, 0, w / laneCount, h);
   }
 
-  // Fine organic grass-blade micro-texture (adds ground motion parallax at close range!)
-  for (let i = 0; i < 20000; i++) {
+  // Organic grass-blade micro-detail for close-up ground speed sensation
+  for (let i = 0; i < 24000; i++) {
     const x = (i * 2657 + (i % 7) * 13) % w;
     const y = (i * 4423 + (i % 11) * 17) % h;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.048)' : 'rgba(4, 24, 12, 0.068)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(245,255,235,0.052)' : 'rgba(6, 28, 14, 0.068)';
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Subtle darkened ramp-transition apron along arena perimeter so wall-curve distance reads effortlessly
+  // Subtle darkened ramp-transition apron along pitch edge right before the opaque kickboard lip
   const rampApronX = (280 / 8192) * w;
   const rampApronY = (200 / 10240) * h;
-  const leftShade = ctx.createLinearGradient(0, 0, rampApronX * 1.4, 0);
-  leftShade.addColorStop(0, 'rgba(4, 18, 12, 0.34)');
-  leftShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
-  ctx.fillStyle = leftShade;
-  ctx.fillRect(0, 0, rampApronX * 1.4, h);
+  const addEdgeShade = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, 'rgba(6, 22, 14, 0.30)');
+    g.addColorStop(1, 'rgba(6, 22, 14, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(rx, ry, rw, rh);
+  };
+  addEdgeShade(0, 0, rampApronX * 1.4, 0, 0, 0, rampApronX * 1.4, h);
+  addEdgeShade(w, 0, w - rampApronX * 1.4, 0, w - rampApronX * 1.4, 0, rampApronX * 1.4, h);
+  addEdgeShade(0, 0, 0, rampApronY * 1.5, 0, 0, w, rampApronY * 1.5);
+  addEdgeShade(0, h, 0, h - rampApronY * 1.5, 0, h - rampApronY * 1.5, w, rampApronY * 1.5);
 
-  const rightShade = ctx.createLinearGradient(w, 0, w - rampApronX * 1.4, 0);
-  rightShade.addColorStop(0, 'rgba(4, 18, 12, 0.34)');
-  rightShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
-  ctx.fillStyle = rightShade;
-  ctx.fillRect(w - rampApronX * 1.4, 0, rampApronX * 1.4, h);
-
-  const topShade = ctx.createLinearGradient(0, 0, 0, rampApronY * 1.5);
-  topShade.addColorStop(0, 'rgba(4, 18, 12, 0.28)');
-  topShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
-  ctx.fillStyle = topShade;
-  ctx.fillRect(0, 0, w, rampApronY * 1.5);
-
-  const botShade = ctx.createLinearGradient(0, h, 0, h - rampApronY * 1.5);
-  botShade.addColorStop(0, 'rgba(4, 18, 12, 0.28)');
-  botShade.addColorStop(1, 'rgba(4, 18, 12, 0)');
-  ctx.fillStyle = botShade;
-  ctx.fillRect(0, h - rampApronY * 1.5, w, rampApronY * 1.5);
-
-  // Subtle turf wear around penalty boxes & kickoff spot
+  // Authentic subtle turf wear around kickoff circle & goal creases
   const wearSpots: Array<[number, number, number]> = [
-    [w / 2, h / 2, 65],
-    [w / 2, 65, 110],
-    [w / 2, h - 65, 110],
+    [w / 2, h / 2, 68],
+    [w / 2, 62, 118],
+    [w / 2, h - 62, 118],
   ];
   for (const [cx, cy, r] of wearSpots) {
     const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, r);
-    g.addColorStop(0, 'rgba(130, 140, 88, 0.16)');
-    g.addColorStop(1, 'rgba(130, 140, 88, 0)');
+    g.addColorStop(0, 'rgba(150, 152, 92, 0.16)');
+    g.addColorStop(1, 'rgba(150, 152, 92, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Team half turf washes (Orange at top -Z / +Y_rl, Blue at bottom +Z / -Y_rl)
-  const orangeGrad = ctx.createLinearGradient(0, 0, 0, h * 0.25);
-  orangeGrad.addColorStop(0, 'rgba(249, 115, 22, 0.28)');
-  orangeGrad.addColorStop(0.55, 'rgba(249, 115, 22, 0.08)');
+  // Subtle team-zone color washes near each goal mouth
+  const orangeGrad = ctx.createLinearGradient(0, 0, 0, h * 0.22);
+  orangeGrad.addColorStop(0, 'rgba(249, 115, 22, 0.24)');
+  orangeGrad.addColorStop(0.55, 'rgba(249, 115, 22, 0.06)');
   orangeGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
   ctx.fillStyle = orangeGrad;
-  ctx.fillRect(0, 0, w, h * 0.25);
+  ctx.fillRect(0, 0, w, h * 0.22);
 
-  const blueGrad = ctx.createLinearGradient(0, h, 0, h * 0.75);
-  blueGrad.addColorStop(0, 'rgba(14, 165, 233, 0.30)');
-  blueGrad.addColorStop(0.55, 'rgba(14, 165, 233, 0.08)');
+  const blueGrad = ctx.createLinearGradient(0, h, 0, h * 0.78);
+  blueGrad.addColorStop(0, 'rgba(14, 165, 233, 0.26)');
+  blueGrad.addColorStop(0.55, 'rgba(14, 165, 233, 0.06)');
   blueGrad.addColorStop(1, 'rgba(14, 165, 233, 0)');
   ctx.fillStyle = blueGrad;
-  ctx.fillRect(0, h * 0.75, w, h * 0.25);
+  ctx.fillRect(0, h * 0.78, w, h * 0.22);
 
-  // Subtle quarter-field & yardage depth lines (faint translucent tactical markings for spatial distance!)
+  // Subtle quarter-field & sideline depth ticks
   const padX = (256 / 8192) * w;
   const padY = (160 / 10240) * h;
-  ctx.strokeStyle = 'rgba(235, 250, 242, 0.16)';
+  ctx.strokeStyle = 'rgba(240, 255, 246, 0.18)';
   ctx.lineWidth = 2.5;
   for (const frac of [0.25, 0.75]) {
     const y = h * frac;
@@ -224,8 +232,7 @@ function createPitchTexture(): THREE.CanvasTexture {
     ctx.lineTo(w - padX - 18, y);
     ctx.stroke();
   }
-  // Subtle flank hash ticks along sidelines every 1/8 field length
-  ctx.strokeStyle = 'rgba(235, 250, 242, 0.28)';
+  ctx.strokeStyle = 'rgba(240, 255, 246, 0.30)';
   ctx.lineWidth = 3;
   for (let i = 1; i < 8; i++) {
     if (i === 4) continue;
@@ -242,7 +249,7 @@ function createPitchTexture(): THREE.CanvasTexture {
   const centerR = (1024 / 8192) * w;
   ctx.save();
   ctx.translate(w / 2, h / 2);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.arc(0, 0, centerR * 0.62, 0, Math.PI * 2);
@@ -256,14 +263,14 @@ function createPitchTexture(): THREE.CanvasTexture {
     else ctx.lineTo(px, py);
   }
   ctx.closePath();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
   ctx.fill();
   ctx.stroke();
   ctx.restore();
 
-  // Crisp regulation white field markings
-  ctx.strokeStyle = 'rgba(244, 253, 248, 0.90)';
-  ctx.lineWidth = 6;
+  // Crisp regulation white pitch lines
+  ctx.strokeStyle = 'rgba(248, 254, 250, 0.94)';
+  ctx.lineWidth = 6.5;
 
   const cornerX = (2944 / 4096) * (w / 2);
   const cornerY = (3968 / 5120) * (h / 2);
@@ -279,7 +286,6 @@ function createPitchTexture(): THREE.CanvasTexture {
   ctx.closePath();
   ctx.stroke();
 
-  // Midfield line & center circle (radius 1024 UU)
   ctx.beginPath();
   ctx.moveTo(padX, h / 2);
   ctx.lineTo(w - padX, h / 2);
@@ -292,9 +298,9 @@ function createPitchTexture(): THREE.CanvasTexture {
   ctx.beginPath();
   ctx.arc(w / 2, h / 2, 15, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = 'rgba(248, 253, 250, 0.96)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
   ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 7, 0, Math.PI * 2);
+  ctx.arc(w / 2, h / 2, 7.5, 0, Math.PI * 2);
   ctx.fill();
 
   // Penalty boxes & goal creases
@@ -337,8 +343,79 @@ function createPitchTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Iconic Rocket League hexagonal glass stadium wall texture.
- * Rendered with MeshBasicMaterial so 80% of screen pixels skip all PBR/IBL shading!
+ * Opaque lower curved kickboard / pitch-wall transition lip texture (tag 5).
+ * Gives a crisp solid architectural base where the arena wall meets the grass!
+ */
+function createOpaqueWallLipTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Solid composite stadium dasher-board / brushed architectural steel gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, '#1e2c3f');
+  grad.addColorStop(0.22, '#2d3f57');
+  grad.addColorStop(0.75, '#3b4f69');
+  grad.addColorStop(1.0, '#28384e');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Fine brushed metallic panel texture
+  for (let i = 0; i < 1800; i++) {
+    const x = (i * 977) % w;
+    const y = (i * 541) % h;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(6,12,22,0.06)';
+    ctx.fillRect(x, y, 6, 1);
+  }
+
+  // Crisp vertical armor-panel expansion joints (enhances ground speed parallax!)
+  ctx.strokeStyle = 'rgba(15, 23, 38, 0.72)';
+  ctx.lineWidth = 3;
+  for (let x = 0; x <= w; x += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(203, 224, 245, 0.18)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x + 2.5, 0);
+    ctx.lineTo(x + 2.5, h);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(15, 23, 38, 0.72)';
+    ctx.lineWidth = 3;
+  }
+
+  // Horizontal structural ribs + subtle upper cap trim right below the hex glass wall
+  ctx.fillStyle = 'rgba(12, 20, 32, 0.55)';
+  ctx.fillRect(0, 0, w, 8);
+  ctx.fillStyle = 'rgba(226, 238, 250, 0.28)';
+  ctx.fillRect(0, h - 10, w, 4);
+  ctx.fillStyle = 'rgba(148, 178, 210, 0.16)';
+  ctx.fillRect(0, h * 0.48, w, 5);
+
+  // Subtle recessed fasteners
+  ctx.fillStyle = 'rgba(15, 23, 38, 0.65)';
+  for (let x = 12; x < w; x += 64) {
+    ctx.fillRect(x, 22, 4, 4);
+    ctx.fillRect(x + 40, 22, 4, 4);
+    ctx.fillRect(x, h - 26, 4, 4);
+    ctx.fillRect(x + 40, h - 26, 4, 4);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Iconic Rocket League hexagonal glass upper stadium wall texture.
  */
 function createHexGlassWallTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -348,10 +425,10 @@ function createHexGlassWallTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   ctx.clearRect(0, 0, size, size);
-  ctx.fillStyle = 'rgba(16, 36, 66, 0.36)';
+  ctx.fillStyle = 'rgba(24, 52, 88, 0.24)';
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(182, 222, 255, 0.44)';
+  ctx.strokeStyle = 'rgba(196, 230, 255, 0.46)';
   ctx.lineWidth = 2.4;
   const r = 32;
   const dx = r * 1.5;
@@ -374,13 +451,11 @@ function createHexGlassWallTexture(): THREE.CanvasTexture {
     }
   }
 
-  // Crisp structural glass bay frame (gives clear distance parallax along walls & ramps!)
-  ctx.strokeStyle = 'rgba(212, 236, 255, 0.62)';
+  ctx.strokeStyle = 'rgba(222, 242, 255, 0.62)';
   ctx.lineWidth = 5.0;
   ctx.strokeRect(2.5, 2.5, size - 5.0, size - 5.0);
 
-  // Subtle horizontal mid-tile altitude hairline
-  ctx.strokeStyle = 'rgba(196, 228, 255, 0.24)';
+  ctx.strokeStyle = 'rgba(206, 234, 255, 0.22)';
   ctx.lineWidth = 2.0;
   ctx.beginPath();
   ctx.moveTo(0, size * 0.5);
@@ -388,9 +463,9 @@ function createHexGlassWallTexture(): THREE.CanvasTexture {
   ctx.stroke();
 
   const sheen = ctx.createLinearGradient(0, 0, 0, size);
-  sheen.addColorStop(0, 'rgba(255,255,255,0.09)');
+  sheen.addColorStop(0, 'rgba(255,255,255,0.10)');
   sheen.addColorStop(0.5, 'rgba(255,255,255,0.0)');
-  sheen.addColorStop(1, 'rgba(148,197,255,0.08)');
+  sheen.addColorStop(1, 'rgba(160,210,255,0.08)');
   ctx.fillStyle = sheen;
   ctx.fillRect(0, 0, size, size);
 
@@ -403,8 +478,7 @@ function createHexGlassWallTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Dedicated clearly legible Rocket League ceiling glass grid texture so ceiling height (2048 UU)
- * is easy to read from anywhere on the pitch during aerials & ceiling shots without blocking the sky!
+ * Clearly legible Rocket League ceiling glass grid texture so ceiling height reads cleanly in aerials!
  */
 function createCeilingHexTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -414,12 +488,10 @@ function createCeilingHexTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   ctx.clearRect(0, 0, size, size);
-  // Subtle translucent blue-white glass pane fill so ceiling surface plane reads immediately
-  ctx.fillStyle = 'rgba(56, 128, 204, 0.22)';
+  ctx.fillStyle = 'rgba(56, 128, 204, 0.20)';
   ctx.fillRect(0, 0, size, size);
 
-  // Crisp luminous hex mesh
-  ctx.strokeStyle = 'rgba(210, 240, 255, 0.78)';
+  ctx.strokeStyle = 'rgba(218, 244, 255, 0.78)';
   ctx.lineWidth = 3.2;
   const r = 32;
   const dx = r * 1.5;
@@ -442,12 +514,11 @@ function createCeilingHexTexture(): THREE.CanvasTexture {
     }
   }
 
-  // Bold structural glass-tile border & subtle corner nodes for unmistakable aerial depth cues
-  ctx.strokeStyle = 'rgba(232, 248, 255, 0.92)';
+  ctx.strokeStyle = 'rgba(236, 250, 255, 0.92)';
   ctx.lineWidth = 6.0;
   ctx.strokeRect(3, 3, size - 6, size - 6);
 
-  ctx.fillStyle = 'rgba(240, 250, 255, 0.95)';
+  ctx.fillStyle = 'rgba(244, 252, 255, 0.95)';
   for (const [nx, ny] of [
     [6, 6],
     [size - 6, 6],
@@ -477,7 +548,7 @@ function createGoalNetTexture(tintHex: string): THREE.CanvasTexture {
   ctx.fillStyle = tintHex;
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(241, 245, 249, 0.56)';
+  ctx.strokeStyle = 'rgba(244, 248, 252, 0.62)';
   ctx.lineWidth = 3;
   const step = 32;
   for (let i = -size; i <= size * 2; i += step) {
@@ -495,6 +566,41 @@ function createGoalNetTexture(tintHex: string): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 2;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createDropshotTileTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#d4deea';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle recessed inner hexagonal panel detail
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  for (let k = 0; k < 6; k++) {
+    const a = (k * Math.PI) / 3 - Math.PI / 6;
+    const px = size / 2 + Math.cos(a) * 44;
+    const py = size / 2 + Math.sin(a) * 44;
+    if (k === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, 16, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -518,13 +624,31 @@ function createGlowSpriteTexture(innerColor: string, midColor: string): THREE.Ca
 
 export class ArenaRenderer {
   public readonly group = new THREE.Group();
+  private soccarGroup = new THREE.Group();
+  private dropshotGroup = new THREE.Group();
+
   private wireframeOverlay: THREE.LineSegments | null = null;
+  private dsWireframeOverlay: THREE.LineSegments | null = null;
   private crowdPoints: THREE.Points | null = null;
   private ceilMesh: THREE.Mesh | null = null;
   private pylonHalos: THREE.Sprite[] = [];
   private pulseTime = 0;
+  private currentTheme: MapLightingTheme = 'day';
+  private currentMode: GameModeId = 'soccar';
 
-  // Instanced boost pad visuals (7 draw calls total for all 34 pads instead of 142!)
+  // Theme-controlled materials & sky shader uniforms (switched in O(1) without rebuilding!)
+  private skyMat!: THREE.ShaderMaterial;
+  private pitchMat!: THREE.MeshLambertMaterial;
+  private wallMat!: THREE.MeshBasicMaterial;
+  private lipMat!: THREE.MeshLambertMaterial;
+  private ceilingMat!: THREE.MeshBasicMaterial;
+  private concreteMat!: THREE.MeshLambertMaterial;
+  private standTierMat!: THREE.MeshLambertMaterial;
+  private steelMat!: THREE.MeshLambertMaterial;
+  private pylonGlowMat!: THREE.SpriteMaterial;
+  private cueMat!: THREE.MeshBasicMaterial;
+
+  // Instanced boost pad visuals (7 draw calls total for all 34 pads)
   private bigBaseInst!: THREE.InstancedMesh;
   private smallBaseInst!: THREE.InstancedMesh;
   private bigOrbInst!: THREE.InstancedMesh;
@@ -533,25 +657,109 @@ export class ArenaRenderer {
   private smallRingInst!: THREE.InstancedMesh;
   private haloInst!: THREE.InstancedMesh;
 
+  // Dropshot Core 707 instanced 140 breakable hex tiles (only 2 draw calls total!)
+  private dsLipMat: THREE.MeshLambertMaterial | null = null;
+  private dsWallMat: THREE.MeshBasicMaterial | null = null;
+  private dsTileTopInst: THREE.InstancedMesh | null = null;
+  private dsTileRimInst: THREE.InstancedMesh | null = null;
+  private dsTileCoordsThree = new Float32Array(140 * 2); // [x, z]
+  private dsTileStateCache = new Uint8Array(140);
+  private dsTileDirtyTheme = true;
+
   private padsInitialized = false;
   private padCoordsThree = new Float32Array(34 * 2); // [x, z]
   private padActiveCache = new Uint8Array(34);
   private dummy = new THREE.Object3D();
   private tmpPos = new THREE.Vector3();
+  private tmpColor = new THREE.Color();
   private activeRingColor = new THREE.Color(0xfbbf24);
   private inactiveRingColor = new THREE.Color(0x334155);
 
-  constructor(geomData: ArenaGeometryData) {
-    this.buildExactArenaMeshes(geomData);
-    this.buildOuterStadiumArchitecture();
+  constructor(bundle: ArenaBundleData, initialTheme: MapLightingTheme = 'day') {
+    this.group.add(this.soccarGroup);
+    this.group.add(this.dropshotGroup);
+    this.dropshotGroup.visible = false;
+
     this.buildSkyDome();
+    this.buildExactSoccarMeshes(bundle.soccar);
+    this.buildOuterStadiumArchitecture();
     this.buildPerimeterNeonTrim();
     this.buildGoalFrames();
     this.buildBoostPads();
+
+    if (bundle.dropshot) {
+      this.buildDropshotArena(bundle.dropshot, bundle.dropshotTilePositions);
+    }
+
+    this.setTheme(initialTheme);
+  }
+
+  public setGameMode(mode: GameModeId): void {
+    this.currentMode = mode;
+    const isDropshot = mode === 'dropshot';
+    this.soccarGroup.visible = !isDropshot;
+    this.dropshotGroup.visible = isDropshot;
+    this.applySkyTheme();
+  }
+
+  public setTheme(theme: MapLightingTheme): void {
+    this.currentTheme = theme;
+    const isDay = theme === 'day';
+
+    this.applySkyTheme();
+
+    // Pitch & opaque lower wall-pitch lip
+    this.pitchMat.color.setHex(isDay ? 0xffffff : 0xddebe4);
+    this.lipMat.color.setHex(isDay ? 0xe6eff8 : 0x9cb3cc);
+
+    // Translucent upper hex glass walls & ceiling
+    this.wallMat.color.setHex(isDay ? 0xeaf6ff : 0xd0e8ff);
+    this.wallMat.opacity = isDay ? 0.62 : 0.78;
+    this.ceilingMat.color.setHex(isDay ? 0xe6f4ff : 0xdbeafe);
+    this.ceilingMat.opacity = isDay ? 0.44 : 0.50;
+    if (this.cueMat) {
+      this.cueMat.color.setHex(isDay ? 0xffffff : 0xcbe9ff);
+      this.cueMat.opacity = isDay ? 0.42 : 0.36;
+    }
+
+    // Stadium concrete bowl, grandstands, steel rafters & floodlight halos
+    this.concreteMat.color.setHex(isDay ? 0x4b5c6e : 0x131d2d);
+    this.standTierMat.color.setHex(isDay ? 0x62748a : 0x1b2a40);
+    this.steelMat.color.setHex(isDay ? 0x8ea1b7 : 0x2c4059);
+    this.pylonGlowMat.opacity = isDay ? 0.24 : 0.80;
+
+    // Dropshot materials
+    if (this.dsLipMat) this.dsLipMat.color.setHex(isDay ? 0x9cb0c6 : 0x647a94);
+    if (this.dsWallMat) {
+      this.dsWallMat.color.setHex(isDay ? 0xe2f2ff : 0xbce0ff);
+      this.dsWallMat.opacity = isDay ? 0.58 : 0.74;
+    }
+    this.dsTileDirtyTheme = true;
+  }
+
+  private applySkyTheme(): void {
+    const isDay = this.currentTheme === 'day';
+    const u = this.skyMat.uniforms;
+    if (isDay) {
+      u.zenithColor.value.setHex(this.currentMode === 'dropshot' ? 0x1856c8 : 0x1b64dc);
+      u.midSkyColor.value.setHex(this.currentMode === 'dropshot' ? 0x5ea8f5 : 0x67b6f8);
+      u.horizonColor.value.setHex(0xdff3ff);
+      u.sunGlowColor.value.setHex(0xfff4d2);
+      u.groundColor.value.setHex(0x4b6376);
+      u.sunDir.value.set(-0.46, 0.54, -0.70).normalize();
+      u.isDay.value = 1.0;
+    } else {
+      u.zenithColor.value.setHex(0x071226);
+      u.midSkyColor.value.setHex(0x132b4f);
+      u.horizonColor.value.setHex(this.currentMode === 'dropshot' ? 0x2a4f7c : 0x3f618a);
+      u.sunGlowColor.value.setHex(0x93c5fd);
+      u.groundColor.value.setHex(0x09111f);
+      u.sunDir.value.set(-0.62, 0.22, -0.75).normalize();
+      u.isDay.value = 0.0;
+    }
   }
 
   public setPerformanceMode(fast: boolean): void {
-    // Always keep ceiling visible so aerial / ceiling height stays readable in all quality modes!
     if (this.ceilMesh) this.ceilMesh.visible = true;
     if (this.crowdPoints) this.crowdPoints.visible = !fast;
     for (const h of this.pylonHalos) h.visible = !fast;
@@ -559,18 +767,19 @@ export class ArenaRenderer {
   }
 
   private buildSkyDome(): void {
-    const skyGeo = new THREE.SphereGeometry(16500, 20, 14);
-    const skyMat = new THREE.ShaderMaterial({
+    const skyGeo = new THREE.SphereGeometry(17500, 24, 16);
+    this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthTest: true,
       depthWrite: false,
       uniforms: {
-        zenithColor: { value: new THREE.Color(0x09162b) },
-        midSkyColor: { value: new THREE.Color(0x193961) },
-        sunsetColor: { value: new THREE.Color(0xd98450) },
-        sunsetGlow: { value: new THREE.Color(0xffc078) },
-        groundColor: { value: new THREE.Color(0x0a1322) },
-        sunDir: { value: new THREE.Vector3(-0.62, 0.16, -0.77).normalize() },
+        zenithColor: { value: new THREE.Color(0x1b64dc) },
+        midSkyColor: { value: new THREE.Color(0x67b6f8) },
+        horizonColor: { value: new THREE.Color(0xdff3ff) },
+        sunGlowColor: { value: new THREE.Color(0xfff4d2) },
+        groundColor: { value: new THREE.Color(0x4b6376) },
+        sunDir: { value: new THREE.Vector3(-0.46, 0.54, -0.70).normalize() },
+        isDay: { value: 1.0 },
       },
       vertexShader: `
         varying vec3 vDir;
@@ -582,30 +791,61 @@ export class ArenaRenderer {
       fragmentShader: `
         uniform vec3 zenithColor;
         uniform vec3 midSkyColor;
-        uniform vec3 sunsetColor;
-        uniform vec3 sunsetGlow;
+        uniform vec3 horizonColor;
+        uniform vec3 sunGlowColor;
         uniform vec3 groundColor;
         uniform vec3 sunDir;
+        uniform float isDay;
         varying vec3 vDir;
+
+        // Lightweight procedural cumulus cloud bands for crisp sunlit Day sky (0 texture reads!)
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
         void main() {
           float y = vDir.y;
           vec3 col;
           if (y >= 0.0) {
-            col = mix(midSkyColor, zenithColor, pow(clamp(y, 0.0, 1.0), 0.65));
-            float horizonBand = pow(1.0 - clamp(y, 0.0, 1.0), 5.0);
-            col = mix(col, sunsetColor, horizonBand * 0.72);
-            float sunAmt = max(dot(vDir, sunDir), 0.0);
-            col += sunsetGlow * pow(sunAmt, 14.0) * 0.55;
-            col += vec3(1.0, 0.94, 0.84) * pow(sunAmt, 180.0) * 0.9;
+            col = mix(midSkyColor, zenithColor, pow(clamp(y, 0.0, 1.0), 0.62));
+            float horizonBand = pow(1.0 - clamp(y, 0.0, 1.0), 3.6);
+            col = mix(col, horizonColor, horizonBand * (isDay > 0.5 ? 0.86 : 0.62));
+
+            if (isDay > 0.5) {
+              // Soft bright stadium clouds high above the horizon
+              vec2 uv = vDir.xz / (y + 0.24) * 1.45;
+              float n = vnoise(uv) * 0.62 + vnoise(uv * 2.15 + 3.1) * 0.38;
+              float cloud = smoothstep(0.56, 0.80, n) * smoothstep(0.04, 0.22, y) * (1.0 - smoothstep(0.65, 0.96, y));
+              col = mix(col, vec3(0.98, 0.99, 1.0), cloud * 0.56);
+
+              float sunAmt = max(dot(vDir, sunDir), 0.0);
+              col += sunGlowColor * pow(sunAmt, 10.0) * 0.32;
+              col += vec3(1.0, 0.98, 0.92) * pow(sunAmt, 240.0) * 0.95;
+            } else {
+              // Subtle atmospheric floodlight dome scatter + crisp moon/horizon glow
+              float sunAmt = max(dot(vDir, sunDir), 0.0);
+              col += sunGlowColor * pow(sunAmt, 18.0) * 0.28;
+            }
           } else {
-            col = mix(sunsetColor * 0.35, groundColor, smoothstep(0.0, -0.22, y));
+            col = mix(horizonColor * (isDay > 0.5 ? 0.62 : 0.36), groundColor, smoothstep(0.0, -0.22, y));
           }
           gl_FragColor = vec4(col, 1.0);
         }
       `,
     });
-    const skyMesh = new THREE.Mesh(skyGeo, skyMat);
-    // Drawn AFTER opaque pitch & grandstands so hardware early-Z skips ~65% of sky pixels!
+    const skyMesh = new THREE.Mesh(skyGeo, this.skyMat);
     skyMesh.renderOrder = 1;
     this.group.add(skyMesh);
   }
@@ -613,12 +853,12 @@ export class ArenaRenderer {
   private buildOuterStadiumArchitecture(): void {
     const archGroup = new THREE.Group();
 
-    const concreteMat = new THREE.MeshLambertMaterial({ color: 0x131d2d });
-    const standTierMat = new THREE.MeshLambertMaterial({ color: 0x1a283d });
-    const steelMat = new THREE.MeshLambertMaterial({ color: 0x2b3e57 });
+    this.concreteMat = new THREE.MeshLambertMaterial({ color: 0x4b5c6e });
+    this.standTierMat = new THREE.MeshLambertMaterial({ color: 0x62748a });
+    this.steelMat = new THREE.MeshLambertMaterial({ color: 0x8ea1b7 });
     const blueBannerMat = new THREE.MeshBasicMaterial({ color: 0x0ea5e9 });
     const orangeBannerMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
-    const ledBarMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
+    const ledBarMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb, side: THREE.DoubleSide });
 
     const standGeos: THREE.BufferGeometry[] = [];
@@ -658,13 +898,13 @@ export class ArenaRenderer {
     };
 
     // Outer stadium apron ground plane beneath the bowl (1 draw call)
-    const apronGeo = new THREE.PlaneGeometry(24000, 26000);
+    const apronGeo = new THREE.PlaneGeometry(25000, 27000);
     apronGeo.rotateX(-Math.PI / 2);
-    const apron = new THREE.Mesh(apronGeo, concreteMat);
+    const apron = new THREE.Mesh(apronGeo, this.concreteMat);
     apron.position.y = -24;
     archGroup.add(apron);
 
-    // Tiered spectator grandstands along all 4 sides -> merged into 4 static buffers!
+    // Tiered spectator grandstands + upper deck fascia + roof trusses along all 4 sides
     const bankMat = new THREE.Matrix4();
     const addStandBank = (
       length: number,
@@ -678,43 +918,53 @@ export class ArenaRenderer {
       pos.set(xPos, 0, zPos);
       bankMat.compose(pos, quat, scl);
 
-      for (let tier = 0; tier < 5; tier++) {
-        pushBox(standGeos, length, 230, 260, 0, tier * 230 + 115, tier * 240, 0, 0, 0, bankMat);
+      for (let tier = 0; tier < 6; tier++) {
+        pushBox(standGeos, length, 210, 240, 0, tier * 215 + 105, tier * 225, 0, 0, 0, bankMat);
       }
-      pushBox(steelGeos, length + 220, 90, 900, 0, 1520, 740, 0, 0, 0, bankMat);
+      // Cantilevered upper stadium roof deck & fascia lip
+      pushBox(steelGeos, length + 260, 88, 960, 0, 1660, 840, 0, 0, 0, bankMat);
+      pushBox(ledGeos, length, 20, 22, 0, 1600, 360, 0, 0, 0, bankMat);
+
+      // End-wall stadium Jumbotron frames
+      if (isBlueSide !== null) {
+        pushBox(steelGeos, 1800, 480, 110, 0, 1980, 320, 0, 0, 0, bankMat);
+        pushBox(isBlueSide ? blueGeos : orangeGeos, 1640, 340, 22, 0, 1980, 260, 0, 0, 0, bankMat);
+        pushBox(ledGeos, 1720, 22, 26, 0, 2190, 265, 0, 0, 0, bankMat);
+        pushBox(ledGeos, 1720, 22, 26, 0, 1770, 265, 0, 0, 0, bankMat);
+      }
 
       if (isBlueSide === null) {
         const halfLen = length * 0.48;
-        pushBox(blueGeos, halfLen, 54, 18, rotY > 0 ? -halfLen * 0.52 : halfLen * 0.52, 560, 210, 0, 0, 0, bankMat);
-        pushBox(orangeGeos, halfLen, 54, 18, rotY > 0 ? halfLen * 0.52 : -halfLen * 0.52, 560, 210, 0, 0, 0, bankMat);
+        pushBox(blueGeos, halfLen, 54, 18, rotY > 0 ? -halfLen * 0.52 : halfLen * 0.52, 560, 195, 0, 0, 0, bankMat);
+        pushBox(orangeGeos, halfLen, 54, 18, rotY > 0 ? halfLen * 0.52 : -halfLen * 0.52, 560, 195, 0, 0, 0, bankMat);
       } else {
-        pushBox(isBlueSide ? blueGeos : orangeGeos, length * 0.92, 62, 18, 0, 820, 220, 0, 0, 0, bankMat);
+        pushBox(isBlueSide ? blueGeos : orangeGeos, length * 0.92, 62, 18, 0, 820, 205, 0, 0, 0, bankMat);
       }
     };
 
-    addStandBank(8200, -4860, 0, -Math.PI / 2, null);
-    addStandBank(8200, 4860, 0, Math.PI / 2, null);
-    addStandBank(6400, 0, -6380, Math.PI, false);
-    addStandBank(6400, 0, 6380, 0, true);
+    addStandBank(8400, -4860, 0, -Math.PI / 2, null);
+    addStandBank(8400, 4860, 0, Math.PI / 2, null);
+    addStandBank(6600, 0, -6380, Math.PI, false);
+    addStandBank(6600, 0, 6380, 0, true);
 
-    // Open-sky DFH Stadium cantilever outer steel columns & LED downlight strips (cleared past 400 UU wall camera orbit)
+    // Open-sky DFH Stadium cantilever outer steel columns & LED downlight strips
     const ribZs = [-3550, -2360, -1180, 0, 1180, 2360, 3550];
     for (const z of ribZs) {
       for (const side of [-1, 1]) {
-        pushBox(steelGeos, 72, 2060, 76, side * 4620, 1020, z);
-        pushBox(steelGeos, 920, 42, 64, side * 4860, 2050, z, 0, 0, side * -0.18);
-        pushBox(ledGeos, 620, 14, 24, side * 4620, 1985, z, 0, 0, side * -0.18);
+        pushBox(steelGeos, 74, 2120, 78, side * 4620, 1050, z);
+        pushBox(steelGeos, 940, 44, 64, side * 4880, 2090, z, 0, 0, side * -0.18);
+        pushBox(ledGeos, 640, 14, 24, side * 4620, 2015, z, 0, 0, side * -0.18);
       }
     }
 
     // 6 Towering Stadium Floodlight Pylons aimed squarely at the pitch + additive halos
     const glowTex = createGlowSpriteTexture('rgba(255,252,240,0.96)', 'rgba(186,230,253,0.34)');
-    const glowMat = new THREE.SpriteMaterial({
+    this.pylonGlowMat = new THREE.SpriteMaterial({
       map: glowTex,
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      opacity: 0.78,
+      opacity: 0.24,
     });
 
     const pylonPositions: Array<[number, number]> = [
@@ -741,7 +991,7 @@ export class ArenaRenderer {
       lampGeos.push(bulb);
 
       const haloPos = new THREE.Vector3(0, 0, 90).applyMatrix4(headHelper.matrix);
-      const halo = new THREE.Sprite(glowMat);
+      const halo = new THREE.Sprite(this.pylonGlowMat);
       halo.position.copy(haloPos);
       halo.scale.set(2000, 1300, 1);
       archGroup.add(halo);
@@ -752,15 +1002,15 @@ export class ArenaRenderer {
       const m = mergeStaticGeos(geos);
       if (m) archGroup.add(new THREE.Mesh(m, mat));
     };
-    addMerged(standGeos, standTierMat);
-    addMerged(steelGeos, steelMat);
+    addMerged(standGeos, this.standTierMat);
+    addMerged(steelGeos, this.steelMat);
     addMerged(blueGeos, blueBannerMat);
     addMerged(orangeGeos, orangeBannerMat);
     addMerged(ledGeos, ledBarMat);
     addMerged(lampGeos, lampMat);
 
-    // Stadium crowd lights (1 single Points draw call)
-    const crowdCount = 640;
+    // Stadium egg-crowd dots (1 single Points draw call)
+    const crowdCount = 720;
     const crowdPos = new Float32Array(crowdCount * 3);
     const crowdCol = new Float32Array(crowdCount * 3);
     const palette = [
@@ -770,22 +1020,22 @@ export class ArenaRenderer {
     ];
     for (let i = 0; i < crowdCount; i++) {
       const side = i % 4;
-      const tier = i % 5;
-      const y = 260 + tier * 230 + ((i * 37) % 60);
+      const tier = i % 6;
+      const y = 240 + tier * 215 + ((i * 37) % 52);
       let x = 0;
       let z = 0;
       if (side === 0) {
-        x = -4560 - tier * 240;
-        z = ((i * 7919) % 7800) - 3900;
+        x = -4600 - tier * 225;
+        z = ((i * 7919) % 8000) - 4000;
       } else if (side === 1) {
-        x = 4560 + tier * 240;
-        z = ((i * 6337) % 7800) - 3900;
+        x = 4600 + tier * 225;
+        z = ((i * 6337) % 8000) - 4000;
       } else if (side === 2) {
-        x = ((i * 5113) % 6000) - 3000;
-        z = -6360 - tier * 240;
+        x = ((i * 5113) % 6200) - 3100;
+        z = -6360 - tier * 225;
       } else {
-        x = ((i * 4219) % 6000) - 3000;
-        z = 6360 + tier * 240;
+        x = ((i * 4219) % 6200) - 3100;
+        z = 6360 + tier * 225;
       }
       crowdPos[i * 3 + 0] = x;
       crowdPos[i * 3 + 1] = y;
@@ -810,20 +1060,21 @@ export class ArenaRenderer {
       size: 36,
       vertexColors: true,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
       sizeAttenuation: true,
     });
     this.crowdPoints = new THREE.Points(crowdGeo, crowdMat);
     archGroup.add(this.crowdPoints);
 
-    this.group.add(archGroup);
+    this.soccarGroup.add(archGroup);
   }
 
-  private buildExactArenaMeshes(geomData: ArenaGeometryData): void {
+  private buildExactSoccarMeshes(geomData: ArenaGeometryData): void {
     const { verticesUU, indices, surfaceTags } = geomData;
     const triCount = indices.length / 3;
 
-    const buckets: Record<number, number[]> = { 0: [], 1: [], 2: [], 3: [], 4: [] };
+    // 0 = pitch, 1 = upper glass wall, 2 = ceiling, 3 = blue goal, 4 = orange goal, 5 = opaque lower pitch-wall lip!
+    const buckets: Record<number, number[]> = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [] };
     for (let t = 0; t < triCount; t++) {
       const tag = surfaceTags[t] ?? 1;
       const arr = buckets[tag] ?? buckets[1];
@@ -834,6 +1085,7 @@ export class ArenaRenderer {
     const posThree = new Float32Array(verticesUU.length);
     const floorUvs = new Float32Array(vertCount * 2);
     const wallUvs = new Float32Array(vertCount * 2);
+    const lipUvs = new Float32Array(vertCount * 2);
     const ceilUvs = new Float32Array(vertCount * 2);
 
     const SQRT2 = Math.SQRT2;
@@ -877,8 +1129,12 @@ export class ArenaRenderer {
       floorUvs[i * 2 + 0] = (tmp.x + RL_CONST.ARENA_EXTENT_X) / (RL_CONST.ARENA_EXTENT_X * 2);
       floorUvs[i * 2 + 1] = (tmp.z + RL_CONST.ARENA_EXTENT_Y) / (RL_CONST.ARENA_EXTENT_Y * 2);
 
-      wallUvs[i * 2 + 0] = perimeterArcU(tmp.x, tmp.z);
+      const uPerim = perimeterArcU(tmp.x, tmp.z);
+      wallUvs[i * 2 + 0] = uPerim;
       wallUvs[i * 2 + 1] = tmp.y / 512;
+
+      lipUvs[i * 2 + 0] = uPerim * 1.15;
+      lipUvs[i * 2 + 1] = Math.min(1, tmp.y / 256);
 
       ceilUvs[i * 2 + 0] = tmp.x / 512;
       ceilUvs[i * 2 + 1] = tmp.z / 512;
@@ -899,62 +1155,74 @@ export class ArenaRenderer {
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, material);
       mesh.receiveShadow = receiveShadow;
-      this.group.add(mesh);
+      this.soccarGroup.add(mesh);
       return mesh;
     };
 
-    // Fast Lambert turf (zero bump-map screen derivatives, zero PMREM IBL)
-    const pitchMat = new THREE.MeshLambertMaterial({
+    // Fast Lambert turf (zero bump-map derivatives, zero PMREM IBL)
+    this.pitchMat = new THREE.MeshLambertMaterial({
       map: createPitchTexture(),
     });
 
-    // Ultra-fast Basic translucent hex glass walls & clearly legible RL ceiling (zero light loops!)
-    const hexWallTex = createHexGlassWallTexture();
-    const wallMat = new THREE.MeshBasicMaterial({
-      map: hexWallTex,
-      color: 0xdbeafe,
+    // OPAQUE lower wall-pitch transition lip (0..256 side / 0..160 back): solid, crisp & shadowed!
+    this.lipMat = new THREE.MeshLambertMaterial({
+      map: createOpaqueWallLipTexture(),
+      color: 0xe6eff8,
+      transparent: false,
+      depthWrite: true,
+    });
+
+    // Translucent upper hex glass walls & clearly legible RL ceiling
+    this.wallMat = new THREE.MeshBasicMaterial({
+      map: createHexGlassWallTexture(),
+      color: 0xeaf6ff,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.62,
       depthWrite: false,
     });
 
-    const ceilingHexTex = createCeilingHexTexture();
-    const ceilingMat = new THREE.MeshBasicMaterial({
-      map: ceilingHexTex,
-      color: 0xdbeafe,
+    this.ceilingMat = new THREE.MeshBasicMaterial({
+      map: createCeilingHexTexture(),
+      color: 0xe6f4ff,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.44,
       side: THREE.FrontSide,
       depthWrite: false,
     });
 
     const blueGoalMat = new THREE.MeshBasicMaterial({
-      map: createGoalNetTexture('rgba(10, 62, 108, 0.80)'),
+      map: createGoalNetTexture('rgba(12, 74, 128, 0.84)'),
       color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
     });
 
     const orangeGoalMat = new THREE.MeshBasicMaterial({
-      map: createGoalNetTexture('rgba(116, 44, 10, 0.80)'),
+      map: createGoalNetTexture('rgba(134, 52, 12, 0.84)'),
       color: 0xfdba74,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
     });
 
-    const pitchMesh = makeMesh(0, pitchMat, floorUvs, true);
+    const pitchMesh = makeMesh(0, this.pitchMat, floorUvs, true);
     if (pitchMesh) pitchMesh.renderOrder = -4;
-    const wallMesh = makeMesh(1, wallMat, wallUvs, false);
+
+    const lipMesh = makeMesh(5, this.lipMat, lipUvs, true);
+    if (lipMesh) lipMesh.renderOrder = -3;
+
+    const wallMesh = makeMesh(1, this.wallMat, wallUvs, false);
     if (wallMesh) wallMesh.renderOrder = 2;
-    this.ceilMesh = makeMesh(2, ceilingMat, ceilUvs, false);
+
+    this.ceilMesh = makeMesh(2, this.ceilingMat, ceilUvs, false);
     if (this.ceilMesh) this.ceilMesh.renderOrder = 2;
+
     makeMesh(3, blueGoalMat, wallUvs, false);
     makeMesh(4, orangeGoalMat, wallUvs, false);
 
     // Toggleable Bullet collision wireframe overlay
     const fullGeo = new THREE.BufferGeometry();
     fullGeo.setAttribute('position', new THREE.BufferAttribute(posThree, 3));
-    const wallIndices = [...buckets[1], ...buckets[3], ...buckets[4]];
+    const wallIndices = [...buckets[1], ...buckets[5], ...buckets[3], ...buckets[4]];
     fullGeo.setIndex(wallIndices);
     const wireGeo = new THREE.WireframeGeometry(fullGeo);
     const wireMat = new THREE.LineBasicMaterial({
@@ -964,7 +1232,297 @@ export class ArenaRenderer {
     });
     this.wireframeOverlay = new THREE.LineSegments(wireGeo, wireMat);
     this.wireframeOverlay.visible = false;
-    this.group.add(this.wireframeOverlay);
+    this.soccarGroup.add(this.wireframeOverlay);
+  }
+
+  /**
+   * Builds Core 707 Dropshot hexagonal arena + 140 instanced breakable floor tiles + sub-floor reactor pit!
+   */
+  private buildDropshotArena(geomData: ArenaGeometryData, tilePositionsXY: Float32Array): void {
+    const { verticesUU, indices, surfaceTags } = geomData;
+    const triCount = indices.length / 3;
+
+    const buckets: Record<number, number[]> = { 1: [], 2: [], 5: [] };
+    for (let t = 0; t < triCount; t++) {
+      const tag = surfaceTags[t] ?? 1;
+      const arr = buckets[tag] ?? buckets[1];
+      arr.push(indices[t * 3 + 0], indices[t * 3 + 2], indices[t * 3 + 1]);
+    }
+
+    const vertCount = verticesUU.length / 3;
+    const posThree = new Float32Array(verticesUU.length);
+    const wallUvs = new Float32Array(vertCount * 2);
+    const ceilUvs = new Float32Array(vertCount * 2);
+
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < vertCount; i++) {
+      rlPosToThree(verticesUU[i * 3 + 0], verticesUU[i * 3 + 1], verticesUU[i * 3 + 2], tmp);
+      posThree[i * 3 + 0] = tmp.x;
+      posThree[i * 3 + 1] = tmp.y;
+      posThree[i * 3 + 2] = tmp.z;
+
+      const ang = Math.atan2(tmp.z, tmp.x);
+      wallUvs[i * 2 + 0] = (ang / (Math.PI * 2)) * 42;
+      wallUvs[i * 2 + 1] = tmp.y / 512;
+
+      ceilUvs[i * 2 + 0] = tmp.x / 512;
+      ceilUvs[i * 2 + 1] = tmp.z / 512;
+    }
+
+    const makeDsMesh = (
+      tag: number,
+      material: THREE.Material,
+      uvs: Float32Array,
+      receiveShadow = false
+    ): THREE.Mesh | null => {
+      const idxArr = buckets[tag];
+      if (!idxArr || idxArr.length === 0) return null;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(posThree, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geo.setIndex(idxArr);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.receiveShadow = receiveShadow;
+      this.dropshotGroup.add(mesh);
+      return mesh;
+    };
+
+    // Opaque metallic bottom cove, outer floor apron, & center divider beam
+    this.dsLipMat = new THREE.MeshLambertMaterial({
+      map: createOpaqueWallLipTexture(),
+      color: 0x9cb0c6,
+      transparent: false,
+      depthWrite: true,
+    });
+    const dsLip = makeDsMesh(5, this.dsLipMat, wallUvs, true);
+    if (dsLip) dsLip.renderOrder = -3;
+
+    this.dsWallMat = new THREE.MeshBasicMaterial({
+      map: createHexGlassWallTexture(),
+      color: 0xe2f2ff,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
+    const dsWall = makeDsMesh(1, this.dsWallMat, wallUvs, false);
+    if (dsWall) dsWall.renderOrder = 2;
+
+    const dsCeil = makeDsMesh(2, this.ceilingMat, ceilUvs, false);
+    if (dsCeil) dsCeil.renderOrder = 2;
+
+    // Deep sub-floor reactor pit underneath the breakable hex tiles (visible when tiles break open!)
+    const pitGeo = new THREE.CylinderGeometry(5800, 5800, 20, 6);
+    pitGeo.rotateY(Math.PI / 6);
+    const pitMesh = new THREE.Mesh(
+      pitGeo,
+      new THREE.MeshBasicMaterial({ color: 0x050b16 })
+    );
+    pitMesh.position.y = -440;
+    this.dropshotGroup.add(pitMesh);
+
+    // Subtle glowing Blue & Orange core reactor grids deep under each half so holes read dramatically!
+    const coreRingGeo = new THREE.RingGeometry(900, 1450, 6);
+    coreRingGeo.rotateX(-Math.PI / 2);
+    const blueCore = new THREE.Mesh(
+      coreRingGeo,
+      new THREE.MeshBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.34, side: THREE.DoubleSide })
+    );
+    blueCore.position.set(0, -410, 2200);
+    const orangeCore = new THREE.Mesh(
+      coreRingGeo,
+      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.34, side: THREE.DoubleSide })
+    );
+    orangeCore.position.set(0, -410, -2200);
+    this.dropshotGroup.add(blueCore, orangeCore);
+
+    // Solid glowing Core 707 midline divider bar (cleanly covers |z| <= 127.368 UU)
+    const midDeckGeo = new THREE.BoxGeometry(10120, 4, 256);
+    const midDeck = new THREE.Mesh(
+      midDeckGeo,
+      new THREE.MeshLambertMaterial({ color: 0x263447 })
+    );
+    midDeck.position.set(0, -0.3, 0);
+    midDeck.receiveShadow = true;
+    this.dropshotGroup.add(midDeck);
+
+    const midStripeGeo = new THREE.BoxGeometry(10040, 2.2, 22);
+    const midStripe = new THREE.Mesh(
+      midStripeGeo,
+      new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+    );
+    midStripe.position.set(0, 1.9, 0);
+    this.dropshotGroup.add(midStripe);
+
+    // Glowing hexagonal wall elevation neon bands (225 UU, 1024 UU, 1564 UU)
+    const hexBlueGeos: THREE.BufferGeometry[] = [];
+    const hexOrangeGeos: THREE.BufferGeometry[] = [];
+    const R_HEX = (4800 * 2) / Math.sqrt(3) - 18;
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const p = new THREE.Vector3();
+    const s = new THREE.Vector3(1, 1, 1);
+    const e = new THREE.Euler();
+    for (const bandY of [224, 1024, 1564]) {
+      for (let k = 0; k < 6; k++) {
+        const a0 = (k * Math.PI) / 3;
+        const a1 = ((k + 1) * Math.PI) / 3;
+        const x0 = R_HEX * Math.cos(a0);
+        const z0 = -R_HEX * Math.sin(a0);
+        const x1 = R_HEX * Math.cos(a1);
+        const z1 = -R_HEX * Math.sin(a1);
+        const len = Math.hypot(x1 - x0, z1 - z0);
+        const g = new THREE.BoxGeometry(len, 14, 14);
+        e.set(0, -Math.atan2(z1 - z0, x1 - x0), 0);
+        q.setFromEuler(e);
+        p.set((x0 + x1) * 0.5, bandY, (z0 + z1) * 0.5);
+        m4.compose(p, q, s);
+        g.applyMatrix4(m4);
+        // +Z_three = Blue half (-Y_rl), -Z_three = Orange half (+Y_rl)
+        if ((z0 + z1) * 0.5 >= 0) hexBlueGeos.push(g);
+        else hexOrangeGeos.push(g);
+      }
+    }
+    const hb = mergeStaticGeos(hexBlueGeos);
+    if (hb) this.dropshotGroup.add(new THREE.Mesh(hb, new THREE.MeshBasicMaterial({ color: 0x38bdf8 })));
+    const ho = mergeStaticGeos(hexOrangeGeos);
+    if (ho) this.dropshotGroup.add(new THREE.Mesh(ho, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
+
+    // 140 Instanced Hexagonal Floor Tiles (ONLY 2 draw calls total, zero Z-fighting!)
+    // CylinderGeometry(R, R, H, 6) has vertices at angles 0, 60, 120... around Y -> exact pointy-Z hex matching RL!
+    const tileTopGeo = new THREE.CylinderGeometry(402, 396, 18, 6);
+    const tileTopMat = new THREE.MeshLambertMaterial({
+      map: createDropshotTileTexture(),
+      color: 0xffffff,
+    });
+    this.dsTileTopInst = new THREE.InstancedMesh(tileTopGeo, tileTopMat, 140);
+    this.dsTileTopInst.receiveShadow = true;
+    this.dsTileTopInst.frustumCulled = false;
+
+    const tileRimGeo = new THREE.RingGeometry(402, 436, 6);
+    tileRimGeo.rotateX(-Math.PI / 2);
+    tileRimGeo.rotateY(Math.PI / 6); // Align ring vertices with CylinderGeometry(6) hex!
+    const tileRimMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
+    this.dsTileRimInst = new THREE.InstancedMesh(tileRimGeo, tileRimMat, 140);
+    this.dsTileRimInst.frustumCulled = false;
+
+    for (let i = 0; i < 140; i++) {
+      const rlX = tilePositionsXY[i * 2 + 0];
+      const rlY = tilePositionsXY[i * 2 + 1];
+      rlPosToThree(rlX, rlY, 0, this.tmpPos);
+      this.dsTileCoordsThree[i * 2 + 0] = this.tmpPos.x;
+      this.dsTileCoordsThree[i * 2 + 1] = this.tmpPos.z;
+    }
+
+    this.dropshotGroup.add(this.dsTileTopInst, this.dsTileRimInst);
+    this.dsTileStateCache.fill(255); // Force initial sync
+
+    // Debug collision wireframe for Dropshot
+    const dsWireSource = new THREE.BufferGeometry();
+    dsWireSource.setAttribute('position', new THREE.BufferAttribute(posThree, 3));
+    dsWireSource.setIndex([...buckets[1], ...buckets[5]]);
+    this.dsWireframeOverlay = new THREE.LineSegments(
+      new THREE.WireframeGeometry(dsWireSource),
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.42 })
+    );
+    this.dsWireframeOverlay.visible = false;
+    this.dropshotGroup.add(this.dsWireframeOverlay);
+  }
+
+  public updateDropshotTiles(tileStates: Uint8Array): void {
+    if (!this.dsTileTopInst || !this.dsTileRimInst) return;
+    const isDay = this.currentTheme === 'day';
+
+    let topDirty = false;
+    let rimDirty = false;
+    let topColorDirty = false;
+    let rimColorDirty = false;
+
+    for (let i = 0; i < 140; i++) {
+      const st = tileStates[i] ?? 0;
+      if (!this.dsTileDirtyTheme && st === this.dsTileStateCache[i]) continue;
+      this.dsTileStateCache[i] = st;
+
+      const isOrange = i >= 70;
+      const x = this.dsTileCoordsThree[i * 2 + 0];
+      const z = this.dsTileCoordsThree[i * 2 + 1];
+
+      if (st === 2) {
+        // Broken tile: open hole into glowing core pit!
+        this.dummy.position.set(x, -20, z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.dsTileTopInst.setMatrixAt(i, this.dummy.matrix);
+        topDirty = true;
+
+        // Bright glowing hex frame highlighting the open scoring pit
+        this.dummy.position.set(x, 2.2, z);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        this.dsTileRimInst.setMatrixAt(i, this.dummy.matrix);
+        this.tmpColor.setHex(isOrange ? 0xff7b1a : 0x22d3ee);
+        this.dsTileRimInst.setColorAt(i, this.tmpColor);
+        rimDirty = true;
+        rimColorDirty = true;
+      } else if (st === 1) {
+        // Damaged tile (1 hit from breaking!): glowing vibrant team energy plate slightly recessed
+        this.dummy.position.set(x, -12.0, z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(0.985, 1, 0.985);
+        this.dummy.updateMatrix();
+        this.dsTileTopInst.setMatrixAt(i, this.dummy.matrix);
+        this.tmpColor.setHex(isOrange ? 0xf97316 : 0x0ea5e9);
+        this.dsTileTopInst.setColorAt(i, this.tmpColor);
+        topDirty = true;
+        topColorDirty = true;
+
+        this.dummy.position.set(x, 1.8, z);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        this.dsTileRimInst.setMatrixAt(i, this.dummy.matrix);
+        this.tmpColor.setHex(isOrange ? 0xfef08a : 0xbae6fd);
+        this.dsTileRimInst.setColorAt(i, this.tmpColor);
+        rimDirty = true;
+        rimColorDirty = true;
+      } else {
+        // Intact tile: crisp armored Core 707 slate with subtle team-colored hex grid
+        this.dummy.position.set(x, -9.8, z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        this.dsTileTopInst.setMatrixAt(i, this.dummy.matrix);
+        if (isDay) {
+          this.tmpColor.setHex(isOrange ? 0x5c4f49 : 0x465b73);
+        } else {
+          this.tmpColor.setHex(isOrange ? 0x3b2f2a : 0x26384d);
+        }
+        this.dsTileTopInst.setColorAt(i, this.tmpColor);
+        topDirty = true;
+        topColorDirty = true;
+
+        this.dummy.position.set(x, 1.6, z);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        this.dsTileRimInst.setMatrixAt(i, this.dummy.matrix);
+        this.tmpColor.setHex(isOrange ? 0x9a4a18 : 0x1e6ea1);
+        this.dsTileRimInst.setColorAt(i, this.tmpColor);
+        rimDirty = true;
+        rimColorDirty = true;
+      }
+    }
+
+    this.dsTileDirtyTheme = false;
+    if (topDirty) this.dsTileTopInst.instanceMatrix.needsUpdate = true;
+    if (rimDirty) this.dsTileRimInst.instanceMatrix.needsUpdate = true;
+    if (topColorDirty && this.dsTileTopInst.instanceColor) this.dsTileTopInst.instanceColor.needsUpdate = true;
+    if (rimColorDirty && this.dsTileRimInst.instanceColor) this.dsTileRimInst.instanceColor.needsUpdate = true;
   }
 
   /**
@@ -1047,12 +1605,12 @@ export class ArenaRenderer {
       pushPolyline(-1, -1, neutralTarget ?? orangeGeos);
     };
 
-    // Team-colored wall elevation bands (ramp top = 258, mid-wall = 1024, ceiling curve start = 1536)
+    // Team-colored wall elevation bands (caps the opaque lower lip cleanly at 258, mid-wall 1024, top curve 1536)
     addBand(258, 12, true);
     addBand(1024, 8, false);
     addBand(1536, 10, false);
 
-    // Subtle crossbar-height altitude reference hairline (643 UU) around entire arena for aerial depth reading
+    // Subtle crossbar-height altitude reference hairline (643 UU)
     addBand(RL_CONST.GOAL_HEIGHT, 5.5, true, cueGeos);
 
     const pushAxisBox = (
@@ -1069,7 +1627,6 @@ export class ArenaRenderer {
       bucket.push(g);
     };
 
-    // Subtle vertical side-wall distance mullions at midfield (Z=0) and quarter-field (Z=+-2560)
     for (const side of [-1, 1]) {
       for (const zMark of [-2560, 0, 2560]) {
         const thick = zMark === 0 ? 12 : 7;
@@ -1077,26 +1634,21 @@ export class ArenaRenderer {
       }
     }
 
-    // Clearly legible structural ceiling ribs & closed octagon perimeter frame flush on flat ceiling (Y = 2042 UU)
-    // Flat ceiling sits inset 512 UU from walls (X in [-3584..3584], Z in [-4608..4608]) with 45-deg corner bevels
     const ceilY = RL_CONST.ARENA_HEIGHT - 6;
-    const flatX = EXT_X - 524; // 3572
-    const flatZ = EXT_Y - 524; // 4596
+    const flatX = EXT_X - 524;
+    const flatZ = EXT_Y - 524;
     const cornerZ = 3740;
     const cornerX = 2716;
-    // Transverse ceiling ribs across pitch width (every 1280 UU, matching quarter/midfield lines!)
     for (const zRib of [-3840, -2560, -1280, 0, 1280, 2560, 3840]) {
       const halfSpan = Math.abs(zRib) > cornerZ ? flatX - (Math.abs(zRib) - cornerZ) : flatX;
       const wThick = zRib === 0 ? 18 : 11;
       pushAxisBox(cueGeos, halfSpan * 2, 8, wThick, 0, ceilY, zRib);
     }
-    // Longitudinal ceiling ribs along pitch length (centerline + outer flank rails)
     for (const xRib of [-2560, -1280, 0, 1280, 2560]) {
       const halfLen = Math.abs(xRib) > cornerX ? flatZ - (Math.abs(xRib) - cornerX) : flatZ;
       const wThick = xRib === 0 ? 16 : 10;
       pushAxisBox(cueGeos, wThick, 8, halfLen * 2, xRib, ceilY, 0);
     }
-    // Seamless 8-sided flat-ceiling outer border frame (sides, ends, and all 4 diagonal corners!)
     const borderThick = 14;
     pushAxisBox(cueGeos, borderThick, 10, cornerZ * 2, -flatX, ceilY, 0);
     pushAxisBox(cueGeos, borderThick, 10, cornerZ * 2, flatX, ceilY, 0);
@@ -1119,22 +1671,20 @@ export class ArenaRenderer {
     }
 
     const bMerged = mergeStaticGeos(blueGeos);
-    if (bMerged) this.group.add(new THREE.Mesh(bMerged, new THREE.MeshBasicMaterial({ color: 0x38bdf8 })));
+    if (bMerged) this.soccarGroup.add(new THREE.Mesh(bMerged, new THREE.MeshBasicMaterial({ color: 0x38bdf8 })));
     const oMerged = mergeStaticGeos(orangeGeos);
-    if (oMerged) this.group.add(new THREE.Mesh(oMerged, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
+    if (oMerged) this.soccarGroup.add(new THREE.Mesh(oMerged, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
     const cMerged = mergeStaticGeos(cueGeos);
     if (cMerged) {
-      const cueMesh = new THREE.Mesh(
-        cMerged,
-        new THREE.MeshBasicMaterial({
-          color: 0xcbe9ff,
-          transparent: true,
-          opacity: 0.36,
-          depthWrite: false,
-        })
-      );
+      this.cueMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      });
+      const cueMesh = new THREE.Mesh(cMerged, this.cueMat);
       cueMesh.renderOrder = 3;
-      this.group.add(cueMesh);
+      this.soccarGroup.add(cueMesh);
     }
   }
 
@@ -1171,11 +1721,11 @@ export class ArenaRenderer {
     addGoalFrame(-RL_CONST.ARENA_EXTENT_Y, orangeGlowGeos, -1);
 
     const cMerged = mergeStaticGeos(chromeGeos);
-    if (cMerged) this.group.add(new THREE.Mesh(cMerged, new THREE.MeshLambertMaterial({ color: 0xdbeafe })));
+    if (cMerged) this.soccarGroup.add(new THREE.Mesh(cMerged, new THREE.MeshLambertMaterial({ color: 0xe2e8f0 })));
     const bMerged = mergeStaticGeos(blueGlowGeos);
-    if (bMerged) this.group.add(new THREE.Mesh(bMerged, new THREE.MeshBasicMaterial({ color: 0x38bdf8 })));
+    if (bMerged) this.soccarGroup.add(new THREE.Mesh(bMerged, new THREE.MeshBasicMaterial({ color: 0x38bdf8 })));
     const oMerged = mergeStaticGeos(orangeGlowGeos);
-    if (oMerged) this.group.add(new THREE.Mesh(oMerged, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
+    if (oMerged) this.soccarGroup.add(new THREE.Mesh(oMerged, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
   }
 
   private buildBoostPads(): void {
@@ -1190,21 +1740,21 @@ export class ArenaRenderer {
     const haloGeo = new THREE.PlaneGeometry(170, 170);
     haloGeo.rotateX(-Math.PI / 2);
 
-    const baseMat = new THREE.MeshLambertMaterial({ color: 0x243347 });
+    const baseMat = new THREE.MeshLambertMaterial({ color: 0x2d3e52 });
     const bigOrbMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
     const smallOrbMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.85,
     });
     const haloMat = new THREE.MeshBasicMaterial({
       map: createGlowSpriteTexture('rgba(255,214,80,0.85)', 'rgba(245,158,11,0.22)'),
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      opacity: 0.62,
+      opacity: 0.58,
     });
 
     this.bigBaseInst = new THREE.InstancedMesh(bigBaseGeo, baseMat, 6);
@@ -1215,7 +1765,6 @@ export class ArenaRenderer {
     this.smallRingInst = new THREE.InstancedMesh(smallRingGeo, ringMat, 28);
     this.haloInst = new THREE.InstancedMesh(haloGeo, haloMat, 34);
 
-    // Disable per-instance frustum culling issues on dynamic instanced pads
     this.bigBaseInst.frustumCulled = false;
     this.smallBaseInst.frustumCulled = false;
     this.bigOrbInst.frustumCulled = false;
@@ -1224,7 +1773,7 @@ export class ArenaRenderer {
     this.smallRingInst.frustumCulled = false;
     this.haloInst.frustumCulled = false;
 
-    this.group.add(
+    this.soccarGroup.add(
       this.bigBaseInst,
       this.smallBaseInst,
       this.bigOrbInst,
@@ -1233,21 +1782,22 @@ export class ArenaRenderer {
       this.smallRingInst,
       this.haloInst
     );
-    this.padActiveCache.fill(255); // Force initial sync
+    this.padActiveCache.fill(255);
   }
 
   setDebugWireframe(visible: boolean): void {
-    if (this.wireframeOverlay) {
-      this.wireframeOverlay.visible = visible;
-    }
+    if (this.wireframeOverlay) this.wireframeOverlay.visible = visible;
+    if (this.dsWireframeOverlay) this.dsWireframeOverlay.visible = visible;
   }
 
   updateBoostPads(pads: BoostPadSnapshot[], dt: number): void {
+    if (this.currentMode === 'dropshot') return;
     this.pulseTime += dt;
     const count = Math.min(pads.length, 34);
 
-    // Initialize static base & ring transforms ONCE (boost pad positions never move!)
     if (!this.padsInitialized && count > 0) {
+      // Skip init if pad coordinates are not yet populated (e.g. booted in Dropshot)
+      if (Math.abs(pads[0].x) < 1 && Math.abs(pads[0].y) < 1) return;
       this.padsInitialized = true;
       for (let i = 0; i < count; i++) {
         const p = pads[i];

@@ -336,50 +336,50 @@ export class CarRenderer {
     const halfL = len * 0.5;
     const halfH = hgt * 0.5;
 
-    // Scoped glossy metallic PBR materials (envMap ONLY on car -> fast & shiny!)
+    // Balanced glossy automotive PBR materials (crisp specular highlights without plastic/chrome blowout in Day or Night)
     const paintMat = new THREE.MeshStandardMaterial({
       color: paint.primary,
-      roughness: 0.18,
-      metalness: 0.58,
+      roughness: 0.22,
+      metalness: 0.44,
       envMap: this.envMap,
-      envMapIntensity: 1.25,
+      envMapIntensity: 0.92,
     });
     const secondaryMat = new THREE.MeshStandardMaterial({
       color: paint.secondary,
-      roughness: 0.34,
-      metalness: 0.48,
+      roughness: 0.38,
+      metalness: 0.36,
       envMap: this.envMap,
-      envMapIntensity: 1.0,
+      envMapIntensity: 0.72,
     });
     const chromeMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.16,
-      metalness: 0.9,
+      color: 0xdbe4ef,
+      roughness: 0.20,
+      metalness: 0.86,
       envMap: this.envMap,
-      envMapIntensity: 1.35,
+      envMapIntensity: 1.05,
     });
     const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x0b1628,
-      emissive: paint.accent,
-      emissiveIntensity: 0.18,
-      roughness: 0.08,
-      metalness: 0.45,
+      color: 0x243b55,
+      emissive: 0x102238,
+      emissiveIntensity: 0.42,
+      roughness: 0.14,
+      metalness: 0.36,
       envMap: this.envMap,
-      envMapIntensity: 1.4,
+      envMapIntensity: 1.05,
     });
     const rimMat = new THREE.MeshStandardMaterial({
       color: paint.rim,
-      roughness: 0.22,
-      metalness: 0.85,
+      roughness: 0.24,
+      metalness: 0.80,
       envMap: this.envMap,
-      envMapIntensity: 1.2,
+      envMapIntensity: 0.95,
     });
     this.envMaterials.push(paintMat, secondaryMat, chromeMat, glassMat, rimMat);
 
     // Lightweight non-IBL materials for matte trim & self-lit accents
-    const carbonMat = new THREE.MeshLambertMaterial({ color: 0x111827 });
-    const tireMat = new THREE.MeshLambertMaterial({ color: 0x10151e });
-    const armMat = new THREE.MeshLambertMaterial({ color: 0x3b4d63 });
+    const carbonMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+    const tireMat = new THREE.MeshLambertMaterial({ color: 0x242c36 });
+    const armMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
     const accentGlowMat = new THREE.MeshBasicMaterial({ color: paint.accent });
     const headlightMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
     const pilotMat = new THREE.MeshBasicMaterial({ color: 0xff8c1a });
@@ -440,9 +440,21 @@ export class CarRenderer {
     const bellyDrop = Math.max(4.5, oz - halfH + 8.2);
     const botY = -halfH - bellyDrop;
 
-    let profile: Array<[number, number]>;
-    let bodyWidth = wid * 0.74;
-    let cabinWidth = wid * 0.54;
+    interface CabinSpec {
+      hoodEndZ: number;
+      roofFrontZ: number;
+      roofRearZ: number;
+      deckStartZ: number;
+      beltY: number;
+      roofY: number;
+      width: number;
+      hasBPillar: boolean;
+      pillarThick: number;
+    }
+
+    let lowerProfile: Array<[number, number]>;
+    let cabin: CabinSpec;
+    let bodyWidth = wid * 0.78;
     let spoilerY = halfH + 3.5;
     let spoilerZ = halfL - 10;
     let spoilerW = wid * 0.84;
@@ -451,141 +463,318 @@ export class CarRenderer {
     let backWheelW = 18.2;
 
     if (bodyIndex === 0) {
-      // Iconic RL Octane: open-wheel nose, sculpted buggy hood, angled greenhouse, chunky rear engine + high wide wing
-      bodyWidth = wid * 0.48; // narrow open-wheel nose (~40.4 UU) clearing front tires!
-      cabinWidth = wid * 0.52;
-      profile = [
-        [-halfL + 1.5, botY + 2.0],
-        [-halfL + 2.5, botY + 12.5],
-        [-halfL + 24, botY + 18.5],
-        [-halfL + 42, halfH - 0.5],
-        [halfL * 0.16, halfH + 1.5],
-        [halfL - 16, halfH - 7.5],
-        [halfL - 3, botY + 18.0],
-        [halfL - 5, botY + 1.5],
+      // Iconic RL Octane: open-wheel nose, sculpted buggy hood, flush roll-cage greenhouse, rear engine & tall wing
+      bodyWidth = wid * 0.46; // narrow open-wheel nose (~40 UU) clearing front tires
+      lowerProfile = [
+        [-halfL + 1.5, botY + 2.5],
+        [-halfL + 2.5, botY + 11.5],
+        [-halfL + 22, botY + 17.5],
+        [-halfL + 38, botY + 22.5],
+        [halfL - 22, botY + 23.0],
+        [halfL - 3, botY + 18.5],
+        [halfL - 5, botY + 2.0],
       ];
-      spoilerY = halfH + 5.5;
+      cabin = {
+        hoodEndZ: -halfL + 33,
+        roofFrontZ: -halfL + 51,
+        roofRearZ: halfL * 0.14,
+        deckStartZ: halfL - 23,
+        beltY: botY + 21.5,
+        roofY: halfH + 1.6,
+        width: wid * 0.45,
+        hasBPillar: false,
+        pillarThick: 2.6,
+      };
+      spoilerY = halfH + 5.8;
       spoilerZ = halfL - 6.5;
       spoilerW = wid * 0.86;
-      exhaustSpacing = 12.8;
+      exhaustSpacing = 12.6;
       frontWheelW = 15.2;
       backWheelW = 19.2;
     } else if (bodyIndex === 1) {
-      // Iconic RL Dominus: long low-slung muscle hood, crisp fastback deck, wide low lip spoiler
+      // Iconic RL Dominus: long low-slung muscle hood, crisp fastback greenhouse, wide low deck spoiler
       bodyWidth = wid * 0.86;
-      cabinWidth = wid * 0.66;
-      profile = [
+      lowerProfile = [
         [-halfL + 1, botY + 1.5],
-        [-halfL + 2, botY + 17.5],
-        [-halfL + 50, botY + 21.0],
-        [-halfL + 68, halfH + 0.5],
-        [halfL * 0.36, halfH - 0.5],
-        [halfL - 14, botY + 20.5],
-        [halfL - 1, botY + 18.5],
+        [-halfL + 2, botY + 16.0],
+        [-halfL + 50, botY + 19.5],
+        [halfL - 12, botY + 19.5],
+        [halfL - 1, botY + 17.5],
         [halfL - 2, botY + 1.5],
       ];
-      spoilerY = halfH - 3.5;
+      cabin = {
+        hoodEndZ: -halfL + 46,
+        roofFrontZ: -halfL + 66,
+        roofRearZ: halfL * 0.24,
+        deckStartZ: halfL - 13,
+        beltY: botY + 18.5,
+        roofY: halfH + 0.6,
+        width: wid * 0.68,
+        hasBPillar: true,
+        pillarThick: 2.8,
+      };
+      spoilerY = halfH - 3.8;
       spoilerZ = halfL - 5;
-      spoilerW = wid * 0.9;
+      spoilerW = wid * 0.88;
       exhaustSpacing = 15.5;
     } else if (bodyIndex === 2) {
-      // Plank / Batmobile: ultra-low wedged interceptor nose + rear stabilizer fins
+      // Plank / Batmobile: ultra-low wedged interceptor nose, sleek flush fighter canopy + rear stabilizer fins
       bodyWidth = wid * 0.78;
-      cabinWidth = wid * 0.44;
-      profile = [
+      lowerProfile = [
         [-halfL + 1, botY + 1.0],
-        [-halfL + 6, botY + 11.5],
-        [-halfL + 44, botY + 16.5],
-        [-halfL + 62, halfH + 0.5],
-        [halfL * 0.26, halfH - 0.5],
+        [-halfL + 6, botY + 10.5],
+        [-halfL + 44, botY + 15.5],
         [halfL - 12, botY + 16.0],
         [halfL - 2, botY + 12.5],
         [halfL - 4, botY + 1.5],
       ];
+      cabin = {
+        hoodEndZ: -halfL + 38,
+        roofFrontZ: -halfL + 62,
+        roofRearZ: halfL * 0.18,
+        deckStartZ: halfL - 16,
+        beltY: botY + 14.5,
+        roofY: halfH + 0.4,
+        width: wid * 0.44,
+        hasBPillar: false,
+        pillarThick: 2.2,
+      };
       spoilerY = halfH - 2;
       spoilerZ = halfL - 9;
       spoilerW = wid * 0.88;
       exhaustSpacing = 9.5;
     } else if (bodyIndex === 3) {
-      // Breakout: sharp wedged JDM coupe with low nose & steep windshield
+      // Breakout: sharp wedged JDM coupe with low nose, raked flush windshield & fastback hatch
       bodyWidth = wid * 0.84;
-      cabinWidth = wid * 0.62;
-      profile = [
+      lowerProfile = [
         [-halfL + 1, botY + 1.5],
-        [-halfL + 4, botY + 12.5],
-        [-halfL + 52, botY + 19.5],
-        [-halfL + 70, halfH + 0.5],
-        [halfL * 0.38, halfH - 1.5],
-        [halfL - 5, botY + 19.5],
-        [halfL - 2, botY + 14.5],
+        [-halfL + 4, botY + 12.0],
+        [-halfL + 50, botY + 18.0],
+        [halfL - 6, botY + 18.8],
+        [halfL - 2, botY + 14.0],
         [halfL - 3, botY + 1.5],
       ];
-      spoilerY = halfH - 2.5;
+      cabin = {
+        hoodEndZ: -halfL + 46,
+        roofFrontZ: -halfL + 68,
+        roofRearZ: halfL * 0.28,
+        deckStartZ: halfL - 9,
+        beltY: botY + 17.2,
+        roofY: halfH + 0.4,
+        width: wid * 0.64,
+        hasBPillar: true,
+        pillarThick: 2.6,
+      };
+      spoilerY = halfH - 2.4;
       spoilerZ = halfL - 6;
-      spoilerW = wid * 0.88;
+      spoilerW = wid * 0.86;
       exhaustSpacing = 14.5;
     } else if (bodyIndex === 4) {
       // Hybrid (Skyline / Endo): balanced GT coupe silhouette
       bodyWidth = wid * 0.82;
-      cabinWidth = wid * 0.64;
-      profile = [
+      lowerProfile = [
         [-halfL + 1, botY + 1.5],
-        [-halfL + 3, botY + 16.5],
-        [-halfL + 40, botY + 22.0],
-        [-halfL + 58, halfH + 0.5],
-        [halfL * 0.34, halfH + 0.5],
-        [halfL - 15, botY + 23.0],
-        [halfL - 2, botY + 19.0],
+        [-halfL + 3, botY + 15.5],
+        [-halfL + 40, botY + 20.5],
+        [halfL - 12, botY + 21.5],
+        [halfL - 2, botY + 18.0],
         [halfL - 3, botY + 1.5],
       ];
-      spoilerY = halfH + 2.5;
+      cabin = {
+        hoodEndZ: -halfL + 37,
+        roofFrontZ: -halfL + 56,
+        roofRearZ: halfL * 0.26,
+        deckStartZ: halfL - 14,
+        beltY: botY + 19.6,
+        roofY: halfH + 0.6,
+        width: wid * 0.66,
+        hasBPillar: true,
+        pillarThick: 2.7,
+      };
+      spoilerY = halfH + 2.2;
       spoilerZ = halfL - 7;
       spoilerW = wid * 0.86;
       exhaustSpacing = 14;
-    } else {
-      // Merc: boxy armored battle van with tall windshield & roof lightbar
-      bodyWidth = wid * 0.88;
-      cabinWidth = wid * 0.80;
-      profile = [
+    } else if (bodyIndex === 5) {
+      // Merc: boxy armored battle van with clean fitted tall windshield & roof lightbar
+      bodyWidth = wid * 0.86;
+      lowerProfile = [
         [-halfL + 1, botY + 1.5],
-        [-halfL + 2, botY + 26.0],
-        [-halfL + 18, botY + 29.5],
-        [-halfL + 28, halfH + 1.0],
-        [halfL - 4, halfH + 1.0],
-        [halfL - 1, botY + 22.0],
+        [-halfL + 2, botY + 24.5],
+        [-halfL + 17, botY + 26.5],
+        [halfL - 2, botY + 26.5],
+        [halfL - 1, botY + 20.0],
         [halfL - 2, botY + 1.5],
       ];
-      spoilerY = halfH + 3;
-      spoilerZ = halfL - 6;
-      spoilerW = wid * 0.8;
+      cabin = {
+        hoodEndZ: -halfL + 14,
+        roofFrontZ: -halfL + 26,
+        roofRearZ: halfL - 6.5,
+        deckStartZ: halfL - 3.5,
+        beltY: botY + 25.0,
+        roofY: halfH + 1.0,
+        width: wid * 0.78,
+        hasBPillar: true,
+        pillarThick: 3.2,
+      };
+      spoilerY = halfH + 2.6;
+      spoilerZ = halfL - 5;
+      spoilerW = wid * 0.78;
       exhaustSpacing = 16;
+    } else {
+      // Iconic RL Fennec (bodyIndex 6, exact Octane hitbox):
+      // Boxy Group-B rally hatchback — squared nose, flared box wheel-arches, crisp raked windshield,
+      // long flat hatch roof, steep rear hatch glass & integrated upper hatch lip spoiler!
+      bodyWidth = wid * 0.74;
+      lowerProfile = [
+        [-halfL + 1.2, botY + 1.8],
+        [-halfL + 1.5, botY + 18.2],
+        [-halfL + 36, botY + 22.8],
+        [halfL - 3.5, botY + 23.2],
+        [halfL - 1.8, botY + 17.5],
+        [halfL - 2.8, botY + 1.8],
+      ];
+      cabin = {
+        hoodEndZ: -halfL + 33,
+        roofFrontZ: -halfL + 50,
+        roofRearZ: halfL - 15.5,
+        deckStartZ: halfL - 5.2,
+        beltY: botY + 21.8,
+        roofY: halfH + 1.2,
+        width: wid * 0.68,
+        hasBPillar: true,
+        pillarThick: 3.1,
+      };
+      spoilerY = halfH + 1.6;
+      spoilerZ = halfL - 11.5;
+      spoilerW = wid * 0.72;
+      exhaustSpacing = 16.5;
+      frontWheelW = 15.4;
+      backWheelW = 17.8;
     }
 
-    paintGeos.push(buildProfileExtrusion(profile, bodyWidth, 2.8));
+    // Extrude clean lower body shell
+    paintGeos.push(buildProfileExtrusion(lowerProfile, bodyWidth, 2.4));
+
+    // 1B. Flush Sculpted Greenhouse + Painted Roof Cap + Exact-Angle A / B / C Pillars!
+    // Every vertex sits 100% flush along the beltline and roofline — ZERO sticking-out glass blocks!
+    {
+      const gInset = 1.4;
+      const gProfile: Array<[number, number]> = [
+        [cabin.hoodEndZ, cabin.beltY - 2.2],
+        [cabin.roofFrontZ, cabin.roofY - 1.2],
+        [cabin.roofRearZ, cabin.roofY - 1.2],
+        [cabin.deckStartZ, cabin.beltY - 2.2],
+      ];
+      glassGeos.push(buildProfileExtrusion(gProfile, cabin.width - gInset, 1.4));
+
+      // Painted flush roof panel capping the top of the greenhouse
+      const roofLen = Math.max(8, cabin.roofRearZ - cabin.roofFrontZ + 3.2);
+      const roofMidZ = (cabin.roofFrontZ + cabin.roofRearZ) * 0.5;
+      pushBox(paintGeos, cabin.width + 1.2, 2.8, roofLen, 0, cabin.roofY - 0.3, roofMidZ);
+
+      // Helper to lay a slim pillar exactly along the slope from (z0, y0) to (z1, y1)
+      const pushPillar = (
+        bucket: THREE.BufferGeometry[],
+        z0: number,
+        y0: number,
+        z1: number,
+        y1: number,
+        thickX: number,
+        thickY: number,
+        xPos: number
+      ) => {
+        const dz = z1 - z0;
+        const dy = y1 - y0;
+        const pLen = Math.hypot(dz, dy) + 1.2;
+        const pitchAng = -Math.atan2(dy, dz);
+        pushBox(bucket, thickX, thickY, pLen, xPos, (y0 + y1) * 0.5, (z0 + z1) * 0.5, pitchAng, 0, 0);
+      };
+
+      const sideX = cabin.width * 0.5 + 0.1;
+      for (const side of [-1, 1]) {
+        // Painted A-pillars framing the windshield flush
+        pushPillar(
+          paintGeos,
+          cabin.hoodEndZ - 0.5,
+          cabin.beltY - 0.6,
+          cabin.roofFrontZ + 0.5,
+          cabin.roofY - 0.5,
+          cabin.pillarThick,
+          2.8,
+          side * sideX
+        );
+        // Painted C-pillars framing the rear window / hatch flush (chunkier rally C-pillar on Fennec & Merc!)
+        const cThickZ = bodyIndex === 6 || bodyIndex === 5 ? 5.2 : 3.2;
+        pushPillar(
+          paintGeos,
+          cabin.roofRearZ - 0.5,
+          cabin.roofY - 0.5,
+          cabin.deckStartZ + 0.5,
+          cabin.beltY - 0.6,
+          cabin.pillarThick + (bodyIndex === 6 ? 0.6 : 0),
+          cThickZ,
+          side * sideX
+        );
+        // Painted upper door-frame roof rail connecting A-pillar to C-pillar
+        pushBox(
+          paintGeos,
+          cabin.pillarThick * 0.92,
+          2.5,
+          roofLen + 1.0,
+          side * sideX,
+          cabin.roofY - 0.6,
+          roofMidZ
+        );
+        // Slim dark B-pillar side-window divider on coupes/hatchbacks/vans
+        if (cabin.hasBPillar) {
+          const bZ = cabin.roofFrontZ + (cabin.roofRearZ - cabin.roofFrontZ) * 0.44;
+          const bH = Math.max(4, cabin.roofY - cabin.beltY);
+          pushBox(carbonGeos, 2.0, bH, 2.6, side * (cabin.width * 0.5 - 0.2), cabin.beltY + bH * 0.5, bZ);
+        }
+      }
+      // Subtle dark windshield cowl trim strip right at base of glass
+      pushBox(carbonGeos, cabin.width - 1.0, 1.8, 3.0, 0, cabin.beltY + 0.3, cabin.hoodEndZ - 0.4);
+    }
 
     // Sidebody fenders / side-pods / wheel arches
     if (bodyIndex === 0) {
       // Octane signature tapered side-pods tucked cleanly between front & rear open wheels + over-wheel rear haunches
       for (const side of [-1, 1]) {
-        // Low angled side-pod intake between front and rear axles
-        pushBox(paintGeos, 14.5, 13.5, 42, side * (bodyWidth * 0.5 + 6.4), botY + 9.2, 4.5, 0, side * -0.08, 0);
+        pushBox(paintGeos, 15.0, 13.5, 42, side * (bodyWidth * 0.5 + 6.4), botY + 9.2, 4.5, 0, side * -0.08, 0);
         pushBox(carbonGeos, 11.5, 8.5, 4.5, side * (bodyWidth * 0.5 + 6.2), botY + 9.5, -16.2, 0, side * -0.08, 0);
-        pushBox(accentGeos, 2.4, 2.6, 36, side * (bodyWidth * 0.5 + 13.2), botY + 8.5, 5.0);
+        pushBox(accentGeos, 2.4, 2.6, 36, side * (bodyWidth * 0.5 + 13.5), botY + 8.5, 5.0);
         // Sculpted rear wheel-arch haunch flaring over the larger rear tires
-        pushBox(secondaryGeos, 15.5, 6.2, 34, side * (bodyWidth * 0.5 + 6.8), botY + 24.5, halfL - 22, 0.12, 0, side * -0.14);
+        pushBox(secondaryGeos, 15.5, 6.2, 34, side * (bodyWidth * 0.5 + 6.8), botY + 23.5, halfL - 22, 0.12, 0, side * -0.14);
         // Aggressive front nose bumper & carbon splitter lip
         pushBox(carbonGeos, 26, 3.2, 10, 0, botY + 2.4, -halfL + 3.5);
         pushBox(secondaryGeos, 4.5, 7.5, 9, side * (bodyWidth * 0.5 - 1), botY + 6.2, -halfL + 4.5);
       }
-      // Octane curved roof roll-cage rails
+    } else if (bodyIndex === 6) {
+      // Fennec iconic squared Group-B rally widebody box-fenders + side skirts + twin hood vent louvres!
+      const fenderW = (wid * 0.97 - bodyWidth) * 0.5;
       for (const side of [-1, 1]) {
-        pushBox(secondaryGeos, 3.4, 3.4, 46, side * (cabinWidth * 0.48), halfH - 1.2, -2, -0.06, 0, 0);
+        const fx = side * (bodyWidth * 0.5 + fenderW * 0.44);
+        // Front squared box fender flare
+        pushBox(paintGeos, fenderW + 1.5, 13.5, 30, fx, botY + 13.8, -halfL + 23);
+        pushBox(carbonGeos, fenderW + 2.2, 2.4, 28, fx, botY + 20.6, -halfL + 23);
+        // Rear squared box fender flare
+        pushBox(paintGeos, fenderW + 1.8, 15.0, 34, fx, botY + 14.5, halfL - 23);
+        pushBox(carbonGeos, fenderW + 2.4, 2.4, 32, fx, botY + 22.0, halfL - 23);
+        // Low flat rally side sill connecting front & rear box fenders
+        pushBox(paintGeos, fenderW * 0.85, 8.2, 42, side * (bodyWidth * 0.5 + fenderW * 0.34), botY + 6.2, 1.5);
+        pushBox(accentGeos, 2.2, 2.4, 40, side * (bodyWidth * 0.5 + fenderW * 0.78), botY + 5.2, 1.5);
+      }
+      // Aggressive deep rally chin spoiler & twin hood cooling louvres
+      pushBox(carbonGeos, bodyWidth + fenderW * 1.4, 3.8, 11, 0, botY + 2.4, -halfL + 4.2);
+      for (const side of [-1, 1]) {
+        pushBox(carbonGeos, 12.5, 1.6, 13.5, side * 14.5, botY + 21.8, -halfL + 20, 0.12, 0, 0);
       }
     } else {
       const sidePodW = (wid * 0.94 - bodyWidth) * 0.5;
       if (sidePodW > 2.0) {
         const podLen = len * 0.76;
-        const podH = (hgt + bellyDrop) * 0.38;
+        const podH = (hgt + bellyDrop) * 0.36;
         for (const side of [-1, 1]) {
           pushBox(
             paintGeos,
@@ -599,7 +788,7 @@ export class CarRenderer {
           pushBox(
             accentGeos,
             2.2,
-            2.8,
+            2.6,
             podLen * 0.88,
             side * (bodyWidth * 0.5 + sidePodW * 0.92),
             botY + podH * 0.35 + 1.5,
@@ -613,84 +802,98 @@ export class CarRenderer {
 
     // Center dark chassis undertray & racing center hood stripe
     pushBox(carbonGeos, bodyIndex === 0 ? bodyWidth * 1.15 : wid * 0.78, 4.2, len * 0.94, 0, botY + 2.1, 0);
-    const hoodStripeLen = bodyIndex === 5 ? len * 0.24 : len * 0.42;
-    pushBox(
-      secondaryGeos,
-      bodyWidth * 0.26,
-      1.6,
-      hoodStripeLen,
-      0,
-      botY + (bodyIndex === 5 ? 29.8 : bodyIndex === 0 ? 19.6 : 21.2),
-      -halfL + hoodStripeLen * 0.5 + 5,
-      bodyIndex === 0 ? 0.18 : 0.04
-    );
-
-    // Smoked-glass windshield, side greenhouse & rear fastback window
-    const glassZ = bodyIndex === 5 ? -halfL + 23 : bodyIndex === 0 ? -halfL + len * 0.37 : -halfL + len * 0.42;
-    const glassH = hgt * 0.36;
-    const glassLen = bodyIndex === 5 ? 16 : len * 0.26;
-    pushBox(glassGeos, cabinWidth * 0.94, glassH, glassLen, 0, halfH - glassH * 0.52, glassZ, bodyIndex === 5 ? 0.30 : 0.50);
-    pushBox(glassGeos, cabinWidth * 1.02, glassH * 0.76, bodyIndex === 5 ? len * 0.48 : len * 0.30, 0, halfH - glassH * 0.50, bodyIndex === 5 ? 4 : 3);
-    pushBox(
-      glassGeos,
-      cabinWidth * 0.86,
-      glassH * 0.52,
-      bodyIndex === 5 ? 6 : 16,
-      0,
-      halfH - glassH * 0.42,
-      bodyIndex === 5 ? halfL - 5 : halfL * 0.38,
-      bodyIndex === 5 ? 0.08 : -0.46
-    );
+    if (bodyIndex !== 6) {
+      const hoodStripeLen = bodyIndex === 5 ? len * 0.16 : bodyIndex === 0 ? len * 0.27 : len * 0.34;
+      pushBox(
+        secondaryGeos,
+        bodyWidth * 0.24,
+        1.2,
+        hoodStripeLen,
+        0,
+        cabin.beltY - (bodyIndex === 0 ? 3.2 : 0.4),
+        -halfL + hoodStripeLen * 0.5 + 5,
+        bodyIndex === 0 ? 0.22 : 0.05
+      );
+    } else {
+      // Fennec twin rally hood stripes
+      for (const side of [-1, 1]) {
+        pushBox(secondaryGeos, 4.2, 1.2, 28, side * 5.2, botY + 21.1, -halfL + 18, 0.12, 0, 0);
+      }
+    }
 
     // Body-specific iconic details
     if (bodyIndex === 0) {
       // Exposed rear twin-turbo V8 block, intake plenum & chrome header pipes
-      pushBox(chromeGeos, 24, 13, 25, 0, halfH - 8.5, halfL - 21);
-      pushGeo(secondaryGeos, new THREE.CylinderGeometry(5.5, 6.5, 18, 10), 0, halfH - 2, halfL - 21, Math.PI / 2);
+      pushBox(chromeGeos, 24, 12, 24, 0, botY + 24.5, halfL - 19);
+      pushGeo(secondaryGeos, new THREE.CylinderGeometry(5.2, 6.2, 18, 10), 0, botY + 29.5, halfL - 19, Math.PI / 2);
       for (const side of [-1, 1]) {
-        pushGeo(chromeGeos, new THREE.CylinderGeometry(2.2, 2.2, 30, 8), side * 15, halfH - 6.5, halfL - 19, 0.62);
+        pushGeo(chromeGeos, new THREE.CylinderGeometry(2.1, 2.1, 28, 8), side * 14.5, botY + 25.5, halfL - 17, 0.55);
       }
     } else if (bodyIndex === 1) {
-      pushBox(chromeGeos, 22, 9, 24, 0, botY + 23.5, -halfL + 30);
-      pushBox(accentGeos, 17, 4.5, 3, 0, botY + 24.5, -halfL + 18);
+      // Dominus supercharger scoop
+      pushBox(chromeGeos, 22, 8.5, 24, 0, botY + 21.8, -halfL + 29);
+      pushBox(accentGeos, 17, 4.2, 3, 0, botY + 22.8, -halfL + 17);
     } else if (bodyIndex === 2) {
+      // Plank Batmobile swept rear fins
       for (const side of [-1, 1]) {
-        pushBox(secondaryGeos, 3.2, 17, 38, side * (wid * 0.40), halfH - 2.5, halfL - 20, 0, 0, side * -0.22);
+        pushBox(secondaryGeos, 3.2, 16, 38, side * (wid * 0.40), halfH - 2.5, halfL - 20, 0, 0, side * -0.22);
       }
     } else if (bodyIndex === 5) {
-      pushBox(carbonGeos, wid * 0.64, 4.8, 6.5, 0, halfH + 3.0, -halfL + 34);
-      pushBox(headlightGeos, wid * 0.56, 2.8, 2.2, 0, halfH + 3.0, -halfL + 30.8);
+      // Merc roof lightbar
+      pushBox(carbonGeos, wid * 0.64, 4.6, 6.5, 0, halfH + 3.0, -halfL + 34);
+      pushBox(headlightGeos, wid * 0.56, 2.6, 2.2, 0, halfH + 3.0, -halfL + 30.8);
     }
 
-    // Front headlights & aggressive recessed grille
-    const hlW = Math.min(16, bodyWidth * 0.28);
-    const hlSpread = bodyWidth * 0.33;
-    const hlY = bodyIndex === 0 ? botY + 11.2 : botY + 12.2;
+    // Front headlights & aggressive recessed grille (placed flush on beveled nose face!)
+    const hlW = bodyIndex === 6 ? 16.5 : Math.min(16, bodyWidth * 0.28);
+    const hlSpread = bodyIndex === 6 ? bodyWidth * 0.34 : bodyWidth * 0.33;
+    const hlY = bodyIndex === 0 ? botY + 10.5 : bodyIndex === 6 ? botY + 13.4 : botY + 11.8;
+    const hlZ = bodyIndex === 6 ? -halfL - 1.5 : -halfL + 1.2;
     for (const side of [-1, 1]) {
-      pushBox(headlightGeos, hlW, 4.4, 3.2, side * hlSpread, hlY, -halfL + 1.8);
+      pushBox(headlightGeos, hlW, bodyIndex === 6 ? 4.4 : 4.2, 2.6, side * hlSpread, hlY, hlZ);
+      if (bodyIndex === 6) {
+        // Fennec dark headlight bezel housing + lower rally fog intake
+        pushBox(carbonGeos, hlW + 3.0, 6.4, 2.0, side * hlSpread, hlY, hlZ + 0.6);
+        pushBox(carbonGeos, 13.5, 4.4, 2.2, side * hlSpread, botY + 6.4, hlZ + 0.3);
+      }
     }
-    pushBox(carbonGeos, hlSpread * 1.45, 4.2, 2.6, 0, hlY - 3.2, -halfL + 1.4);
+    pushBox(
+      carbonGeos,
+      bodyIndex === 6 ? bodyWidth * 0.38 : hlSpread * 1.45,
+      bodyIndex === 6 ? 5.6 : 4.2,
+      2.4,
+      0,
+      hlY - (bodyIndex === 6 ? 0.2 : 3.0),
+      hlZ + 0.2
+    );
 
     // Sculpted rear diffuser + recessed taillight fascia
-    const rearFasciaW = bodyIndex === 0 ? bodyWidth * 1.05 : bodyWidth * 0.94;
+    const rearFasciaW = bodyIndex === 0 ? bodyWidth * 1.05 : bodyIndex === 6 ? wid * 0.86 : bodyWidth * 0.94;
     pushBox(carbonGeos, rearFasciaW, 10.5, 7.2, 0, botY + 7.2, halfL - 2.6);
     for (const sx of [-rearFasciaW * 0.34, 0, rearFasciaW * 0.34]) {
       pushBox(secondaryGeos, 2.2, 7.5, 4.4, sx, botY + 6.2, halfL + 0.6);
     }
 
-    const tlY = bodyIndex === 0 ? botY + 20.5 : botY + 16.5;
+    const tlY = bodyIndex === 0 ? botY + 19.5 : bodyIndex === 6 ? botY + 18.2 : botY + 15.8;
     const tlZ = bodyIndex === 0 ? halfL - 3.2 : halfL - 0.6;
-    pushBox(carbonGeos, rearFasciaW * 0.96, 6.4, 4.4, 0, tlY, tlZ - 0.6);
+    pushBox(carbonGeos, rearFasciaW * 0.96, bodyIndex === 6 ? 7.2 : 6.0, 4.4, 0, tlY, tlZ - 0.6);
 
-    const tlW = Math.min(17, rearFasciaW * 0.30);
-    const tlSpread = rearFasciaW * 0.32;
+    const tlW = bodyIndex === 6 ? 21.0 : Math.min(17, rearFasciaW * 0.30);
+    const tlSpread = bodyIndex === 6 ? rearFasciaW * 0.34 : rearFasciaW * 0.32;
     for (const side of [-1, 1]) {
-      pushBox(brakeGeos, tlW, 3.8, 2.8, side * tlSpread, tlY, tlZ + 1.1);
+      pushBox(brakeGeos, tlW, bodyIndex === 6 ? 4.4 : 3.6, 2.8, side * tlSpread, tlY, tlZ + 1.1);
     }
-    pushBox(accentGeos, 7.0, 2.4, 1.8, 0, tlY, tlZ + 1.0);
+    pushBox(accentGeos, bodyIndex === 6 ? 11.0 : 7.0, 2.4, 1.8, 0, tlY, tlZ + 1.0);
 
-    // Rear spoiler wing + dual swept struts + sculpted endplates
-    if (bodyIndex !== 2) {
+    // Rear spoiler wing (or Fennec's integrated rally roof hatch lip!)
+    if (bodyIndex === 6) {
+      // Iconic Fennec roof-mounted hatch lip spoiler
+      pushBox(paintGeos, spoilerW, 3.2, 11.5, 0, spoilerY, spoilerZ, 0.14);
+      pushBox(accentGeos, spoilerW * 0.92, 1.4, 2.2, 0, spoilerY + 1.2, spoilerZ + 5.2);
+      for (const side of [-1, 1]) {
+        pushBox(carbonGeos, 2.4, 6.2, 10.5, side * (spoilerW * 0.49), spoilerY - 1.2, spoilerZ);
+      }
+    } else if (bodyIndex !== 2) {
       pushBox(secondaryGeos, spoilerW, 3.4, 14.5, 0, spoilerY, spoilerZ, 0.16);
       pushBox(accentGeos, spoilerW * 0.96, 1.6, 2.4, 0, spoilerY + 1.3, spoilerZ + 6.8);
       for (const side of [-1, 1]) {
@@ -703,12 +906,12 @@ export class CarRenderer {
     }
 
     // Dual recessed chrome rocket boosters
-    const exhaustY = botY + 11.4;
+    const exhaustY = botY + 11.2;
     const exhaustZ = halfL + 1.8;
     for (const side of [-1, 1]) {
-      pushGeo(chromeGeos, new THREE.CylinderGeometry(5.8, 6.8, 15, 12), side * exhaustSpacing, exhaustY, exhaustZ - 4.5, Math.PI / 2);
-      pushGeo(carbonGeos, new THREE.CylinderGeometry(4.4, 4.4, 3.2, 12), side * exhaustSpacing, exhaustY, exhaustZ + 1.6, Math.PI / 2);
-      pushGeo(pilotGeos, new THREE.TorusGeometry(3.8, 0.85, 6, 14), side * exhaustSpacing, exhaustY, exhaustZ + 2.8);
+      pushGeo(chromeGeos, new THREE.CylinderGeometry(5.6, 6.6, 15, 12), side * exhaustSpacing, exhaustY, exhaustZ - 4.5, Math.PI / 2);
+      pushGeo(carbonGeos, new THREE.CylinderGeometry(4.2, 4.2, 3.2, 12), side * exhaustSpacing, exhaustY, exhaustZ + 1.6, Math.PI / 2);
+      pushGeo(pilotGeos, new THREE.TorusGeometry(3.6, 0.85, 6, 14), side * exhaustSpacing, exhaustY, exhaustZ + 2.8);
     }
 
     // Build merged chassis group (only 9 draw calls for the entire detailed car body!)

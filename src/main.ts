@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
-import { RL_CONST } from './physics/constants';
+import { GameModeId, MapLightingTheme, RL_CONST } from './physics/constants';
 import { RocketSimClient, CarControlsInput, SimSnapshot } from './physics/simClient';
 import { InputManager } from './input/inputManager';
 import {
@@ -20,6 +20,8 @@ import { HudController } from './ui/hud';
 import { SettingsDrawer, LabState } from './ui/settingsDrawer';
 import { OnlineModal } from './ui/onlineModal';
 import { OnlineManager, LocalPlayerProfile } from './net/onlineManager';
+import { GoalEventPayload } from './net/protocol';
+import { ReplayCameraMode, ReplayManager, SerializedReplayFile } from './replay/replayManager';
 
 // Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare, countdown, demo boom)
 class SoundEngine {
@@ -94,7 +96,7 @@ class SoundEngine {
     const baseFreq = 88 + intensity01 * 155;
     osc.frequency.setValueAtTime(baseFreq, now);
     osc.frequency.exponentialRampToValueAtTime(34, now + 0.13);
-    gain.gain.setValueAtTime(0.08 + intensity01 * 0.24, now);
+    gain.gain.setValueAtTime(0.05 + intensity01 * 0.24, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);
@@ -207,12 +209,12 @@ async function bootstrap(): Promise<void> {
   const loadingOverlay = document.getElementById('loading-overlay') as HTMLElement;
   const loadingStatus = document.getElementById('loading-status') as HTMLElement;
 
-  // 1. Initialize exact Bullet 3.24 + RocketSim Replay-Parity WASM physics engine
+  // 1. Initialize exact Bullet 3.24 + RocketSim Replay-Parity WASM physics engine (Soccar + Heatseeker + Dropshot)
   const sim = new RocketSimClient();
-  let arenaGeom;
+  let arenaBundle;
   try {
-    loadingStatus.textContent = 'Initializing 120Hz Replay-Parity Bullet 3.24 & DFH Stadium BVH…';
-    arenaGeom = await sim.init();
+    loadingStatus.textContent = 'Initializing 120Hz Replay-Parity Bullet 3.24 · DFH Stadium & Core 707…';
+    arenaBundle = await sim.init();
   } catch (err) {
     loadingStatus.textContent = `Physics WASM failed to load: ${String(err)}`;
     console.error(err);
@@ -245,14 +247,11 @@ async function bootstrap(): Promise<void> {
   renderer.shadowMap.enabled = false;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.06;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x091526);
-  scene.fog = new THREE.FogExp2(0x11243d, 0.000038);
-
-  // Scoped PMREM stadium floodlight reflections — applied ONLY to Car & Ball (NOT globally to scene!)
-  const stadiumEnvMap = isSoftwareGL ? null : buildStadiumEnvironmentMap(renderer);
+  scene.background = new THREE.Color(0x8ec8f5);
+  scene.fog = new THREE.Fog(0xbadcf8, 12500, 32000);
 
   const camera = new THREE.PerspectiveCamera(
     75,
@@ -261,12 +260,12 @@ async function bootstrap(): Promise<void> {
     24000
   );
 
-  // Lean 3-light stadium rig (down from 8 realtime lights!): Hemisphere + Dusk Key Sun + 1 shared dynamic FX PointLight
-  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1d402f, 1.35);
+  // Lean 3-light stadium rig (Hemisphere + Sun/Floodlight Key + 1 shared dynamic FX PointLight)
+  const hemiLight = new THREE.HemisphereLight(0x9bd0ff, 0x2f6c42, 1.25);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfff4e6, 1.55);
-  sunLight.position.set(-2800, 3900, -2600);
+  const sunLight = new THREE.DirectionalLight(0xfff7e8, 2.15);
+  sunLight.position.set(-2800, 4400, -2400);
   sunLight.castShadow = false;
   sunLight.shadow.mapSize.set(1024, 1024);
   sunLight.shadow.camera.near = 1000;
@@ -283,15 +282,69 @@ async function bootstrap(): Promise<void> {
   const fxLight = new THREE.PointLight(0xff8c1a, 0, 560, 1.4);
   scene.add(fxLight);
 
-  const arenaRenderer = new ArenaRenderer(arenaGeom);
-  scene.add(arenaRenderer.group);
-
-  const carRenderer = new CarRenderer(scene, stadiumEnvMap);
-  const remoteCarRenderers: CarRenderer[] = [];
-  const ballRenderer = new BallRenderer(scene, stadiumEnvMap);
-  const vfxManager = new VFXManager(scene);
   const cameraController = new CameraController();
   const sound = new SoundEngine();
+  const replayManager = new ReplayManager();
+
+  // Load persisted settings early so initial mapTheme ('day' default) is used immediately
+  const defaultPersisted: PersistedLabSettingsV1 = {
+    version: 1,
+    camera: { ...cameraController.settings },
+    input: {
+      deadzoneShape: 'cross',
+      controllerDeadzone: 0.07,
+      dodgeDeadzone: 0.5,
+      steerSensitivity: 1.3,
+      aerialSensitivity: 1.3,
+      mouseButtonsEnabled: true,
+      airPitchSafety: true,
+    },
+    keybinds: createDefaultKeybinds(),
+    practice: {
+      carBodyIndex: 0,
+      carPaintIndex: 0,
+      graphicsQuality: isSoftwareGL ? 'performance' : 'balanced',
+      mapTheme: 'day',
+      gameMode: 'soccar',
+      autoGoalReplay: true,
+      infiniteBoost: true,
+      soundEnabled: true,
+      showTelemetry: false,
+    },
+  };
+  const persisted = loadPersistedSettings(defaultPersisted);
+
+  const labState: LabState = {
+    carBodyIndex: persisted.practice.carBodyIndex,
+    carPaintIndex: persisted.practice.carPaintIndex,
+    graphicsQuality: isSoftwareGL && persisted.practice.graphicsQuality === 'high' ? 'performance' : persisted.practice.graphicsQuality,
+    mapTheme: persisted.practice.mapTheme,
+    gameMode: persisted.practice.gameMode,
+    autoGoalReplay: persisted.practice.autoGoalReplay,
+    infiniteBoost: persisted.practice.infiniteBoost,
+    timeScale: 1.0,
+    debugHitbox: false,
+    debugArenaWireframe: false,
+    showTelemetry: persisted.practice.showTelemetry,
+    soundEnabled: persisted.practice.soundEnabled,
+    camera: { ...persisted.camera },
+    input: { ...persisted.input },
+    keybinds: cloneKeybinds(persisted.keybinds),
+  };
+
+  // Scoped PMREM stadium reflections — applied ONLY to Car & Ball (NOT globally to scene!)
+  let cachedEnvMap: THREE.Texture | null = isSoftwareGL ? null : buildStadiumEnvironmentMap(renderer, labState.mapTheme);
+  let cachedEnvTheme: MapLightingTheme = labState.mapTheme;
+  let activeEnvMap: THREE.Texture | null = cachedEnvMap;
+  const currentEnvMapRef = () => activeEnvMap;
+
+  const arenaRenderer = new ArenaRenderer(arenaBundle, labState.mapTheme);
+  scene.add(arenaRenderer.group);
+
+  const carRenderer = new CarRenderer(scene, activeEnvMap);
+  const remoteCarRenderers: CarRenderer[] = [];
+  const ballRenderer = new BallRenderer(scene, activeEnvMap);
+  const vfxManager = new VFXManager(scene);
 
   const ensureRemoteCarRenderer = (idx: number): CarRenderer => {
     while (remoteCarRenderers.length <= idx) {
@@ -305,6 +358,7 @@ async function bootstrap(): Promise<void> {
   // 3. State, Persistence & UI Wiring
   let timeScale = 1.0;
   let lastHitTickSeen = 0;
+  let lastSoftHitAudioAt = 0;
   let prevHasJumped = false;
   let prevHasSecond = false;
   let prevOnGround = true;
@@ -314,9 +368,8 @@ async function bootstrap(): Promise<void> {
   let prevMatchPhase = 'lobby';
   let prevCountdownNum = 0;
   let currentPixelRatio = 1.0;
-  let cachedEnvMap: THREE.Texture | null = stadiumEnvMap;
-  let activeEnvMap: THREE.Texture | null = stadiumEnvMap;
-  const currentEnvMapRef = () => activeEnvMap;
+  let lastOnlineGoalEvent: GoalEventPayload | null = null;
+  let lastArenaRenderedMode: GameModeId = 'soccar';
 
   // Zero-GC fixed-timestep render interpolation (120Hz physics -> silky-smooth 60/75/120/144Hz flips!)
   const interpMat = new THREE.Matrix4();
@@ -435,6 +488,14 @@ async function bootstrap(): Promise<void> {
     renderSnap.boostPads = curr.boostPads;
     renderSnap.carCount = curr.carCount;
     renderSnap.cars = curr.cars;
+    renderSnap.gameMode = curr.gameMode;
+    renderSnap.hsTargetSpeed = curr.hsTargetSpeed;
+    renderSnap.hsTargetDir = curr.hsTargetDir;
+    renderSnap.dsChargeLevel = curr.dsChargeLevel;
+    renderSnap.dsAbsorbedForce = curr.dsAbsorbedForce;
+    renderSnap.dsTargetDir = curr.dsTargetDir;
+    renderSnap.ballRadius = curr.ballRadius;
+    renderSnap.dropshotTiles = curr.dropshotTiles;
 
     const useInterp = prevPose.valid && alpha < 0.999 && !curr.isDemoed;
     let carA = 1.0;
@@ -518,45 +579,6 @@ async function bootstrap(): Promise<void> {
     return renderSnap;
   };
 
-  const defaultPersisted: PersistedLabSettingsV1 = {
-    version: 1,
-    camera: { ...cameraController.settings },
-    input: {
-      deadzoneShape: 'cross',
-      controllerDeadzone: 0.07,
-      dodgeDeadzone: 0.5,
-      steerSensitivity: 1.3,
-      aerialSensitivity: 1.3,
-      mouseButtonsEnabled: true,
-      airPitchSafety: true,
-    },
-    keybinds: createDefaultKeybinds(),
-    practice: {
-      carBodyIndex: 0,
-      carPaintIndex: 0,
-      graphicsQuality: isSoftwareGL ? 'performance' : 'balanced',
-      infiniteBoost: true,
-      soundEnabled: true,
-      showTelemetry: false,
-    },
-  };
-  const persisted = loadPersistedSettings(defaultPersisted);
-
-  const labState: LabState = {
-    carBodyIndex: persisted.practice.carBodyIndex,
-    carPaintIndex: persisted.practice.carPaintIndex,
-    graphicsQuality: isSoftwareGL && persisted.practice.graphicsQuality === 'high' ? 'performance' : persisted.practice.graphicsQuality,
-    infiniteBoost: persisted.practice.infiniteBoost,
-    timeScale: 1.0,
-    debugHitbox: false,
-    debugArenaWireframe: false,
-    showTelemetry: persisted.practice.showTelemetry,
-    soundEnabled: persisted.practice.soundEnabled,
-    camera: { ...persisted.camera },
-    input: { ...persisted.input },
-    keybinds: cloneKeybinds(persisted.keybinds),
-  };
-
   const persistNow = () => {
     savePersistedSettings({
       version: 1,
@@ -567,6 +589,9 @@ async function bootstrap(): Promise<void> {
         carBodyIndex: labState.carBodyIndex,
         carPaintIndex: labState.carPaintIndex,
         graphicsQuality: labState.graphicsQuality,
+        mapTheme: labState.mapTheme,
+        gameMode: labState.gameMode,
+        autoGoalReplay: labState.autoGoalReplay,
         infiniteBoost: labState.infiniteBoost,
         soundEnabled: labState.soundEnabled,
         showTelemetry: labState.showTelemetry,
@@ -579,6 +604,51 @@ async function bootstrap(): Promise<void> {
     renderer.setPixelRatio(pr);
     renderer.setSize(window.innerWidth, window.innerHeight);
     vfxManager.setPixelRatio(pr);
+  };
+
+  const syncEnvMaps = (useEnv: boolean) => {
+    if (useEnv && (!cachedEnvMap || cachedEnvTheme !== labState.mapTheme)) {
+      cachedEnvMap?.dispose();
+      cachedEnvMap = buildStadiumEnvironmentMap(renderer, labState.mapTheme);
+      cachedEnvTheme = labState.mapTheme;
+    }
+    activeEnvMap = useEnv ? cachedEnvMap : null;
+    carRenderer.setEnvMap(activeEnvMap);
+    for (const r of remoteCarRenderers) r.setEnvMap(activeEnvMap);
+    ballRenderer.setEnvMap(activeEnvMap);
+  };
+
+  const applyMapTheme = (theme: MapLightingTheme, persist = true) => {
+    labState.mapTheme = theme;
+    const isDay = theme === 'day';
+    arenaRenderer.setTheme(theme);
+
+    if (isDay) {
+      scene.background = new THREE.Color(0x8ec8f5);
+      scene.fog = new THREE.Fog(0xbadcf8, 12500, 32000);
+      hemiLight.color.setHex(0x9bd0ff);
+      hemiLight.groundColor.setHex(0x2f6c42);
+      hemiLight.intensity = 1.25;
+      sunLight.color.setHex(0xfff7e8);
+      sunLight.intensity = 2.15;
+      sunLight.position.set(-2800, 4400, -2400);
+      renderer.toneMappingExposure = 1.06;
+    } else {
+      scene.background = new THREE.Color(0x0b1629);
+      scene.fog = new THREE.FogExp2(0x0f203b, 0.000028);
+      hemiLight.color.setHex(0x7fb4eb);
+      hemiLight.groundColor.setHex(0x1e3f2f);
+      hemiLight.intensity = 1.15;
+      sunLight.color.setHex(0xe8f3ff);
+      sunLight.intensity = 1.75;
+      sunLight.position.set(-2600, 3900, -2400);
+      renderer.toneMappingExposure = 1.14;
+    }
+
+    syncEnvMaps(labState.graphicsQuality !== 'performance');
+    if (hud) hud.syncThemeButton(theme);
+    if (drawer) drawer.syncMapTheme(theme);
+    if (persist) persistNow();
   };
 
   const applyGraphicsQuality = (quality: LabState['graphicsQuality']) => {
@@ -602,20 +672,13 @@ async function bootstrap(): Promise<void> {
       useEnv = true;
     }
 
-    if (useEnv && !cachedEnvMap) {
-      cachedEnvMap = buildStadiumEnvironmentMap(renderer);
-    }
-
     const shadowsChanged = renderer.shadowMap.enabled !== useShadows;
     setRenderScale(targetPr);
     renderer.shadowMap.enabled = useShadows;
     sunLight.castShadow = useShadows;
     renderer.shadowMap.needsUpdate = useShadows;
     arenaRenderer.setPerformanceMode(isFast);
-    activeEnvMap = useEnv ? cachedEnvMap : null;
-    carRenderer.setEnvMap(activeEnvMap);
-    for (const r of remoteCarRenderers) r.setEnvMap(activeEnvMap);
-    ballRenderer.setEnvMap(activeEnvMap);
+    syncEnvMaps(useEnv);
     if (shadowsChanged) {
       scene.traverse((obj) => {
         const mat = (obj as THREE.Mesh).material;
@@ -625,23 +688,25 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  // Apply persisted settings to engine, renderer, camera, and audio
-  applyGraphicsQuality(labState.graphicsQuality);
-  cameraController.settings = { ...labState.camera };
-  if (labState.carBodyIndex !== 0) sim.setCarBody(labState.carBodyIndex);
-  if (labState.carPaintIndex !== 0) carRenderer.setPaintPreset(labState.carPaintIndex);
-  sim.setInfiniteBoost(labState.infiniteBoost);
-  sim.setDodgeDeadzone(labState.input.dodgeDeadzone);
-  sim.setSensitivities(labState.input.steerSensitivity, labState.input.aerialSensitivity);
-  sound.enabled = labState.soundEnabled;
-
+  let hud!: HudController;
   let drawer!: SettingsDrawer;
   let onlineModal!: OnlineModal;
   let online!: OnlineManager;
   let input!: InputManager;
 
+  const ensureArenaMode = (mode: GameModeId) => {
+    if (mode !== lastArenaRenderedMode) {
+      lastArenaRenderedMode = mode;
+      arenaRenderer.setGameMode(mode);
+    }
+  };
+
   const syncControlsLock = () => {
-    const locked = drawer.isOpen || onlineModal.isOpen;
+    const locked =
+      drawer.isOpen ||
+      onlineModal.isOpen ||
+      hud.isChatInputFocused() ||
+      replayManager.isPlaying;
     input.controlsLocked = locked;
     if (locked) {
       sound.setBoosting(false);
@@ -659,6 +724,18 @@ async function bootstrap(): Promise<void> {
 
   const resetFreePlay = (preset = 5) => {
     if (online?.isInMatch) return;
+    if (replayManager.isPlaying) {
+      replayManager.stop();
+      hud.updateReplayUI({
+        kind: 'none',
+        paused: false,
+        speed: 1,
+        cameraMode: replayManager.cameraMode,
+        currentTimeSec: 0,
+        durationSec: 0,
+        meta: null,
+      });
+    }
     prevGoalTeam = -1;
     prevSupersonic = false;
     prevHasJumped = false;
@@ -666,14 +743,32 @@ async function bootstrap(): Promise<void> {
     prevOnGround = true;
     prevPose.valid = false;
     sim.resetKickoff(preset);
+    if (sim.state.gameMode === 'dropshot') {
+      sim.resetDropshotTiles();
+      arenaRenderer.updateDropshotTiles(sim.state.dropshotTiles);
+    }
+    ensureArenaMode(sim.state.gameMode);
     vfxManager.clearTrails();
     carRenderer.update(sim.state, cameraController.ballCam, 0, false);
     ballRenderer.update(sim.state, 0);
     cameraController.snapToState(sim.state, camera);
+    syncControlsLock();
+  };
+
+  const applyGameMode = (mode: GameModeId, persist = true) => {
+    if (online?.isInMatch) return;
+    labState.gameMode = mode;
+    sim.setGameMode(mode);
+    sim.setInfiniteBoost(mode === 'heatseeker' ? true : labState.infiniteBoost);
+    ensureArenaMode(mode);
+    replayManager.clearRing();
+    resetFreePlay(5);
+    drawer.syncGameMode(mode);
+    if (persist) persistNow();
   };
 
   const triggerFreeplayAction = (actionId: number) => {
-    if (online?.isInMatch) return;
+    if (online?.isInMatch || replayManager.isPlaying) return;
     prevGoalTeam = -1;
     prevPose.valid = false;
     sim.freeplayAction(actionId);
@@ -686,6 +781,18 @@ async function bootstrap(): Promise<void> {
   };
 
   const restoreOfflineFreePlay = () => {
+    replayManager.stop();
+    hud.updateReplayUI({
+      kind: 'none',
+      paused: false,
+      speed: 1,
+      cameraMode: replayManager.cameraMode,
+      currentTimeSec: 0,
+      durationSec: 0,
+      meta: null,
+    });
+    hud.clearChat();
+    lastOnlineGoalEvent = null;
     for (const r of remoteCarRenderers) {
       r.setVisible(false);
       r.setNameplate(null, 0);
@@ -693,16 +800,126 @@ async function bootstrap(): Promise<void> {
     hud.setOnlineGoalEvent(null);
     prevMatchPhase = 'lobby';
     prevCountdownNum = 0;
+    sim.setGameMode(labState.gameMode);
     sim.clearCars();
     sim.addCar(0, labState.carBodyIndex);
     sim.setLocalSlot(0);
     sim.setCarsFrozen(false);
-    sim.setInfiniteBoost(labState.infiniteBoost);
+    sim.setInfiniteBoost(labState.gameMode === 'heatseeker' ? true : labState.infiniteBoost);
     sim.setDodgeDeadzone(labState.input.dodgeDeadzone);
     sim.setSensitivities(labState.input.steerSensitivity, labState.input.aerialSensitivity);
     carRenderer.setPaintPreset(labState.carPaintIndex);
     carRenderer.setVisible(true);
+    ensureArenaMode(labState.gameMode);
+    replayManager.clearRing();
     resetFreePlay(5);
+  };
+
+  const openReplayTheater = () => {
+    if (online?.isInMatch) return;
+    if (drawer.isOpen) drawer.setOpen(false);
+    if (onlineModal.isOpen) onlineModal.setOpen(false);
+    const title = `${labState.gameMode.toUpperCase()} Free Play Replay`;
+    if (replayManager.startTheaterFromBuffer(title, 0)) {
+      cameraController.resetDirector();
+      vfxManager.clearTrails();
+      syncControlsLock();
+    }
+  };
+
+  const exitReplay = () => {
+    if (!replayManager.isPlaying) return;
+    const prevKind = replayManager.kind;
+    if (prevKind === 'goal_instant' && online?.isInMatch) {
+      online.skipGoalReplay();
+      return;
+    }
+    replayManager.stop();
+    hud.updateReplayUI({
+      kind: 'none',
+      paused: false,
+      speed: 1,
+      cameraMode: replayManager.cameraMode,
+      currentTimeSec: 0,
+      durationSec: 0,
+      meta: null,
+    });
+    if (prevKind === 'goal_instant') {
+      resetFreePlay(5);
+    } else {
+      ensureArenaMode(sim.state.gameMode);
+      if (sim.state.gameMode === 'dropshot') {
+        arenaRenderer.updateDropshotTiles(sim.state.dropshotTiles);
+      }
+      for (const r of remoteCarRenderers) r.setVisible(false);
+      carRenderer.setPaintPreset(labState.carPaintIndex);
+      cameraController.snapToState(sim.state, camera);
+      syncControlsLock();
+    }
+  };
+
+  const skipOrExitGoalReplay = () => {
+    if (replayManager.kind !== 'goal_instant') return;
+    if (online?.isInMatch) {
+      online.skipGoalReplay();
+    } else {
+      exitReplay();
+    }
+  };
+
+  const saveReplayFile = () => {
+    const file = replayManager.exportCurrentOrRecentReplay();
+    if (!file) return;
+    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    a.href = url;
+    a.download = `rl-replay-${file.meta.gameMode}-${stamp}.rlreplay.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const replayFileInput = document.createElement('input');
+  replayFileInput.type = 'file';
+  replayFileInput.accept = '.json,.rlreplay.json,application/json';
+  replayFileInput.style.display = 'none';
+  document.body.appendChild(replayFileInput);
+  replayFileInput.addEventListener('change', () => {
+    const f = replayFileInput.files?.[0];
+    replayFileInput.value = '';
+    if (!f) return;
+    f.text()
+      .then((txt) => {
+        const parsed = JSON.parse(txt) as SerializedReplayFile;
+        if (replayManager.startTheaterFromFile(parsed)) {
+          if (drawer.isOpen) drawer.setOpen(false);
+          if (onlineModal.isOpen) onlineModal.setOpen(false);
+          cameraController.resetDirector();
+          vfxManager.clearTrails();
+          syncControlsLock();
+        }
+      })
+      .catch(() => {});
+  });
+
+  const loadReplayFile = () => {
+    if (online?.isInMatch) return;
+    replayFileInput.click();
+  };
+
+  const cycleReplayCamera = () => {
+    const order: ReplayCameraMode[] = ['director', 'ball_cam', 'car_cam'];
+    const idx = order.indexOf(replayManager.cameraMode);
+    replayManager.cameraMode = order[(idx + 1) % order.length];
+    if (replayManager.cameraMode === 'director') {
+      cameraController.resetDirector();
+    } else {
+      cameraController.setBallCam(replayManager.cameraMode === 'ball_cam');
+      cameraController.snapToState(replayManager.replaySnapshot, camera);
+    }
   };
 
   const setDrawerOpen = (open: boolean) => {
@@ -718,6 +935,14 @@ async function bootstrap(): Promise<void> {
   };
 
   const toggleDrawer = () => {
+    if (hud.isChatInputFocused()) {
+      hud.closeChatInput();
+      return;
+    }
+    if (replayManager.kind === 'theater') {
+      exitReplay();
+      return;
+    }
     if (onlineModal.isOpen) {
       setOnlineModalOpen(false);
       return;
@@ -728,7 +953,7 @@ async function bootstrap(): Promise<void> {
   const setInfiniteBoostMode = (infinite: boolean) => {
     if (online?.isInMatch) return;
     labState.infiniteBoost = infinite;
-    sim.setInfiniteBoost(infinite);
+    sim.setInfiniteBoost(labState.gameMode === 'heatseeker' ? true : infinite);
     drawer.syncInfiniteBoost(infinite);
     persistNow();
   };
@@ -742,12 +967,14 @@ async function bootstrap(): Promise<void> {
     aerialSens: labState.input.aerialSensitivity,
   });
 
-  const hud = new HudController(hudRoot, {
+  hud = new HudController(hudRoot, {
     onFreeplayAction: triggerFreeplayAction,
     onReset: () => resetFreePlay(5),
     onToggleBallCam: () => cameraController.toggleBallCam(),
     onToggleInfiniteBoost: () => setInfiniteBoostMode(!labState.infiniteBoost),
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
+    onToggleTheme: () => applyMapTheme(labState.mapTheme === 'day' ? 'night' : 'day'),
+    onOpenReplayTheater: openReplayTheater,
     onToggleDrawer: toggleDrawer,
     onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
     onRematch: () => online.rematch(),
@@ -759,22 +986,70 @@ async function bootstrap(): Promise<void> {
       online.disconnect();
       setOnlineModalOpen(false);
     },
+    onSendChat: (text, isQuick) => online.sendChat(text, isQuick),
+    onChatFocusChange: () => syncControlsLock(),
+    onSkipGoalReplay: skipOrExitGoalReplay,
+    onReplayTogglePause: () => {
+      if (replayManager.kind === 'theater') {
+        replayManager.paused = !replayManager.paused;
+      }
+    },
+    onReplaySeek: (timeSec) => replayManager.seek(timeSec),
+    onReplaySetSpeed: (speed) => {
+      replayManager.speed = speed;
+    },
+    onReplayCycleCamera: cycleReplayCamera,
+    onReplaySave: saveReplayFile,
+    onReplayLoad: loadReplayFile,
+    onReplayExit: exitReplay,
   });
   hud.setTelemetryVisible(labState.showTelemetry);
   hud.updateKeybindHints(labState.keybinds);
+  hud.syncThemeButton(labState.mapTheme);
 
   online = new OnlineManager(sim, {
     onRoomState: (state) => {
       onlineModal.setRoomState(state);
       if (state) {
+        const roomMode: GameModeId = state.gameMode ?? 'soccar';
+        if (state.phase !== 'lobby') {
+          ensureArenaMode(roomMode);
+        }
         const myP = state.players.find((p) => p.id === state.yourId);
         if (myP && (state.phase === 'countdown' || state.phase === 'playing')) {
           carRenderer.setPaintPreset(myP.paintIndex);
+        }
+        if (state.phase === 'goal_replay' && prevMatchPhase !== 'goal_replay') {
+          const ev = lastOnlineGoalEvent;
+          const ok = replayManager.captureGoalClip({
+            title: 'Goal Replay',
+            scorerName: ev?.scorerName || state.lastScorerName || 'PLAYER',
+            speedKmh: ev?.speedKmh ?? sim.state.goalSpeedKmh,
+            scoringTeam: ev?.scoringTeam ?? state.lastScorerTeam,
+            focusSlot: ev?.scorerSlot ?? -1,
+            gameMode: roomMode,
+          });
+          if (ok && replayManager.startGoalReplay()) {
+            cameraController.resetDirector();
+            vfxManager.clearTrails();
+          }
+        } else if (state.phase !== 'goal_replay' && replayManager.kind === 'goal_instant') {
+          replayManager.stop();
+          hud.updateReplayUI({
+            kind: 'none',
+            paused: false,
+            speed: 1,
+            cameraMode: replayManager.cameraMode,
+            currentTimeSec: 0,
+            durationSec: 0,
+            meta: null,
+          });
         }
         if (state.phase === 'countdown' && prevMatchPhase !== 'countdown') {
           prevGoalTeam = -1;
           prevCountdownNum = 4;
           hud.setOnlineGoalEvent(null);
+          lastOnlineGoalEvent = null;
           vfxManager.clearTrails();
           ballRenderer.update(sim.state, 0);
           cameraController.snapToState(sim.state, camera);
@@ -786,6 +1061,7 @@ async function bootstrap(): Promise<void> {
     onQueueStatus: (q) => onlineModal.setQueueStatus(q),
     onStatusChange: (msg, isErr) => onlineModal.setStatus(msg, isErr),
     onGoalEvent: (ev) => {
+      lastOnlineGoalEvent = ev;
       hud.setOnlineGoalEvent(ev);
     },
     onDemoEvent: (ev) => {
@@ -794,21 +1070,25 @@ async function bootstrap(): Promise<void> {
       sound.playDemoBoom();
       cameraController.triggerShake(5.5);
     },
+    onChatMessage: (msg) => {
+      hud.pushChatMessage(msg);
+    },
     onDisconnect: () => {
       restoreOfflineFreePlay();
     },
   });
 
   onlineModal = new OnlineModal(onlineRoot, {
-    onCreateAzure: (fmt, name, pref) => void online.createAzureRoom(fmt, getLocalProfile(name), pref),
+    onCreateAzure: (fmt, mode, name, pref) => void online.createAzureRoom(fmt, getLocalProfile(name), pref, mode),
     onJoinAzure: (code, name, pref) => void online.joinAzureRoom(code, getLocalProfile(name), pref),
     onRefreshAzureRooms: () => online.listAzureRooms(),
-    onWsCreateRoom: (url, fmt, name) => online.connectWsCreateRoom(url, fmt, getLocalProfile(name)),
+    onWsCreateRoom: (url, fmt, mode, name) => online.connectWsCreateRoom(url, fmt, getLocalProfile(name), mode),
     onWsJoinRoom: (url, code, name) => online.connectWsJoinRoom(url, code, getLocalProfile(name)),
     onWsQuickMatch: (url, fmt, name) => online.connectWsQuickMatch(url, fmt, getLocalProfile(name)),
     onCancelQueue: () => online.cancelQueue(),
     onSwitchTeam: (team) => online.switchTeam(team),
     onSetFormat: (fmt) => online.setFormat(fmt),
+    onSetGameMode: (mode) => online.setGameMode(mode),
     onStartMatch: () => online.startMatch(),
     onRematch: () => online.rematch(),
     onReturnLobby: () => online.returnToLobby(),
@@ -849,6 +1129,14 @@ async function bootstrap(): Promise<void> {
       applyGraphicsQuality(q);
       persistNow();
     },
+    onMapThemeChange: (theme) => applyMapTheme(theme),
+    onGameModeChange: (mode) => applyGameMode(mode),
+    onAutoGoalReplayChange: (val) => {
+      labState.autoGoalReplay = val;
+      persistNow();
+    },
+    onOpenReplayTheater: openReplayTheater,
+    onLoadReplayFile: loadReplayFile,
     onInfiniteBoostChange: (val) => setInfiniteBoostMode(val),
     onTimeScaleChange: (scale) => {
       timeScale = scale;
@@ -896,6 +1184,46 @@ async function bootstrap(): Promise<void> {
     onClose: () => setDrawerOpen(false),
   });
 
+  // Apply persisted settings to engine, renderer, lighting, mode, camera, and audio
+  applyMapTheme(labState.mapTheme, false);
+  applyGraphicsQuality(labState.graphicsQuality);
+  cameraController.settings = { ...labState.camera };
+  if (labState.gameMode !== 'soccar') {
+    sim.setGameMode(labState.gameMode);
+    ensureArenaMode(labState.gameMode);
+  }
+  if (labState.carBodyIndex !== 0) sim.setCarBody(labState.carBodyIndex);
+  if (labState.carPaintIndex !== 0) carRenderer.setPaintPreset(labState.carPaintIndex);
+  sim.setInfiniteBoost(labState.gameMode === 'heatseeker' ? true : labState.infiniteBoost);
+  sim.setDodgeDeadzone(labState.input.dodgeDeadzone);
+  sim.setSensitivities(labState.input.steerSensitivity, labState.input.aerialSensitivity);
+  sound.enabled = labState.soundEnabled;
+
+  // Global keyboard shortcuts for Online Chat (T / Enter) & Replay Skip / Pause (Space)
+  window.addEventListener('keydown', (e) => {
+    if (input.isCapturing || hud.isChatInputFocused()) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+      return;
+    }
+    if (!drawer.isOpen && !onlineModal.isOpen) {
+      if ((e.code === 'KeyT' || e.code === 'Enter') && online.isOnline) {
+        e.preventDefault();
+        hud.openChatInput();
+        return;
+      }
+      if (e.code === 'Space' && replayManager.kind === 'goal_instant') {
+        e.preventDefault();
+        skipOrExitGoalReplay();
+        return;
+      }
+      if (e.code === 'Space' && replayManager.kind === 'theater') {
+        e.preventDefault();
+        replayManager.paused = !replayManager.paused;
+        return;
+      }
+    }
+  });
+
   // Auto-open Online Lobby if launched via a friend's ?room=XXXXXX invite link!
   const urlParams = new URLSearchParams(window.location.search);
   const inviteRoom = urlParams.get('room');
@@ -910,6 +1238,9 @@ async function bootstrap(): Promise<void> {
   carRenderer.update(sim.state, cameraController.ballCam, 0, false);
   ballRenderer.update(sim.state, 0);
   arenaRenderer.updateBoostPads(sim.state.boostPads, 0);
+  if (sim.state.gameMode === 'dropshot') {
+    arenaRenderer.updateDropshotTiles(sim.state.dropshotTiles);
+  }
 
   // Fade out loading screen
   loadingOverlay.classList.add('fade-out');
@@ -944,6 +1275,9 @@ async function bootstrap(): Promise<void> {
     ready: true,
     snapshot: () => ({
       tickCount: sim.state.tickCount,
+      gameMode: sim.state.gameMode,
+      mapTheme: labState.mapTheme,
+      carBodyIndex: sim.state.carBodyIndex,
       carPosRL: [...sim.state.carPosRL],
       carVelRL: [...sim.state.carVelRL],
       carAngVelRL: [...sim.state.carAngVelRL],
@@ -974,7 +1308,38 @@ async function bootstrap(): Promise<void> {
       postGoalTicks: sim.state.postGoalTicks,
       postGoalTimeDilation: sim.state.postGoalTimeDilation,
       groundNormalRL: [...sim.state.groundNormalRL],
+      hsTargetSpeed: sim.state.hsTargetSpeed,
+      hsTargetDir: sim.state.hsTargetDir,
+      dsChargeLevel: sim.state.dsChargeLevel,
+      dsTargetDir: sim.state.dsTargetDir,
+      ballRadius: sim.state.ballRadius,
+      dropshotTiles: Array.from(sim.state.dropshotTiles),
     }),
+    setBody: (idx: number) => {
+      labState.carBodyIndex = idx;
+      sim.setCarBody(idx);
+      online.updateLocalProfile({ bodyIndex: idx });
+      carRenderer.update(sim.state, cameraController.ballCam, 0, false);
+    },
+    setPaint: (idx: number) => {
+      labState.carPaintIndex = idx;
+      carRenderer.setPaintPreset(idx);
+      online.updateLocalProfile({ paintIndex: idx });
+    },
+    setTheme: (theme: MapLightingTheme) => applyMapTheme(theme, false),
+    setMode: (mode: GameModeId) => applyGameMode(mode, false),
+    getActiveShockwaves: () => vfxManager.getActiveShockwaveCount(),
+    getReplayState: () => ({
+      kind: replayManager.kind,
+      paused: replayManager.paused,
+      speed: replayManager.speed,
+      cameraMode: replayManager.cameraMode,
+      currentTimeSec: replayManager.currentTimeSec,
+      durationSec: replayManager.durationSec,
+      recordedDurationSec: replayManager.recordedDurationSec,
+    }),
+    openReplay: () => openReplayTheater(),
+    exitReplay: () => exitReplay(),
     getBinds: () => cloneKeybinds(labState.keybinds),
     setBinds: (kb: KeybindMap) => {
       labState.keybinds = cloneKeybinds(kb);
@@ -1035,13 +1400,17 @@ async function bootstrap(): Promise<void> {
       }),
       openModal: () => setOnlineModalOpen(true),
       closeModal: () => setOnlineModalOpen(false),
-      createAzure: (fmt: '1v1' | '2v2' | '3v3', name: string, pref: 'auto' | 'relay' = 'auto') =>
-        online.createAzureRoom(fmt, getLocalProfile(name), pref),
+      createAzure: (
+        fmt: '1v1' | '2v2' | '3v3',
+        name: string,
+        pref: 'auto' | 'relay' = 'auto',
+        mode: GameModeId = 'soccar'
+      ) => online.createAzureRoom(fmt, getLocalProfile(name), pref, mode),
       joinAzure: (code: string, name: string, pref: 'auto' | 'relay' = 'auto') =>
         online.joinAzureRoom(code, getLocalProfile(name), pref),
       listAzureRooms: () => online.listAzureRooms(),
-      connectWsCreate: (url: string, fmt: '1v1' | '2v2' | '3v3', name: string) =>
-        online.connectWsCreateRoom(url, fmt, getLocalProfile(name)),
+      connectWsCreate: (url: string, fmt: '1v1' | '2v2' | '3v3', name: string, mode: GameModeId = 'soccar') =>
+        online.connectWsCreateRoom(url, fmt, getLocalProfile(name), mode),
       connectWsJoin: (url: string, code: string, name: string) =>
         online.connectWsJoinRoom(url, code, getLocalProfile(name)),
       connectWsQuickMatch: (url: string, fmt: '1v1' | '2v2' | '3v3', name: string) =>
@@ -1050,6 +1419,9 @@ async function bootstrap(): Promise<void> {
         online.createP2PRoom(fmt, getLocalProfile(name), sigUrl),
       joinP2P: (code: string, name: string, sigUrl?: string) =>
         online.joinP2PRoom(code, getLocalProfile(name), sigUrl),
+      setGameMode: (mode: GameModeId) => online.setGameMode(mode),
+      sendChat: (text: string, isQuick = false) => online.sendChat(text, isQuick),
+      skipReplay: () => online.skipGoalReplay(),
       startMatch: () => online.startMatch(),
       disconnect: () => online.disconnect(),
     },
@@ -1102,9 +1474,10 @@ async function bootstrap(): Promise<void> {
     const isOnlineActive = online.isOnline && online.roomState !== null;
     const isOnlineMatch = online.isInMatch;
     const isRemoteClient = online.mode === 'p2p_guest' || online.mode === 'ws_client';
+    const isReplayActive = replayManager.isPlaying;
     const effectiveTimeScale = isOnlineMatch ? 1.0 : timeScale;
     const slomo = sim.state.goalScoredTeam !== -1 ? sim.state.postGoalTimeDilation : 1.0;
-    const simPaused = !isOnlineMatch && (drawer.isOpen || onlineModal.isOpen);
+    const simPaused = !isOnlineMatch && (drawer.isOpen || onlineModal.isOpen || isReplayActive);
     const worldDt = simPaused ? 0 : rawDt * effectiveTimeScale * slomo;
 
     let usedLocalSim = false;
@@ -1146,7 +1519,7 @@ async function bootstrap(): Promise<void> {
       } else {
         prevSnap = online.tickRemoteClient(controls, input.airPitchSafetyActive, sim.state, now);
       }
-      recordStepJumpEvents();
+      if (!isReplayActive) recordStepJumpEvents();
       if (prevSnap && prevSnap.phase === 'countdown' && prevRemoteSnapPhase !== 'countdown') {
         vfxManager.clearTrails();
         ballRenderer.update(sim.state, 0);
@@ -1154,36 +1527,42 @@ async function bootstrap(): Promise<void> {
       }
       if (prevSnap) prevRemoteSnapPhase = prevSnap.phase;
     } else if (online.mode === 'p2p_host' && online.roomState && online.roomState.phase !== 'lobby') {
-      usedLocalSim = true;
-      // Authoritative WebRTC P2P Host: run 120Hz RocketSim match + broadcast 60Hz binary snapshots
-      accumulator += worldDt;
-      const maxStepsPerFrame = 10;
-      const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
-      if (steps > 0) {
-        if (input.hasJumpQueue()) {
-          for (let s = 0; s < steps; s++) {
-            if (s === steps - 1) capturePrevPose(sim.state);
-            const jOverride = input.shiftJumpTickOverride();
-            if (jOverride !== undefined) {
-              fillLatched(jOverride);
-              online.stepHostMatch(1, s === 0 ? rawDt : 0, latchedControls, input.airPitchSafetyActive, now);
-            } else {
-              online.stepHostMatch(1, s === 0 ? rawDt : 0, controls, input.airPitchSafetyActive, now);
-            }
-            recordStepJumpEvents();
-          }
-        } else {
-          if (steps > 1) {
-            online.stepHostMatch(steps - 1, rawDt, controls, input.airPitchSafetyActive, now);
-            recordStepJumpEvents();
-          }
-          capturePrevPose(sim.state);
-          online.stepHostMatch(1, steps === 1 ? rawDt : 0, controls, input.airPitchSafetyActive, now);
-          recordStepJumpEvents();
-        }
-        accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
+      const hostRealDt = Math.max(0, Math.min(frameSec, 0.35));
+      if (online.roomState.phase === 'goal_replay' || online.roomState.phase === 'countdown') {
+        // Keep countdown & goal_replay wall timers accurate even on low-FPS or backgrounded tabs
+        online.stepHostMatch(0, hostRealDt, controls, input.airPitchSafetyActive, now);
       } else {
-        online.stepHostMatch(0, rawDt, controls, input.airPitchSafetyActive, now);
+        usedLocalSim = true;
+        // Authoritative WebRTC P2P Host: run 120Hz RocketSim match + broadcast 60Hz binary snapshots
+        accumulator += worldDt;
+        const maxStepsPerFrame = 10;
+        const steps = Math.min(Math.floor(accumulator / RL_CONST.DT), maxStepsPerFrame);
+        if (steps > 0) {
+          if (input.hasJumpQueue()) {
+            for (let s = 0; s < steps; s++) {
+              if (s === steps - 1) capturePrevPose(sim.state);
+              const jOverride = input.shiftJumpTickOverride();
+              if (jOverride !== undefined) {
+                fillLatched(jOverride);
+                online.stepHostMatch(1, s === 0 ? rawDt : 0, latchedControls, input.airPitchSafetyActive, now);
+              } else {
+                online.stepHostMatch(1, s === 0 ? rawDt : 0, controls, input.airPitchSafetyActive, now);
+              }
+              recordStepJumpEvents();
+            }
+          } else {
+            if (steps > 1) {
+              online.stepHostMatch(steps - 1, rawDt, controls, input.airPitchSafetyActive, now);
+              recordStepJumpEvents();
+            }
+            capturePrevPose(sim.state);
+            online.stepHostMatch(1, steps === 1 ? rawDt : 0, controls, input.airPitchSafetyActive, now);
+            recordStepJumpEvents();
+          }
+          accumulator = steps === maxStepsPerFrame ? 0 : accumulator - steps * RL_CONST.DT;
+        } else {
+          online.stepHostMatch(0, rawDt, controls, input.airPitchSafetyActive, now);
+        }
       }
     } else if (!simPaused) {
       usedLocalSim = true;
@@ -1222,8 +1601,10 @@ async function bootstrap(): Promise<void> {
 
     const st = sim.state;
 
-    // Audio & VFX triggers on exact physics events (works identically in Free Play & Online!)
-    if (!simPaused) {
+    // Audio, VFX & 60Hz Replay Ring Buffer recording during live gameplay
+    if (!simPaused && !replayManager.isPlaying) {
+      replayManager.recordSample(st, rawDt, labState.carPaintIndex);
+
       if (st.lastBallHitTick > lastHitTickSeen) {
         lastHitTickSeen = st.lastBallHitTick;
         const extraSpd = Math.hypot(
@@ -1232,7 +1613,13 @@ async function bootstrap(): Promise<void> {
           st.lastBallHitExtraVel[2]
         );
         const intensity = Math.min(extraSpd / 1900, 1);
-        sound.playBallHit(intensity);
+        if (extraSpd >= 240) {
+          sound.playBallHit(intensity);
+        } else if (now - lastSoftHitAudioAt >= 260) {
+          // Gentle roof-dribble carry: quiet soft touch only, never machine-gun thuds
+          lastSoftHitAudioAt = now;
+          sound.playBallHit(0.05);
+        }
         vfxManager.triggerBallHit(st, intensity);
         if (intensity > 0.55) {
           cameraController.triggerShake(intensity * 6.5);
@@ -1290,90 +1677,223 @@ async function bootstrap(): Promise<void> {
         prevGoalTeam = -1;
       }
       if (!isOnlineMatch && st.goalScoredTeam !== -1 && st.postGoalTicks >= 360) {
-        resetFreePlay(5);
+        if (
+          labState.autoGoalReplay &&
+          replayManager.captureGoalClip({
+            title: 'Goal Replay',
+            scorerName: 'FREE PLAY',
+            speedKmh: st.goalSpeedKmh,
+            scoringTeam: st.goalScoredTeam === 1 ? 0 : 1,
+            focusSlot: 0,
+            gameMode: st.gameMode,
+          }) &&
+          replayManager.startGoalReplay()
+        ) {
+          cameraController.resetDirector();
+          vfxManager.clearTrails();
+          syncControlsLock();
+        } else {
+          resetFreePlay(5);
+        }
       }
     }
     const simMs = performance.now() - tSim0;
 
-    // Interpolate pose between prevTick and currTick for butter-smooth 60/75/120/144Hz flips!
-    const alpha = usedLocalSim && !simPaused ? Math.min(1, Math.max(0, accumulator / RL_CONST.DT)) : 1.0;
-    const renderSt = usedLocalSim ? buildInterpolatedRenderState(st, alpha) : st;
-
-    const isBraking =
-      controls.throttle < -0.05 && (st.forwardSpeedUU > 30 || controls.throttle < -0.5);
-
-    const tRen0 = performance.now();
-    carRenderer.update(renderSt, cameraController.ballCam, worldDt, isBraking);
-
-    // Update remote multiplayer cars + floating 3D team nameplates (zero overhead in Free Play!)
-    const localSlot = isOnlineActive ? (online.roomState?.yourSlot ?? 0) : 0;
-    let remoteUsed = 0;
-    if (isOnlineActive && online.roomState && online.roomState.phase !== 'lobby' && st.carCount > 1) {
-      for (let i = 0; i < st.carCount; i++) {
-        const c = st.cars[i];
-        if (c.slot === localSlot) continue;
-        const r = ensureRemoteCarRenderer(remoteUsed++);
-        const player = online.roomState.players.find((p) => p.slot === c.slot);
-        const paint = player?.paintIndex ?? (c.team === 0 ? 0 : 1);
-        r.setPaintPreset(paint);
-        r.setVisible(true);
-        r.setNameplate(player?.name ?? `P${c.slot + 1}`, c.team);
-        r.updateFromMultiCar(c, worldDt);
-        vfxManager.emitRemoteBoost(r, c.isBoosting && !c.isDemoed, worldDt);
+    // Advance active Instant Goal Replay or Interactive Replay Theater playback
+    let activeReplayFinished = false;
+    if (replayManager.isPlaying) {
+      sound.setBoosting(false);
+      activeReplayFinished = replayManager.stepPlayback(rawDt);
+      if (activeReplayFinished && replayManager.kind === 'goal_instant' && !isOnlineMatch) {
+        replayManager.stop();
+        hud.updateReplayUI({
+          kind: 'none',
+          paused: false,
+          speed: 1,
+          cameraMode: replayManager.cameraMode,
+          currentTimeSec: 0,
+          durationSec: 0,
+          meta: null,
+        });
+        resetFreePlay(5);
       }
     }
-    for (let i = remoteUsed; i < remoteCarRenderers.length; i++) {
-      remoteCarRenderers[i].setVisible(false);
-    }
 
-    ballRenderer.update(renderSt, simPaused ? 0 : rawDt);
-    arenaRenderer.updateBoostPads(st.boostPads, worldDt);
-    vfxManager.update(renderSt, carRenderer, worldDt);
-
-    // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)
-    if (vfxManager.goalFlashIntensity > 0.05) {
-      fxLight.position.copy(vfxManager.goalFlashPos);
-      fxLight.color.setHex(vfxManager.goalFlashColor);
-      fxLight.distance = 4500;
-      fxLight.intensity = vfxManager.goalFlashIntensity;
-    } else if (st.isBoosting && !st.isDemoed) {
-      fxLight.position.copy(carRenderer.boostLightWorldPos);
-      fxLight.color.setHex(0xff8c1a);
-      fxLight.distance = 420;
-      fxLight.intensity = 3.6;
-    } else {
-      fxLight.intensity = 0;
-    }
-
-    // In High quality mode, center the tight shadow frustum between the car and ball
-    if (sunLight.castShadow) {
-      const mx = (carRenderer.group.position.x + ballRenderer.ballMesh.position.x) * 0.5;
-      const mz = (carRenderer.group.position.z + ballRenderer.ballMesh.position.z) * 0.5;
-      sunLight.target.position.set(mx, 0, mz);
-      sunLight.position.set(mx - 2200, 3400, mz - 2100);
-    }
-
-    // Camera follow & shake use dilated worldDt; camera swivel uses real rawDt (RL MR-6.6)
-    cameraController.update(
-      renderSt,
-      camera,
-      simPaused ? 0 : worldDt,
-      input.swivelX,
-      input.swivelY,
-      input.rearView,
-      simPaused ? 0 : rawDt
-    );
-
+    const tRen0 = performance.now();
     const clk = online.getLatestMatchClock();
-    hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, effectiveTimeScale * slomo, now, {
-      isOnline: isOnlineActive,
-      isHost: online.isHost,
-      roomState: online.roomState,
-      matchTimeSec: clk.matchTimeSec,
-      countdownSec: clk.countdownSec,
-      overtime: clk.overtime,
-      pingMs: online.pingMs,
-    });
+
+    if (replayManager.isPlaying) {
+      const repSt = replayManager.replaySnapshot;
+      const repDt = replayManager.paused ? 0 : rawDt * replayManager.speed;
+      ensureArenaMode(repSt.gameMode);
+
+      if (replayManager.justTriggeredGoalExplosionInReplay) {
+        vfxManager.triggerGoalExplosion(repSt);
+        sound.playGoal();
+      }
+
+      const focusSlot = replayManager.activeMeta?.focusSlot ?? (repSt.cars[0]?.slot ?? 0);
+      const focusCar = repSt.cars.find((c) => c.slot === focusSlot) ?? repSt.cars[0];
+      if (focusCar) {
+        carRenderer.setPaintPreset(focusCar.paintIndex);
+      }
+      carRenderer.update(repSt, replayManager.cameraMode === 'ball_cam', repDt, false);
+
+      let remoteUsed = 0;
+      for (let i = 0; i < repSt.carCount; i++) {
+        const c = repSt.cars[i];
+        if (focusCar && c.slot === focusCar.slot) continue;
+        const r = ensureRemoteCarRenderer(remoteUsed++);
+        r.setPaintPreset(c.paintIndex);
+        r.setVisible(true);
+        const player = online.roomState?.players.find((p) => p.slot === c.slot);
+        r.setNameplate(player?.name ?? null, c.team);
+        r.updateFromMultiCar(c, repDt);
+        vfxManager.emitRemoteBoost(r, c.isBoosting && !c.isDemoed, repDt);
+      }
+      for (let i = remoteUsed; i < remoteCarRenderers.length; i++) {
+        remoteCarRenderers[i].setVisible(false);
+      }
+
+      ballRenderer.update(repSt, repDt);
+      if (repSt.gameMode === 'dropshot') {
+        arenaRenderer.updateDropshotTiles(repSt.dropshotTiles);
+      } else {
+        arenaRenderer.updateBoostPads(repSt.boostPads, repDt);
+      }
+      vfxManager.update(repSt, carRenderer, repDt);
+
+      if (vfxManager.goalFlashIntensity > 0.05) {
+        fxLight.position.copy(vfxManager.goalFlashPos);
+        fxLight.color.setHex(vfxManager.goalFlashColor);
+        fxLight.distance = 4500;
+        fxLight.intensity = vfxManager.goalFlashIntensity;
+      } else {
+        fxLight.intensity = 0;
+      }
+
+      if (replayManager.cameraMode === 'director') {
+        cameraController.updateReplayDirector(repSt, camera, rawDt, focusCar?.slot ?? -1);
+      } else {
+        cameraController.setBallCam(replayManager.cameraMode === 'ball_cam');
+        cameraController.update(repSt, camera, repDt, 0, 0, false, rawDt);
+      }
+
+      hud.updateReplayUI({
+        kind: replayManager.kind,
+        paused: replayManager.paused,
+        speed: replayManager.speed,
+        cameraMode: replayManager.cameraMode,
+        currentTimeSec: replayManager.currentTimeSec,
+        durationSec: replayManager.durationSec,
+        meta: replayManager.activeMeta,
+        skipCount: online.roomState?.replaySkipCount,
+        skipNeeded: online.roomState?.replaySkipNeeded,
+      });
+
+      hud.update(repSt, replayManager.cameraMode === 'ball_cam', input.gamepadConnected, smoothFps, replayManager.speed, now, {
+        isOnline: isOnlineActive,
+        isHost: online.isHost,
+        roomState: online.roomState,
+        matchTimeSec: clk.matchTimeSec,
+        countdownSec: clk.countdownSec,
+        overtime: clk.overtime,
+        pingMs: online.pingMs,
+      });
+    } else {
+      // Interpolate pose between prevTick and currTick for butter-smooth 60/75/120/144Hz flips!
+      const alpha = usedLocalSim && !simPaused ? Math.min(1, Math.max(0, accumulator / RL_CONST.DT)) : 1.0;
+      const renderSt = usedLocalSim ? buildInterpolatedRenderState(st, alpha) : st;
+      ensureArenaMode(renderSt.gameMode);
+
+      const isBraking =
+        controls.throttle < -0.05 && (st.forwardSpeedUU > 30 || controls.throttle < -0.5);
+
+      carRenderer.update(renderSt, cameraController.ballCam, worldDt, isBraking);
+
+      // Update remote multiplayer cars + floating 3D team nameplates (zero overhead in Free Play!)
+      const localSlot = isOnlineActive ? (online.roomState?.yourSlot ?? 0) : 0;
+      let remoteUsed = 0;
+      if (isOnlineActive && online.roomState && online.roomState.phase !== 'lobby' && st.carCount > 1) {
+        for (let i = 0; i < st.carCount; i++) {
+          const c = st.cars[i];
+          if (c.slot === localSlot) continue;
+          const r = ensureRemoteCarRenderer(remoteUsed++);
+          const player = online.roomState.players.find((p) => p.slot === c.slot);
+          const paint = player?.paintIndex ?? (c.team === 0 ? 0 : 1);
+          r.setPaintPreset(paint);
+          r.setVisible(true);
+          r.setNameplate(player?.name ?? `P${c.slot + 1}`, c.team);
+          r.updateFromMultiCar(c, worldDt);
+          vfxManager.emitRemoteBoost(r, c.isBoosting && !c.isDemoed, worldDt);
+        }
+      }
+      for (let i = remoteUsed; i < remoteCarRenderers.length; i++) {
+        remoteCarRenderers[i].setVisible(false);
+      }
+
+      ballRenderer.update(renderSt, simPaused ? 0 : rawDt);
+      if (renderSt.gameMode === 'dropshot') {
+        arenaRenderer.updateDropshotTiles(renderSt.dropshotTiles);
+      } else {
+        arenaRenderer.updateBoostPads(st.boostPads, worldDt);
+      }
+      vfxManager.update(renderSt, carRenderer, worldDt);
+
+      // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)
+      if (vfxManager.goalFlashIntensity > 0.05) {
+        fxLight.position.copy(vfxManager.goalFlashPos);
+        fxLight.color.setHex(vfxManager.goalFlashColor);
+        fxLight.distance = 4500;
+        fxLight.intensity = vfxManager.goalFlashIntensity;
+      } else if (st.isBoosting && !st.isDemoed) {
+        fxLight.position.copy(carRenderer.boostLightWorldPos);
+        fxLight.color.setHex(0xff8c1a);
+        fxLight.distance = 420;
+        fxLight.intensity = 3.6;
+      } else {
+        fxLight.intensity = 0;
+      }
+
+      // In High quality mode, center the tight shadow frustum between the car and ball
+      if (sunLight.castShadow) {
+        const mx = (carRenderer.group.position.x + ballRenderer.ballMesh.position.x) * 0.5;
+        const mz = (carRenderer.group.position.z + ballRenderer.ballMesh.position.z) * 0.5;
+        sunLight.target.position.set(mx, 0, mz);
+        sunLight.position.set(mx - 2200, 3400, mz - 2100);
+      }
+
+      // Camera follow & shake use dilated worldDt; camera swivel uses real rawDt (RL MR-6.6)
+      cameraController.update(
+        renderSt,
+        camera,
+        simPaused ? 0 : worldDt,
+        input.swivelX,
+        input.swivelY,
+        input.rearView,
+        simPaused ? 0 : rawDt
+      );
+
+      hud.updateReplayUI({
+        kind: 'none',
+        paused: false,
+        speed: 1,
+        cameraMode: replayManager.cameraMode,
+        currentTimeSec: 0,
+        durationSec: 0,
+        meta: null,
+      });
+
+      hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, effectiveTimeScale * slomo, now, {
+        isOnline: isOnlineActive,
+        isHost: online.isHost,
+        roomState: online.roomState,
+        matchTimeSec: clk.matchTimeSec,
+        countdownSec: clk.countdownSec,
+        overtime: clk.overtime,
+        pingMs: online.pingMs,
+      });
+    }
 
     renderer.render(scene, camera);
     perfStats.calls = renderer.info.render.calls;

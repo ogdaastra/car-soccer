@@ -399,7 +399,7 @@ void AddGoalMesh(MeshBuilder& mb, float signY, uint8_t tag) {
             float a1 = -0.5f * PI + 0.5f * PI * (static_cast<float>(i + 1) / COR_SEGS);
             V3 p0 = {xInner + GOAL_CORNER_R * std::cos(a0), yFront, GOAL_CORNER_R + GOAL_CORNER_R * std::sin(a0)};
             V3 p1 = {xInner + GOAL_CORNER_R * std::cos(a1), yFront, GOAL_CORNER_R + GOAL_CORNER_R * std::sin(a1)};
-            mb.AddTri(brCorner, p0, p1, backNormal, 1);
+            mb.AddTri(brCorner, p0, p1, backNormal, 5);
         }
 
         V3 blCorner = {-GOAL_HALF_W, yFront, 0.0f};
@@ -408,7 +408,7 @@ void AddGoalMesh(MeshBuilder& mb, float signY, uint8_t tag) {
             float a1 = PI + 0.5f * PI * (static_cast<float>(i + 1) / COR_SEGS);
             V3 p0 = {-xInner + GOAL_CORNER_R * std::cos(a0), yFront, GOAL_CORNER_R + GOAL_CORNER_R * std::sin(a0)};
             V3 p1 = {-xInner + GOAL_CORNER_R * std::cos(a1), yFront, GOAL_CORNER_R + GOAL_CORNER_R * std::sin(a1)};
-            mb.AddTri(blCorner, p0, p1, backNormal, 1);
+            mb.AddTri(blCorner, p0, p1, backNormal, 5);
         }
     }
 
@@ -492,6 +492,57 @@ void AddGoalMesh(MeshBuilder& mb, float signY, uint8_t tag) {
     }
 }
 
+// Helper to serialize selected tags of an ArenaMeshData into RocketSim's .cmf format
+std::vector<uint8_t> SerializeCMFByTagFilter(const ArenaMeshData& meshData, bool skipFloor, bool skipCeiling) {
+    const size_t totalTris = meshData.indices.size() / 3;
+    std::vector<int32_t> triIndices;
+    triIndices.reserve(meshData.indices.size());
+
+    std::vector<int32_t> vertRemap(meshData.verticesUU.size() / 3, -1);
+    std::vector<float> compactVertsBT;
+    compactVertsBT.reserve(meshData.verticesUU.size());
+
+    for (size_t t = 0; t < totalTris; ++t) {
+        uint8_t tag = meshData.surfaceTags[t];
+        if (skipFloor && tag == 0) continue;
+        if (skipCeiling && tag == 2) continue;
+
+        for (int k = 0; k < 3; ++k) {
+            uint32_t origIdx = meshData.indices[t * 3 + k];
+            int32_t newIdx = vertRemap[origIdx];
+            if (newIdx == -1) {
+                newIdx = static_cast<int32_t>(compactVertsBT.size() / 3);
+                vertRemap[origIdx] = newIdx;
+                compactVertsBT.push_back(meshData.verticesUU[origIdx * 3 + 0] * UU_TO_BT);
+                compactVertsBT.push_back(meshData.verticesUU[origIdx * 3 + 1] * UU_TO_BT);
+                compactVertsBT.push_back(meshData.verticesUU[origIdx * 3 + 2] * UU_TO_BT);
+            }
+            triIndices.push_back(newIdx);
+        }
+    }
+
+    const int32_t numTris = static_cast<int32_t>(triIndices.size() / 3);
+    const int32_t numVerts = static_cast<int32_t>(compactVertsBT.size() / 3);
+
+    const size_t totalBytes =
+        sizeof(int32_t) * 2 +
+        sizeof(int32_t) * triIndices.size() +
+        sizeof(float) * compactVertsBT.size();
+
+    std::vector<uint8_t> buf(totalBytes);
+    uint8_t* ptr = buf.data();
+
+    std::memcpy(ptr, &numTris, sizeof(int32_t));
+    ptr += sizeof(int32_t);
+    std::memcpy(ptr, &numVerts, sizeof(int32_t));
+    ptr += sizeof(int32_t);
+    std::memcpy(ptr, triIndices.data(), sizeof(int32_t) * triIndices.size());
+    ptr += sizeof(int32_t) * triIndices.size();
+    std::memcpy(ptr, compactVertsBT.data(), sizeof(float) * compactVertsBT.size());
+
+    return buf;
+}
+
 } // namespace
 
 ArenaMeshData BuildSoccarArenaMesh() {
@@ -534,7 +585,10 @@ ArenaMeshData BuildSoccarArenaMesh() {
             V3 n3 = EvalProfileNormal(s1, r + 1);
             V3 avgN = (n0 + n1 + n2 + n3) * 0.25f;
 
-            mb.AddQuad(a, b, c, d, avgN, 1);
+            // Tag 5 = opaque curved lower lip where wall meets the pitch (0..rBot);
+            // Tag 1 = translucent upper wall glass + top ceiling cove.
+            uint8_t quadTag = (r < BOT_SEGS) ? 5 : 1;
+            mb.AddQuad(a, b, c, d, avgN, quadTag);
         }
     }
 
@@ -560,66 +614,264 @@ ArenaMeshData BuildSoccarArenaMesh() {
     return std::move(mb.out);
 }
 
-std::vector<uint8_t> BuildSoccarCMFBuffer(const ArenaMeshData& meshData) {
-    // RocketSim's Arena::_SetupArenaCollisionShapes() already adds infinite btStaticPlaneShape
-    // for Floor (z=0), Ceiling (z=2048), and Side Walls (x=+/-4096).
-    // Including floor/ceiling triangles coplanar with those planes is unnecessary,
-    // so we serialize ONLY the walls, curved ramps, corners, backwalls, and goals (tags 1, 3, 4)
-    // in Bullet Units (UU * UU_TO_BT = UU / 50).
-    // Note: Keep the goal floor triangles? Actually floor plane z=0 extends into the goals too!
+ArenaMeshData BuildDropshotArenaMesh() {
+    // Core 707 Hexagonal Arena matching RocketSim's exact 140 breakable hex tiles:
+    //   ARENA_HEIGHT_DROPSHOT = 2024 UU
+    //   TILE_WIDTH_X = 766.43 UU, ROW_OFFSET_Y = 663.75 UU, TILE_OFFSET_Y = 127.368 UU
+    //   6 vertical hex walls at apothem = 4800 UU with smooth 620 UU corner fillets,
+    //   bottom cove R = 220 UU (tag 5 opaque lip), top cove R = 460 UU (tag 1), ceiling z = 2024 UU (tag 2),
+    //   solid outer floor apron between tile silhouette & cove (tag 5),
+    //   and solid center divider beam covering |y| <= 127.368 UU (tag 5).
+    constexpr float DS_HEIGHT = 2024.0f;
+    constexpr float DS_APOTHEM = 4800.0f;
+    constexpr float DS_R_BOT = 220.0f;
+    constexpr float DS_R_TOP = 460.0f;
+    constexpr float DS_R_CORNER = 620.0f;
+    constexpr float SQRT3 = 1.7320508075688772935f;
+    constexpr float R_HEX_WALL = DS_APOTHEM * 2.0f / SQRT3; // 5542.5626 UU
+    constexpr float C_DIST = R_HEX_WALL - DS_R_CORNER * 2.0f / SQRT3;
 
-    const size_t totalTris = meshData.indices.size() / 3;
-    std::vector<int32_t> triIndices;
-    triIndices.reserve(meshData.indices.size());
+    constexpr int CORNER_SEGS = 6; // even so step=3 hits exact ang=0 on corner 0
+    constexpr int EDGE_SEGS = 6;
 
-    // Remap used vertices compactly
-    std::vector<int32_t> vertRemap(meshData.verticesUU.size() / 3, -1);
-    std::vector<float> compactVertsBT;
-    compactVertsBT.reserve(meshData.verticesUU.size());
+    std::vector<Station> rawStations;
+    rawStations.reserve(6 * (CORNER_SEGS + EDGE_SEGS));
 
-    for (size_t t = 0; t < totalTris; ++t) {
-        uint8_t tag = meshData.surfaceTags[t];
-        if (tag == 0 || tag == 2) continue; // Floor and ceiling handled by exact btStaticPlaneShape
+    for (int k = 0; k < 6; ++k) {
+        float baseAng = k * (PI / 3.0f);
+        float cx = C_DIST * std::cos(baseAng);
+        float cy = C_DIST * std::sin(baseAng);
 
-        for (int k = 0; k < 3; ++k) {
-            uint32_t origIdx = meshData.indices[t * 3 + k];
-            int32_t newIdx = vertRemap[origIdx];
-            if (newIdx == -1) {
-                newIdx = static_cast<int32_t>(compactVertsBT.size() / 3);
-                vertRemap[origIdx] = newIdx;
-                compactVertsBT.push_back(meshData.verticesUU[origIdx * 3 + 0] * UU_TO_BT);
-                compactVertsBT.push_back(meshData.verticesUU[origIdx * 3 + 1] * UU_TO_BT);
-                compactVertsBT.push_back(meshData.verticesUU[origIdx * 3 + 2] * UU_TO_BT);
-            }
-            triIndices.push_back(newIdx);
+        float aStart = baseAng - (PI / 6.0f);
+        float aEnd = baseAng + (PI / 6.0f);
+
+        // Corner circular arc (steps 0 .. CORNER_SEGS)
+        for (int s = 0; s <= CORNER_SEGS; ++s) {
+            float t = static_cast<float>(s) / CORNER_SEGS;
+            float ang = aStart + (aEnd - aStart) * t;
+            float ca = std::cos(ang);
+            float sa = std::sin(ang);
+            rawStations.push_back({
+                cx + DS_R_CORNER * ca,
+                cy + DS_R_CORNER * sa,
+                -ca,
+                -sa,
+                DS_R_BOT,
+                false,
+            });
+        }
+
+        // Flat side edge from corner k end to corner (k+1) start (exclusive of endpoints)
+        int kNext = (k + 1) % 6;
+        float nextBaseAng = kNext * (PI / 3.0f);
+        float ncx = C_DIST * std::cos(nextBaseAng);
+        float ncy = C_DIST * std::sin(nextBaseAng);
+        float edgeOutAng = baseAng + (PI / 6.0f);
+        float ecx = std::cos(edgeOutAng);
+        float esy = std::sin(edgeOutAng);
+
+        float sx0 = cx + DS_R_CORNER * ecx;
+        float sy0 = cy + DS_R_CORNER * esy;
+        float sx1 = ncx + DS_R_CORNER * ecx;
+        float sy1 = ncy + DS_R_CORNER * esy;
+
+        for (int s = 1; s < EDGE_SEGS; ++s) {
+            float t = static_cast<float>(s) / EDGE_SEGS;
+            rawStations.push_back({
+                sx0 + (sx1 - sx0) * t,
+                sy0 + (sy1 - sy0) * t,
+                -ecx,
+                -esy,
+                DS_R_BOT,
+                false,
+            });
         }
     }
 
-    const int32_t numTris = static_cast<int32_t>(triIndices.size() / 3);
-    const int32_t numVerts = static_cast<int32_t>(compactVertsBT.size() / 3);
+    // Rotate rawStations so index 0 is the exact +X midpoint of corner 0 (angle = 0)
+    const size_t N = rawStations.size();
+    std::vector<Station> stations;
+    stations.reserve(N);
+    const size_t startShift = CORNER_SEGS / 2;
+    for (size_t i = 0; i < N; ++i) {
+        stations.push_back(rawStations[(i + startShift) % N]);
+    }
 
-    // CMF format (see CollisionMeshFile::ReadFromStream):
-    //   int32 numTris
-    //   int32 numVertices
-    //   Triangle[numTris] (3 x int32 each)
-    //   Vertex[numVertices] (3 x float each)
-    const size_t totalBytes =
-        sizeof(int32_t) * 2 +
-        sizeof(int32_t) * triIndices.size() +
-        sizeof(float) * compactVertsBT.size();
+    // Evaluate vertical profile for each Dropshot station
+    constexpr int DS_BOT_SEGS = 6;
+    constexpr int DS_TOP_SEGS = 6;
+    const int numRings = DS_BOT_SEGS + 1 + DS_TOP_SEGS + 1;
 
-    std::vector<uint8_t> buf(totalBytes);
-    uint8_t* ptr = buf.data();
+    std::vector<std::vector<V3>> profiles(N);
+    std::vector<std::vector<V3>> profNorms(N);
+    for (size_t i = 0; i < N; ++i) {
+        const Station& s = stations[i];
+        auto& pts = profiles[i];
+        auto& nms = profNorms[i];
+        pts.reserve(numRings);
+        nms.reserve(numRings);
 
-    std::memcpy(ptr, &numTris, sizeof(int32_t));
-    ptr += sizeof(int32_t);
-    std::memcpy(ptr, &numVerts, sizeof(int32_t));
-    ptr += sizeof(int32_t);
-    std::memcpy(ptr, triIndices.data(), sizeof(int32_t) * triIndices.size());
-    ptr += sizeof(int32_t) * triIndices.size();
-    std::memcpy(ptr, compactVertsBT.data(), sizeof(float) * compactVertsBT.size());
+        for (int r = 0; r <= DS_BOT_SEGS; ++r) {
+            float a = 0.5f * PI * (static_cast<float>(r) / DS_BOT_SEGS);
+            float d = DS_R_BOT * (1.0f - std::sin(a));
+            float z = DS_R_BOT * (1.0f - std::cos(a));
+            pts.push_back({s.x + s.nx * d, s.y + s.ny * d, z});
+            nms.push_back({s.nx * std::sin(a), s.ny * std::sin(a), std::cos(a)});
+        }
+        for (int r = 0; r <= DS_TOP_SEGS; ++r) {
+            float b = 0.5f * PI * (static_cast<float>(r) / DS_TOP_SEGS);
+            float d = DS_R_TOP * (1.0f - std::cos(b));
+            float z = (DS_HEIGHT - DS_R_TOP) + DS_R_TOP * std::sin(b);
+            pts.push_back({s.x + s.nx * d, s.y + s.ny * d, z});
+            nms.push_back({s.nx * std::cos(b), s.ny * std::cos(b), -std::sin(b)});
+        }
+    }
 
-    return buf;
+    MeshBuilder mb;
+    // 1. Sweep hexagonal walls + opaque bottom cove (tag 5) + glass upper wall & top cove (tag 1)
+    for (size_t i = 0; i < N; ++i) {
+        size_t j = (i + 1) % N;
+        for (int r = 0; r + 1 < numRings; ++r) {
+            V3 avgN = (profNorms[i][r] + profNorms[j][r] + profNorms[i][r + 1] + profNorms[j][r + 1]) * 0.25f;
+            uint8_t quadTag = (r < DS_BOT_SEGS) ? 5 : 1;
+            mb.AddQuad(profiles[i][r], profiles[j][r], profiles[j][r + 1], profiles[i][r + 1], avgN, quadTag);
+        }
+    }
+
+    // 2. Ceiling fan (tag 2)
+    V3 ceilCenter = {0.0f, 0.0f, DS_HEIGHT};
+    V3 downN = {0.0f, 0.0f, -1.0f};
+    for (size_t i = 0; i < N; ++i) {
+        size_t j = (i + 1) % N;
+        mb.AddTri(ceilCenter, profiles[j][numRings - 1], profiles[i][numRings - 1], downN, 2);
+    }
+
+    // 3. Build exact outer silhouette of the 140 Dropshot hex tiles (CCW starting at +X, y=0)
+    // Matches RLConst::Dropshot constants exactly!
+    constexpr float TILE_W = 7.6643f * 2.0f * 50.0f;         // 766.43 UU
+    constexpr float HALF_W = 7.6643f * 50.0f;                // 383.215 UU
+    constexpr float HEX_R = 8.85f * 50.0f;                   // 442.5 UU
+    constexpr float HEX_HALF_R = 4.425f * 50.0f;             // 221.25 UU
+    constexpr float ROW_DY = (8.85f + 4.425f) * 50.0f;       // 663.75 UU
+    constexpr float MID_Y = 2.54736f * 50.0f;                // 127.368 UU
+    constexpr float OUTER_MID_X = 6.5f * TILE_W;             // 4981.795 UU
+
+    auto rowCenterX = [](int r, int j) -> float {
+        int n = 13 - r;
+        return (-0.5f * (n - 1) + static_cast<float>(j)) * TILE_W;
+    };
+    auto rowCenterY = [](int r) -> float {
+        return MID_Y + static_cast<float>(r) * ROW_DY;
+    };
+
+    std::vector<V3> orangeHalf;
+    orangeHalf.push_back({OUTER_MID_X, 0.0f, 0.0f});
+    orangeHalf.push_back({OUTER_MID_X, MID_Y, 0.0f});
+    // Right diagonal (rows 0..6)
+    for (int r = 0; r <= 6; ++r) {
+        int lastJ = (13 - r) - 1;
+        float cx = rowCenterX(r, lastJ);
+        float cy = rowCenterY(r);
+        orangeHalf.push_back({cx + HALF_W, cy + HEX_HALF_R, 0.0f});
+        orangeHalf.push_back({cx, cy + HEX_R, 0.0f});
+    }
+    // Top flat edge (row 6, j = 6 down to 1)
+    {
+        float cy = rowCenterY(6);
+        for (int j = 6; j >= 1; --j) {
+            float cx = rowCenterX(6, j);
+            float cxPrev = rowCenterX(6, j - 1);
+            orangeHalf.push_back({cx - HALF_W, cy + HEX_HALF_R, 0.0f});
+            orangeHalf.push_back({cxPrev, cy + HEX_R, 0.0f});
+        }
+    }
+    // Left diagonal (rows 6 down to 0)
+    for (int r = 6; r >= 0; --r) {
+        float cx = rowCenterX(r, 0);
+        float cy = rowCenterY(r);
+        orangeHalf.push_back({cx - HALF_W, cy + HEX_HALF_R, 0.0f});
+        if (r > 0) {
+            float prevCx = rowCenterX(r - 1, 0);
+            float prevCy = rowCenterY(r - 1);
+            orangeHalf.push_back({prevCx, prevCy + HEX_R, 0.0f});
+        }
+    }
+    orangeHalf.push_back({-OUTER_MID_X, MID_Y, 0.0f});
+    orangeHalf.push_back({-OUTER_MID_X, 0.0f, 0.0f});
+
+    // Full CCW loop: orangeHalf (0..pi) + mirrored Blue half (pi..2*pi)
+    std::vector<V3> tileLoop = orangeHalf;
+    for (size_t i = orangeHalf.size() - 1; i-- > 1;) {
+        V3 p = orangeHalf[i];
+        tileLoop.push_back({p.x, -p.y, 0.0f});
+    }
+
+    auto angle0to2Pi = [](const V3& p) -> float {
+        float a = std::atan2(p.y, p.x);
+        if (a < 0.0f) a += 2.0f * PI;
+        return a;
+    };
+
+    const size_t Nf = N;
+    const size_t Nt = tileLoop.size();
+    std::vector<float> angF(Nf + 1);
+    std::vector<float> angT(Nt + 1);
+    angF[0] = 0.0f;
+    for (size_t i = 1; i < Nf; ++i) angF[i] = angle0to2Pi(profiles[i][0]);
+    angF[Nf] = 2.0f * PI;
+
+    angT[0] = 0.0f;
+    for (size_t i = 1; i < Nt; ++i) angT[i] = angle0to2Pi(tileLoop[i]);
+    angT[Nt] = 2.0f * PI;
+
+    // 4. Watertight angular zipper between outer hex floor ring and tile silhouette (tag 5)
+    V3 upN = {0.0f, 0.0f, 1.0f};
+    size_t fi = 0, ti = 0;
+    while (fi < Nf || ti < Nt) {
+        const V3& pf0 = profiles[fi % Nf][0];
+        const V3& pt0 = tileLoop[ti % Nt];
+        if (fi < Nf && (ti == Nt || angF[fi + 1] <= angT[ti + 1])) {
+            const V3& pf1 = profiles[(fi + 1) % Nf][0];
+            mb.AddTri(pf0, pf1, pt0, upN, 5);
+            ++fi;
+        } else {
+            const V3& pt1 = tileLoop[(ti + 1) % Nt];
+            mb.AddTri(pf0, pt1, pt0, upN, 5);
+            ++ti;
+        }
+    }
+
+    // 5. Solid unbreakable center divider beam spanning y in [-MID_Y, +MID_Y] (tag 5)
+    // Subdivide along X so collision triangles stay well-proportioned in Bullet BVH
+    constexpr int MID_SEG_X = 16;
+    for (int s = 0; s < MID_SEG_X; ++s) {
+        float x0 = -OUTER_MID_X + (2.0f * OUTER_MID_X) * (static_cast<float>(s) / MID_SEG_X);
+        float x1 = -OUTER_MID_X + (2.0f * OUTER_MID_X) * (static_cast<float>(s + 1) / MID_SEG_X);
+        mb.AddQuad(
+            {x0, -MID_Y, 0.0f},
+            {x1, -MID_Y, 0.0f},
+            {x1,  MID_Y, 0.0f},
+            {x0,  MID_Y, 0.0f},
+            upN,
+            5
+        );
+    }
+
+    return std::move(mb.out);
+}
+
+std::vector<uint8_t> BuildSoccarCMFBuffer(const ArenaMeshData& meshData) {
+    // RocketSim's Arena::_SetupArenaCollisionShapes() adds infinite btStaticPlaneShape
+    // for Floor (z=0), Ceiling (z=2048), and Side Walls (x=+/-4096).
+    // Serialize walls (1), opaque lower lip (5), and goals (3, 4); skip floor (0) and ceiling (2).
+    return SerializeCMFByTagFilter(meshData, true, true);
+}
+
+std::vector<uint8_t> BuildDropshotCMFBuffer(const ArenaMeshData& meshData) {
+    // In Dropshot, RocketSim adds btStaticPlaneShape for Ceiling (z=2024) and DROPSHOT_FLOOR (cars only),
+    // plus 140 btConvexHullShape tiles for the ball.
+    // Serialize all walls (1), opaque cove/apron/center divider (5); skip ceiling (2).
+    return SerializeCMFByTagFilter(meshData, false, true);
 }
 
 } // namespace CarSoccer

@@ -13,12 +13,33 @@ const PORT = Number(process.env.PORT || 8787);
 const MATCH_DURATION_SEC = 300;
 const COUNTDOWN_SEC = 3.0;
 const POST_GOAL_TICKS = 360;
+const GOAL_REPLAY_SEC = 6.5;
+const HEATSEEKER_WIN_GOALS = 7;
 const DT = 1 / 120;
 
 const BIN_TYPE_INPUT = 0x01;
 const BIN_TYPE_SNAPSHOT = 0x02;
-const PHASE_TO_ID = { lobby: 0, countdown: 1, playing: 2, goal_scored: 3, post_match: 4 };
+const PHASE_TO_ID = { lobby: 0, countdown: 1, playing: 2, goal_scored: 3, post_match: 4, goal_replay: 5 };
 const FORMAT_MAX_PER_TEAM = { '1v1': 1, '2v2': 2, '3v3': 3 };
+const DROPSHOT_PACKED_BYTES = 35;
+
+function sanitizeGameMode(raw) {
+  return raw === 'heatseeker' || raw === 'dropshot' ? raw : 'soccar';
+}
+
+function gameModeToInt(mode) {
+  if (mode === 'heatseeker') return 1;
+  if (mode === 'dropshot') return 2;
+  return 0;
+}
+
+function sanitizeChatText(raw) {
+  return String(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim()
+    .slice(0, 120);
+}
 
 function sanitizeName(raw) {
   const cleaned = String(raw || '').replace(/[^\w \-.]/g, '').trim().slice(0, 16);
@@ -91,14 +112,17 @@ const SNAP_HEADER_BYTES = 160;
 const SNAP_CAR_BYTES = 76;
 
 class MatchRoom {
-  constructor(roomCode, format, mod) {
+  constructor(roomCode, format, mod, gameMode = 'soccar') {
     this.roomCode = roomCode;
     this.format = format;
+    this.gameMode = sanitizeGameMode(gameMode);
     this.mod = mod;
     this.mod._sim_init();
+    this.mod._sim_set_game_mode?.(gameModeToInt(this.gameMode));
     this.statePtr = this.mod._sim_get_state_ptr() >> 2;
     this.multiCarPtr = this.mod._sim_get_multi_car_ptr() >> 2;
     this.multiCarStride = this.mod._sim_get_multi_car_stride();
+    this.dropshotTilesPtr = this.mod._sim_get_dropshot_tiles_ptr?.() || 0;
 
     this.phase = 'lobby';
     this.hostId = '';
@@ -114,6 +138,9 @@ class MatchRoom {
     this.isOwnGoal = false;
     this.kickoffCounter = 1;
     this.goalHandledForCurrent = false;
+    this.replayElapsedSec = 0;
+    this.replaySkipVotes = new Set();
+    this.chatSeq = 1;
     this.prevDemoed = [false, false, false, false, false, false];
     this.accumulator = 0;
     this.lastTickAt = performance.now();
@@ -135,12 +162,13 @@ class MatchRoom {
       name: sanitizeName(profile.name),
       team,
       slot: -1,
-      bodyIndex: Math.max(0, Math.min(5, Number(profile.bodyIndex) || 0)),
+      bodyIndex: Math.max(0, Math.min(6, Number(profile.bodyIndex) || 0)),
       paintIndex: team === 0 ? ((profile.paintIndex === 1 ? 0 : Number(profile.paintIndex) || 0)) : 1,
       isHost,
       goals: 0,
       demos: 0,
       pingMs: 0,
+      lastChatAtMs: 0,
       dodgeDeadzone: Math.max(0.1, Math.min(1.0, Number(profile.dodgeDeadzone) || 0.5)),
       steerSens: Math.max(1.0, Math.min(10.0, Number(profile.steerSens) || 1.3)),
       aerialSens: Math.max(1.0, Math.min(10.0, Number(profile.aerialSens) || 1.3)),
@@ -159,11 +187,16 @@ class MatchRoom {
     const idx = this.players.findIndex((p) => p.id === clientId);
     if (idx === -1) return;
     this.players.splice(idx, 1);
+    this.replaySkipVotes.delete(clientId);
     if (this.players.length === 0) return;
 
     if (this.hostId === clientId) {
       this.hostId = this.players[0].id;
       this.players[0].isHost = true;
+    }
+    if (this.phase === 'goal_replay' && this.replaySkipVotes.size >= this.players.length) {
+      this.finishGoalReplay();
+      return;
     }
     if (this.phase !== 'lobby' && this.phase !== 'post_match') {
       this.rebuildSimRosterAndKickoff();
@@ -189,11 +222,51 @@ class MatchRoom {
     this.broadcastRoomState();
   }
 
+  setGameMode(clientId, mode) {
+    if (clientId !== this.hostId || this.phase !== 'lobby') return;
+    const clean = sanitizeGameMode(mode);
+    if (this.gameMode === clean) return;
+    this.gameMode = clean;
+    this.mod._sim_set_game_mode?.(gameModeToInt(clean));
+    this.broadcastRoomState();
+  }
+
+  handleChat(clientId, rawText, isQuick = false) {
+    const p = this.players.find((x) => x.id === clientId);
+    if (!p) return;
+    const now = Date.now();
+    if (now - p.lastChatAtMs < 350) return;
+    const text = sanitizeChatText(rawText);
+    if (!text) return;
+    p.lastChatAtMs = now;
+    this.broadcastJson({
+      type: 'chat',
+      id: `ws-${now}-${this.chatSeq++}`,
+      senderId: p.id,
+      senderName: p.name,
+      senderTeam: p.team,
+      text,
+      isQuick: !!isQuick,
+      ts: now,
+    });
+  }
+
+  voteSkipReplay(clientId) {
+    if (this.phase !== 'goal_replay') return;
+    if (!this.players.some((p) => p.id === clientId)) return;
+    this.replaySkipVotes.add(clientId);
+    if (this.replaySkipVotes.size >= this.players.length) {
+      this.finishGoalReplay();
+    } else {
+      this.broadcastRoomState();
+    }
+  }
+
   updateProfile(clientId, msg) {
     const p = this.players.find((x) => x.id === clientId);
     if (!p) return;
     if (msg.name !== undefined) p.name = sanitizeName(msg.name);
-    if (msg.bodyIndex !== undefined) p.bodyIndex = Math.max(0, Math.min(5, Number(msg.bodyIndex) || 0));
+    if (msg.bodyIndex !== undefined) p.bodyIndex = Math.max(0, Math.min(6, Number(msg.bodyIndex) || 0));
     if (msg.paintIndex !== undefined) p.paintIndex = Math.max(0, Math.min(4, Number(msg.paintIndex) || 0));
     if (msg.dodgeDeadzone !== undefined) p.dodgeDeadzone = Math.max(0.1, Math.min(1.0, Number(msg.dodgeDeadzone) || 0.5));
     if (msg.steerSens !== undefined) p.steerSens = Math.max(1.0, Math.min(10.0, Number(msg.steerSens) || 1.3));
@@ -214,6 +287,8 @@ class MatchRoom {
     this.lastScorerName = '';
     this.lastScorerTeam = -1;
     this.isOwnGoal = false;
+    this.replayElapsedSec = 0;
+    this.replaySkipVotes.clear();
     for (const p of this.players) {
       p.goals = 0;
       p.demos = 0;
@@ -224,13 +299,15 @@ class MatchRoom {
 
   returnToLobby() {
     this.phase = 'lobby';
+    this.replaySkipVotes.clear();
     this.mod._sim_set_cars_frozen(1);
     this.broadcastRoomState();
   }
 
   rebuildSimRosterAndKickoff() {
+    this.mod._sim_set_game_mode?.(gameModeToInt(this.gameMode));
     this.mod._sim_clear_cars();
-    this.mod._sim_set_infinite_boost(0);
+    this.mod._sim_set_infinite_boost(this.gameMode === 'heatseeker' ? 1 : 0);
     const ordered = [
       ...this.players.filter((p) => p.team === 0),
       ...this.players.filter((p) => p.team === 1),
@@ -255,10 +332,33 @@ class MatchRoom {
     this.phase = 'countdown';
     this.countdownSec = COUNTDOWN_SEC;
     this.goalHandledForCurrent = false;
+    this.replayElapsedSec = 0;
+    this.replaySkipVotes.clear();
     this.prevDemoed = [false, false, false, false, false, false];
     this.accumulator = 0;
     this.broadcastRoomState();
     this.broadcastSnapshot();
+  }
+
+  isMatchDecidedAfterGoal() {
+    if (this.gameMode === 'heatseeker') {
+      if (this.blueScore >= HEATSEEKER_WIN_GOALS || this.orangeScore >= HEATSEEKER_WIN_GOALS) {
+        return true;
+      }
+    }
+    if (this.overtime) return true;
+    if (this.matchTimeSec <= 0 && this.blueScore !== this.orangeScore) return true;
+    return false;
+  }
+
+  finishGoalReplay() {
+    this.replaySkipVotes.clear();
+    this.replayElapsedSec = 0;
+    if (this.isMatchDecidedAfterGoal()) {
+      this.finishMatch();
+    } else {
+      this.beginKickoffCountdown();
+    }
   }
 
   applyInput(clientId, sample) {
@@ -277,14 +377,27 @@ class MatchRoom {
     const o = this.statePtr;
     const slomo = Math.round(f[o + 94]) !== -1 ? f[o + 265] : 1.0;
 
+    if (this.phase === 'goal_replay') {
+      this.replayElapsedSec += rawDt;
+      if (this.replayElapsedSec >= GOAL_REPLAY_SEC) {
+        this.finishGoalReplay();
+      } else if (nowMs - this.lastSnapAt >= 32.0) {
+        this.lastSnapAt = nowMs;
+        this.broadcastSnapshot();
+      }
+      return;
+    }
+
     if (this.phase === 'countdown') {
       this.countdownSec = Math.max(0, this.countdownSec - rawDt);
       this.mod._sim_set_cars_frozen(1);
-      this.accumulator += rawDt;
-      const steps = Math.min(Math.floor(this.accumulator / DT), 8);
-      if (steps > 0) {
-        this.mod._sim_step(steps);
-        this.accumulator -= steps * DT;
+      if (this.gameMode === 'soccar') {
+        this.accumulator += rawDt;
+        const steps = Math.min(Math.floor(this.accumulator / DT), 8);
+        if (steps > 0) {
+          this.mod._sim_step(steps);
+          this.accumulator -= steps * DT;
+        }
       }
       if (this.countdownSec <= 0) {
         this.phase = 'playing';
@@ -390,6 +503,7 @@ class MatchRoom {
             scoredOnTeam,
             scoringTeam,
             scorerName: this.lastScorerName,
+            scorerSlot: toucher ? toucher.slot : -1,
             isOwnGoal,
             speedKmh: f[o + 95],
             blueScore: this.blueScore,
@@ -404,7 +518,8 @@ class MatchRoom {
           if (this.matchTimeSec <= 0) {
             const ballZ = f[o + 78];
             const ballVz = f[o + 81];
-            if (ballZ <= 96.5 && Math.abs(ballVz) < 45) {
+            const groundZ = this.gameMode === 'dropshot' ? 105.0 : 96.5;
+            if (ballZ <= groundZ && Math.abs(ballVz) < 45) {
               if (this.blueScore === this.orangeScore) {
                 this.overtime = true;
                 this.matchTimeSec = 0;
@@ -416,11 +531,11 @@ class MatchRoom {
           }
         }
       } else if (this.phase === 'goal_scored' && postGoalTicks >= POST_GOAL_TICKS) {
-        if (this.overtime || (this.matchTimeSec <= 0 && this.blueScore !== this.orangeScore)) {
-          this.finishMatch();
-        } else {
-          this.beginKickoffCountdown();
-        }
+        this.phase = 'goal_replay';
+        this.replayElapsedSec = 0;
+        this.replaySkipVotes.clear();
+        this.mod._sim_set_cars_frozen(1);
+        this.broadcastRoomState();
       }
     }
 
@@ -466,6 +581,7 @@ class MatchRoom {
           roomCode: this.roomCode,
           transport: 'ws',
           format: this.format,
+          gameMode: this.gameMode,
           phase: this.phase,
           hostId: this.hostId,
           yourId: p.id,
@@ -479,6 +595,8 @@ class MatchRoom {
           lastScorerName: this.lastScorerName,
           lastScorerTeam: this.lastScorerTeam,
           isOwnGoal: this.isOwnGoal,
+          replaySkipCount: this.replaySkipVotes.size,
+          replaySkipNeeded: this.players.length,
         })
       );
     }
@@ -490,9 +608,12 @@ class MatchRoom {
     const mo = this.multiCarPtr;
     const stride = this.multiCarStride;
     const n = Math.min(this.mod._sim_get_car_count(), 6);
+    const modeNum = gameModeToInt(this.gameMode);
+    const includeTiles = modeNum === 2 && this.dropshotTilesPtr > 0;
 
-    const buf = new ArrayBuffer(SNAP_HEADER_BYTES + n * SNAP_CAR_BYTES);
+    const buf = new ArrayBuffer(SNAP_HEADER_BYTES + n * SNAP_CAR_BYTES + (includeTiles ? DROPSHOT_PACKED_BYTES : 0));
     const dv = new DataView(buf);
+    const u8 = new Uint8Array(buf);
     let pos = 0;
 
     dv.setUint8(pos++, BIN_TYPE_SNAPSHOT);
@@ -550,6 +671,14 @@ class MatchRoom {
       const cd = f[o + 112 + i * 4 + 3];
       dv.setUint8(pos++, Math.min(255, Math.max(0, Math.round(cd * 10))));
     }
+    // Mode + Heatseeker + Dropshot header fields (bytes 146..154)
+    dv.setUint8(pos++, modeNum);
+    dv.setInt8(pos++, Math.max(-1, Math.min(1, Math.round(f[o + 274] || 0))));
+    dv.setUint16(pos, Math.min(65535, Math.max(0, Math.round(f[o + 273] || 0))), true); pos += 2;
+    dv.setUint8(pos++, Math.max(1, Math.min(3, Math.round(f[o + 275] || 1))));
+    dv.setInt8(pos++, Math.max(-1, Math.min(1, Math.round(f[o + 277] || 0))));
+    dv.setUint16(pos, Math.min(65535, Math.max(0, Math.round(f[o + 276] || 0))), true); pos += 2;
+    dv.setUint8(pos++, includeTiles ? 1 : 0);
     pos = SNAP_HEADER_BYTES;
 
     for (let i = 0; i < n; i++) {
@@ -599,6 +728,19 @@ class MatchRoom {
       pos = start + SNAP_CAR_BYTES;
     }
 
+    if (includeTiles) {
+      const tileHeap = this.mod.HEAPU8;
+      const base = this.dropshotTilesPtr;
+      for (let b = 0; b < DROPSHOT_PACKED_BYTES; b++) {
+        const ti = b * 4;
+        const v0 = (tileHeap[base + ti] || 0) & 3;
+        const v1 = (tileHeap[base + ti + 1] || 0) & 3;
+        const v2 = (tileHeap[base + ti + 2] || 0) & 3;
+        const v3 = (tileHeap[base + ti + 3] || 0) & 3;
+        u8[pos + b] = v0 | (v1 << 2) | (v2 << 4) | (v3 << 6);
+      }
+    }
+
     const packet = Buffer.from(buf);
     for (const p of this.players) {
       if (p.ws.readyState === 1) p.ws.send(packet, { binary: true });
@@ -610,11 +752,11 @@ const rooms = new Map();
 const queues = { '1v1': [], '2v2': [], '3v3': [] };
 let nextClientSeq = 1;
 
-async function createRoomInstance(format) {
+async function createRoomInstance(format, gameMode = 'soccar') {
   let code = generateRoomCode();
   while (rooms.has(code)) code = generateRoomCode();
   const mod = await createRocketSimModule({ wasmBinary: WASM_BINARY });
-  const room = new MatchRoom(code, format, mod);
+  const room = new MatchRoom(code, format, mod, gameMode);
   rooms.set(code, room);
   return room;
 }
@@ -792,7 +934,7 @@ wss.on('connection', (ws) => {
         client.room = null;
       }
       const fmt = FORMAT_MAX_PER_TEAM[msg.format] ? msg.format : '1v1';
-      const room = await createRoomInstance(fmt);
+      const room = await createRoomInstance(fmt, sanitizeGameMode(msg.gameMode));
       room.addClient(client, msg);
     } else if (msg.type === 'join_room') {
       removeFromQueues(client);
@@ -815,7 +957,10 @@ wss.on('connection', (ws) => {
     } else if (client.room) {
       if (msg.type === 'switch_team') client.room.switchTeam(client.id, msg.team);
       else if (msg.type === 'set_format') client.room.setFormat(client.id, msg.format);
+      else if (msg.type === 'set_mode') client.room.setGameMode(client.id, msg.gameMode);
       else if (msg.type === 'update_profile') client.room.updateProfile(client.id, msg);
+      else if (msg.type === 'chat') client.room.handleChat(client.id, msg.text, !!msg.isQuick);
+      else if (msg.type === 'skip_replay') client.room.voteSkipReplay(client.id);
       else if (msg.type === 'start_match' && client.id === client.room.hostId) client.room.startMatch();
       else if (msg.type === 'rematch' && client.id === client.room.hostId) client.room.startMatch();
       else if (msg.type === 'return_lobby' && client.id === client.room.hostId) client.room.returnToLobby();

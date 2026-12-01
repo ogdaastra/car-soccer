@@ -1,4 +1,11 @@
-import { CAR_BODIES, CAR_PAINT_PRESETS, PHYSICS_SPEC_ROWS } from '../physics/constants';
+import {
+  CAR_BODIES,
+  CAR_PAINT_PRESETS,
+  GAME_MODE_LIST,
+  GameModeId,
+  MapLightingTheme,
+  PHYSICS_SPEC_ROWS,
+} from '../physics/constants';
 import type { CameraSettings } from '../render/cameraController';
 import type { InputSettings, CaptureCallbacks } from '../input/inputManager';
 import {
@@ -22,6 +29,9 @@ export interface LabState {
   carBodyIndex: number;
   carPaintIndex: number;
   graphicsQuality: GraphicsQuality;
+  mapTheme: MapLightingTheme;
+  gameMode: GameModeId;
+  autoGoalReplay: boolean;
   infiniteBoost: boolean;
   timeScale: number;
   debugHitbox: boolean;
@@ -37,6 +47,11 @@ export interface DrawerCallbacks {
   onSelectBody: (idx: number) => void;
   onSelectPaint: (idx: number) => void;
   onQualityChange: (quality: GraphicsQuality) => void;
+  onMapThemeChange: (theme: MapLightingTheme) => void;
+  onGameModeChange: (mode: GameModeId) => void;
+  onAutoGoalReplayChange: (val: boolean) => void;
+  onOpenReplayTheater: () => void;
+  onLoadReplayFile: () => void;
   onInfiniteBoostChange: (val: boolean) => void;
   onTimeScaleChange: (scale: number) => void;
   onDebugHitboxChange: (val: boolean) => void;
@@ -101,6 +116,16 @@ export class SettingsDrawer {
     if (el) el.checked = !val;
   }
 
+  syncMapTheme(theme: MapLightingTheme): void {
+    this.state.mapTheme = theme;
+    if (this.isOpen && this.activeTab === 'practice') this.renderTab();
+  }
+
+  syncGameMode(mode: GameModeId): void {
+    this.state.gameMode = mode;
+    if (this.isOpen && this.activeTab === 'practice') this.renderTab();
+  }
+
   private render(): void {
     this.root.innerHTML = `
       <div class="lab-backdrop" id="lab-backdrop">
@@ -114,7 +139,7 @@ export class SettingsDrawer {
           </header>
 
           <nav class="lab-tabs" role="tablist">
-            <button class="lab-tab active" data-tab="practice">Practice &amp; Car</button>
+            <button class="lab-tab active" data-tab="practice">Mode &amp; Car</button>
             <button class="lab-tab" data-tab="camera">Camera</button>
             <button class="lab-tab" data-tab="controls">Controls &amp; Binds</button>
             <button class="lab-tab" data-tab="physics">Exact Spec</button>
@@ -167,6 +192,12 @@ export class SettingsDrawer {
   }
 
   private renderPracticeTab(el: Element): void {
+    const modeBtns = GAME_MODE_LIST.map(
+      (m) =>
+        `<button class="seg-btn ${this.state.gameMode === m.id ? 'active' : ''}" data-game-mode="${m.id}">${m.name}</button>`
+    ).join('');
+    const activeModeMeta = GAME_MODE_LIST.find((m) => m.id === this.state.gameMode) ?? GAME_MODE_LIST[0];
+
     const bodyCards = CAR_BODIES.map(
       (b) => `
         <button class="body-card ${b.id === this.state.carBodyIndex ? 'selected' : ''}" data-body="${b.id}">
@@ -210,7 +241,33 @@ export class SettingsDrawer {
 
     el.innerHTML = `
       <section class="lab-section">
-        <h3>Official Rocket League Hitbox</h3>
+        <h3>Game Mode (Exact RocketSim Physics)</h3>
+        <div class="seg-group" style="margin-bottom: 6px;">${modeBtns}</div>
+        <div class="mode-desc-note">${activeModeMeta.tagline}</div>
+      </section>
+
+      <section class="lab-section">
+        <h3>Stadium Atmosphere (Day / Night)</h3>
+        <div class="seg-group">
+          <button class="seg-btn ${this.state.mapTheme === 'day' ? 'active' : ''}" data-map-theme="day">Daytime DFH</button>
+          <button class="seg-btn ${this.state.mapTheme === 'night' ? 'active' : ''}" data-map-theme="night">Nighttime DFH</button>
+        </div>
+      </section>
+
+      <section class="lab-section">
+        <h3>Replays &amp; Goal Theater</h3>
+        <div class="preset-grid" style="margin-bottom: 8px;">
+          <button class="preset-btn accent" id="btn-open-replay">Open Replay Theater</button>
+          <button class="preset-btn" id="btn-load-replay">Load .rlreplay File</button>
+        </div>
+        <label class="toggle-row">
+          <span>Auto Instant Goal Replays</span>
+          <input type="checkbox" id="chk-auto-replay" ${this.state.autoGoalReplay ? 'checked' : ''} />
+        </label>
+      </section>
+
+      <section class="lab-section">
+        <h3>Official Rocket League Car Body &amp; Hitbox</h3>
         <div class="body-grid">${bodyCards}</div>
       </section>
 
@@ -267,6 +324,36 @@ export class SettingsDrawer {
         </div>
       </section>
     `;
+
+    el.querySelectorAll<HTMLButtonElement>('[data-game-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.gameMode as GameModeId;
+        this.state.gameMode = mode;
+        this.cb.onGameModeChange(mode);
+        this.renderTab();
+      });
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('[data-map-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const theme = btn.dataset.mapTheme as MapLightingTheme;
+        this.state.mapTheme = theme;
+        this.cb.onMapThemeChange(theme);
+        this.renderTab();
+      });
+    });
+
+    el.querySelector('#btn-open-replay')!.addEventListener('click', () => {
+      this.cb.onClose();
+      this.cb.onOpenReplayTheater();
+    });
+    el.querySelector('#btn-load-replay')!.addEventListener('click', () => {
+      this.cb.onLoadReplayFile();
+    });
+    el.querySelector<HTMLInputElement>('#chk-auto-replay')!.addEventListener('change', (e) => {
+      this.state.autoGoalReplay = (e.target as HTMLInputElement).checked;
+      this.cb.onAutoGoalReplayChange(this.state.autoGoalReplay);
+    });
 
     el.querySelectorAll<HTMLButtonElement>('.body-card').forEach((btn) => {
       btn.addEventListener('click', () => {
