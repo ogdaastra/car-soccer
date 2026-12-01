@@ -1,9 +1,11 @@
 import { CAR_BODIES } from '../physics/constants';
-import { MatchFormat, QueueStatusPayload, RoomStatePayload } from '../net/protocol';
+import { AzurePublicRoom, MatchFormat, QueueStatusPayload, RoomStatePayload } from '../net/protocol';
+import { AzureConnectionPref, BackendCapabilities } from '../net/onlineManager';
 
 export interface OnlineModalCallbacks {
-  onCreateP2P: (format: MatchFormat, name: string) => void;
-  onJoinP2P: (roomCode: string, name: string) => void;
+  onCreateAzure: (format: MatchFormat, name: string, connPref: AzureConnectionPref) => void;
+  onJoinAzure: (roomCode: string, name: string, connPref: AzureConnectionPref) => void;
+  onRefreshAzureRooms: () => Promise<{ available: boolean; rooms: AzurePublicRoom[] }>;
   onWsCreateRoom: (wsUrl: string, format: MatchFormat, name: string) => void;
   onWsJoinRoom: (wsUrl: string, roomCode: string, name: string) => void;
   onWsQuickMatch: (wsUrl: string, format: MatchFormat, name: string) => void;
@@ -23,6 +25,15 @@ interface OnlinePrefs {
   name: string;
   wsUrl: string;
   format: MatchFormat;
+  connPref: AzureConnectionPref;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function loadOnlinePrefs(): OnlinePrefs {
@@ -32,9 +43,13 @@ function loadOnlinePrefs(): OnlinePrefs {
     if (raw) {
       const p = JSON.parse(raw) as Partial<OnlinePrefs>;
       return {
-        name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 16) : `Player${Math.floor(100 + Math.random() * 899)}`,
+        name:
+          typeof p.name === 'string' && p.name.trim()
+            ? p.name.trim().slice(0, 16)
+            : `Player${Math.floor(100 + Math.random() * 899)}`,
         wsUrl: typeof p.wsUrl === 'string' && p.wsUrl.trim() ? p.wsUrl.trim() : defaultWs,
         format: p.format === '2v2' || p.format === '3v3' ? p.format : '1v1',
+        connPref: p.connPref === 'relay' ? 'relay' : 'auto',
       };
     }
   } catch {
@@ -44,6 +59,7 @@ function loadOnlinePrefs(): OnlinePrefs {
     name: `Player${Math.floor(100 + Math.random() * 899)}`,
     wsUrl: defaultWs,
     format: '1v1',
+    connPref: 'auto',
   };
 }
 
@@ -60,14 +76,21 @@ export class OnlineModal {
   private cb: OnlineModalCallbacks;
   public isOpen = false;
 
-  private activeTab: 'p2p' | 'server' = 'p2p';
+  private activeTab: 'azure' | 'server' = 'azure';
   private prefs: OnlinePrefs;
   private joinCodeInput = '';
   private roomState: RoomStatePayload | null = null;
   private queueStatus: QueueStatusPayload | null = null;
-  private statusText = 'Create a zero-server P2P room or connect to a dedicated 120Hz server.';
+  private statusText = 'Host or join a room directly on this Azure site — zero third-party domains required.';
   private statusError = false;
   private copiedUntil = 0;
+
+  // Same-origin Azure backend status & live room browser
+  private azureSignalState: 'checking' | 'ready' | 'unavailable' = 'checking';
+  private dedicatedSameOriginUrl: string | null = null;
+  private liveRooms: AzurePublicRoom[] = [];
+  private refreshingRooms = false;
+  private roomPollTimer: number | null = null;
 
   constructor(root: HTMLElement, cb: OnlineModalCallbacks) {
     this.root = root;
@@ -84,15 +107,86 @@ export class OnlineModal {
     return this.prefs.wsUrl;
   }
 
+  get connPref(): AzureConnectionPref {
+    return this.prefs.connPref;
+  }
+
+  applyBackendCapabilities(caps: BackendCapabilities): void {
+    this.azureSignalState = caps.azureSignalAvailable ? 'ready' : 'unavailable';
+    this.liveRooms = caps.rooms;
+    if (caps.dedicatedWsUrl) {
+      this.dedicatedSameOriginUrl = caps.dedicatedWsUrl;
+      if (!this.prefs.wsUrl || this.prefs.wsUrl.includes('localhost')) {
+        this.prefs.wsUrl = caps.dedicatedWsUrl;
+        saveOnlinePrefs(this.prefs);
+      }
+      if (!caps.azureSignalAvailable) {
+        this.activeTab = 'server';
+      }
+    }
+    if (this.isOpen && !this.roomState && !this.queueStatus) {
+      this.renderBody();
+    }
+  }
+
   setOpen(open: boolean): void {
     this.isOpen = open;
     this.root.querySelector('#online-backdrop')?.classList.toggle('open', open);
-    if (open) this.renderBody();
+    if (open) {
+      this.renderBody();
+      if (!this.roomState && !this.queueStatus && this.activeTab === 'azure') {
+        void this.refreshLiveRooms();
+        this.startRoomBrowserPoll();
+      }
+    } else {
+      this.stopRoomBrowserPoll();
+    }
+  }
+
+  private startRoomBrowserPoll(): void {
+    this.stopRoomBrowserPoll();
+    this.roomPollTimer = window.setInterval(() => {
+      if (this.isOpen && !this.roomState && !this.queueStatus && this.activeTab === 'azure') {
+        void this.refreshLiveRooms(true);
+      }
+    }, 6000);
+  }
+
+  private stopRoomBrowserPoll(): void {
+    if (this.roomPollTimer !== null) {
+      clearInterval(this.roomPollTimer);
+      this.roomPollTimer = null;
+    }
+  }
+
+  async refreshLiveRooms(silent = false): Promise<void> {
+    if (this.refreshingRooms) return;
+    this.refreshingRooms = true;
+    if (!silent && this.isOpen && !this.roomState && !this.queueStatus) {
+      this.updateLiveRoomsRegion();
+    }
+    try {
+      const res = await this.cb.onRefreshAzureRooms();
+      this.azureSignalState = res.available ? 'ready' : 'unavailable';
+      this.liveRooms = res.rooms;
+    } finally {
+      this.refreshingRooms = false;
+      if (this.isOpen && !this.roomState && !this.queueStatus && this.activeTab === 'azure') {
+        this.updateLiveRoomsRegion();
+        this.updateAzureBadge();
+      }
+    }
   }
 
   setRoomState(state: RoomStatePayload | null): void {
     const prevPhase = this.roomState?.phase;
     this.roomState = state;
+    if (state) {
+      this.stopRoomBrowserPoll();
+    } else if (this.isOpen && !this.queueStatus) {
+      void this.refreshLiveRooms();
+      this.startRoomBrowserPoll();
+    }
     // Auto-close modal when kickoff countdown starts so player jumps straight into gameplay!
     if (state && (state.phase === 'countdown' || state.phase === 'playing') && prevPhase !== state.phase) {
       this.setOpen(false);
@@ -125,7 +219,7 @@ export class OnlineModal {
       this.activeTab = 'server';
       saveOnlinePrefs(this.prefs);
     } else {
-      this.activeTab = 'p2p';
+      this.activeTab = 'azure';
     }
     if (this.isOpen) this.renderBody();
   }
@@ -136,7 +230,7 @@ export class OnlineModal {
         <div class="online-modal" role="dialog" aria-label="Online Multiplayer">
           <header class="online-head">
             <div>
-              <div class="lab-kicker">EXACT 120HZ ONLINE MULTIPLAYER · 1V1 · 2V2 · 3V3</div>
+              <div class="lab-kicker">AZURE-HOSTED 120HZ ONLINE MULTIPLAYER · 1V1 · 2V2 · 3V3</div>
               <h2 class="lab-title">PLAY ONLINE</h2>
             </div>
             <button class="lab-close-btn" id="btn-online-close">Close</button>
@@ -203,6 +297,15 @@ export class OnlineModal {
     const inviteUrl = this.buildInviteLink(st);
     const copied = performance.now() < this.copiedUntil;
 
+    const transportLabel =
+      st.transport === 'azure_rtc'
+        ? 'AZURE ONLINE · DIRECT WEBRTC'
+        : st.transport === 'azure_relay'
+        ? 'AZURE ONLINE · FIREWALL-SAFE HTTPS RELAY'
+        : st.transport === 'ws'
+        ? 'DEDICATED 120HZ SERVER ROOM'
+        : 'WEBRTC P2P ROOM CODE';
+
     const renderTeamList = (list: typeof bluePlayers, team: 0 | 1) => {
       const rows = list
         .map((p) => {
@@ -212,7 +315,7 @@ export class OnlineModal {
           const pingTag = p.pingMs > 0 ? `<span class="ping-meta">${p.pingMs}ms</span>` : '';
           return `
             <div class="roster-row">
-              <div class="roster-name">${p.name} ${youTag} ${hostTag}</div>
+              <div class="roster-name">${escapeHtml(p.name)} ${youTag} ${hostTag}</div>
               <div class="roster-meta">${bodyName} ${pingTag}</div>
             </div>
           `;
@@ -239,7 +342,7 @@ export class OnlineModal {
     el.innerHTML = `
       <div class="room-banner">
         <div>
-          <div class="room-code-kicker">${st.transport === 'p2p' ? 'WEBRTC P2P ROOM CODE' : 'DEDICATED SERVER ROOM'}</div>
+          <div class="room-code-kicker">${transportLabel}</div>
           <div class="room-code-value" id="room-code-val">${st.roomCode}</div>
         </div>
         <div class="room-share-actions">
@@ -314,6 +417,78 @@ export class OnlineModal {
     el.querySelector('#btn-leave-room')?.addEventListener('click', () => this.cb.onLeave());
   }
 
+  private renderAzureBadgeHtml(): string {
+    if (this.azureSignalState === 'ready') {
+      return `<span class="azure-badge ready">AZURE SAME-ORIGIN READY · ZERO EXTERNAL SITES</span>`;
+    }
+    if (this.azureSignalState === 'checking') {
+      return `<span class="azure-badge checking">Checking Azure /api/signal...</span>`;
+    }
+    return `<span class="azure-badge fallback">Local / Non-Azure Host (Fallback Mode)</span>`;
+  }
+
+  private updateAzureBadge(): void {
+    const slot = this.root.querySelector('#azure-badge-slot');
+    if (slot) slot.innerHTML = this.renderAzureBadgeHtml();
+  }
+
+  private renderLiveRoomsHtml(): string {
+    if (this.refreshingRooms && this.liveRooms.length === 0) {
+      return `<div class="live-rooms-empty">Scanning rooms on this Azure site...</div>`;
+    }
+    if (this.azureSignalState === 'unavailable') {
+      return `<div class="live-rooms-empty">Live room list appears automatically when hosted on Azure Static Web Apps (<code>/api/signal</code>).</div>`;
+    }
+    if (this.liveRooms.length === 0) {
+      return `<div class="live-rooms-empty">No open rooms right now — create one above and colleagues on this Azure site will see it here immediately.</div>`;
+    }
+
+    return this.liveRooms
+      .map((r) => {
+        const isFull = r.playerCount >= r.maxPlayers;
+        const statusTag =
+          r.phase === 'lobby'
+            ? `<span class="pill-tag you">LOBBY</span>`
+            : `<span class="pill-tag host">IN MATCH</span>`;
+        return `
+          <div class="live-room-row">
+            <div class="live-room-info">
+              <div class="live-room-top">
+                <strong>${escapeHtml(r.hostName)}</strong>
+                <span class="live-room-code">${r.roomCode}</span>
+                ${statusTag}
+              </div>
+              <div class="live-room-meta">${r.format.toUpperCase()} · ${r.playerCount}/${r.maxPlayers} players</div>
+            </div>
+            <button class="online-btn secondary mini-join" data-join-room="${r.roomCode}" ${isFull ? 'disabled' : ''}>
+              ${isFull ? 'Full' : 'Join'}
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private updateLiveRoomsRegion(): void {
+    const container = this.root.querySelector('#live-rooms-list');
+    if (!container) return;
+    container.innerHTML = this.renderLiveRoomsHtml();
+    this.bindLiveRoomJoinButtons(container);
+  }
+
+  private bindLiveRoomJoinButtons(container: Element): void {
+    const nameInput = this.root.querySelector<HTMLInputElement>('#inp-player-name');
+    container.querySelectorAll<HTMLButtonElement>('[data-join-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.joinRoom || '';
+        const name = nameInput?.value.trim().slice(0, 16) || this.prefs.name;
+        this.prefs.name = name;
+        saveOnlinePrefs(this.prefs);
+        this.cb.onJoinAzure(code, name, this.prefs.connPref);
+      });
+    });
+  }
+
   private renderConnectView(el: Element): void {
     const fmtBtns = (['1v1', '2v2', '3v3'] as MatchFormat[])
       .map(
@@ -325,37 +500,59 @@ export class OnlineModal {
     el.innerHTML = `
       <div class="online-field-row">
         <label for="inp-player-name">Your Display Name</label>
-        <input class="online-input" id="inp-player-name" type="text" maxlength="16" value="${this.prefs.name}" placeholder="Enter player name" />
+        <input class="online-input" id="inp-player-name" type="text" maxlength="16" value="${escapeHtml(this.prefs.name)}" placeholder="Enter player name" />
       </div>
 
-      <div class="seg-group" style="margin-bottom: 16px;">
-        <button class="seg-btn ${this.activeTab === 'p2p' ? 'active' : ''}" id="tab-online-p2p">P2P Room (Zero Server)</button>
-        <button class="seg-btn ${this.activeTab === 'server' ? 'active' : ''}" id="tab-online-server">Dedicated Server (Quick Match)</button>
+      <div class="seg-group" style="margin-bottom: 14px;">
+        <button class="seg-btn ${this.activeTab === 'azure' ? 'active' : ''}" id="tab-online-p2p">Azure Online (Built-In)</button>
+        <button class="seg-btn ${this.activeTab === 'server' ? 'active' : ''}" id="tab-online-server">Dedicated 120Hz Server</button>
       </div>
 
       ${
-        this.activeTab === 'p2p'
+        this.activeTab === 'azure'
           ? `
+        <div class="azure-badge-row" id="azure-badge-slot">${this.renderAzureBadgeHtml()}</div>
+
         <div class="online-card">
-          <div class="online-card-title">Create Instant Private Room (WebRTC P2P)</div>
-          <p class="online-card-sub">Works immediately on Azure Static Web Apps &amp; Vercel with zero backend. Host runs authoritative 120Hz RocketSim WASM; friends join with a 6-letter code or invite link.</p>
-          <div class="seg-group" style="margin-bottom: 12px;">${fmtBtns}</div>
-          <button class="online-btn primary full" id="btn-p2p-create">Create ${this.prefs.format.toUpperCase()} P2P Room</button>
+          <div class="online-card-title">Host Room on This Azure Site</div>
+          <p class="online-card-sub">100% hosted on your Azure domain via <code>/api/signal</code> (no blocked third-party domains). Uses direct LAN/WebRTC when allowed, or automatically falls back to pure HTTPS port 443 through strict corporate firewalls.</p>
+          <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
+          <div class="conn-pref-row">
+            <span>Network Mode</span>
+            <div class="seg-group" style="flex: 1;">
+              <button class="seg-btn ${this.prefs.connPref === 'auto' ? 'active' : ''}" data-conn-pref="auto">Auto (WebRTC &rarr; HTTPS)</button>
+              <button class="seg-btn ${this.prefs.connPref === 'relay' ? 'active' : ''}" data-conn-pref="relay">Firewall-Safe HTTPS Only</button>
+            </div>
+          </div>
+          <button class="online-btn primary full" id="btn-p2p-create">Create ${this.prefs.format.toUpperCase()} Azure Room</button>
         </div>
 
         <div class="online-card">
-          <div class="online-card-title">Join Friend's Room</div>
+          <div class="online-card-head">
+            <div class="online-card-title" style="margin-bottom: 0;">Live Rooms on This Azure Site</div>
+            <button class="mini-btn" id="btn-refresh-rooms">Refresh</button>
+          </div>
+          <div class="live-rooms-list" id="live-rooms-list">${this.renderLiveRoomsHtml()}</div>
+        </div>
+
+        <div class="online-card">
+          <div class="online-card-title">Join by Room Code</div>
           <div class="join-row">
-            <input class="online-input code" id="inp-p2p-code" type="text" maxlength="8" value="${this.joinCodeInput}" placeholder="ROOM CODE (E.G. 7K4M9P)" />
+            <input class="online-input code" id="inp-p2p-code" type="text" maxlength="8" value="${escapeHtml(this.joinCodeInput)}" placeholder="ROOM CODE (E.G. 7K4M9P)" />
             <button class="online-btn secondary" id="btn-p2p-join">Join Room</button>
           </div>
         </div>
       `
           : `
+        ${
+          this.dedicatedSameOriginUrl
+            ? `<div class="azure-badge-row"><span class="azure-badge ready">SAME-ORIGIN 120HZ AZURE SERVER DETECTED</span></div>`
+            : ''
+        }
         <div class="online-card">
-          <div class="online-card-title">Dedicated 120Hz Server URL</div>
-          <p class="online-card-sub">Deploy <code>server/</code> to Azure Container Apps or Azure App Service for fair-ping authoritative 120Hz physics &amp; public Quick Match.</p>
-          <input class="online-input" id="inp-ws-url" type="text" value="${this.prefs.wsUrl}" placeholder="wss://your-app.azurecontainerapps.io  or  ws://localhost:8787" />
+          <div class="online-card-title">Azure Dedicated 120Hz Server URL</div>
+          <p class="online-card-sub">Optional upgrade: deploy this repo with <code>server/Dockerfile</code> to <strong>Azure Container Apps</strong> or <strong>Azure App Service</strong> to host both the game &amp; 120Hz WebSockets on one <code>*.azurecontainerapps.io</code> / <code>*.azurewebsites.net</code> URL.</p>
+          <input class="online-input" id="inp-ws-url" type="text" value="${escapeHtml(this.prefs.wsUrl)}" placeholder="wss://your-app.azurecontainerapps.io/ws" />
         </div>
 
         <div class="online-card">
@@ -372,7 +569,7 @@ export class OnlineModal {
           <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
           <div class="join-row" style="margin-bottom: 10px;">
             <button class="online-btn secondary" id="btn-ws-create">Create Room</button>
-            <input class="online-input code" id="inp-ws-code" type="text" maxlength="8" value="${this.joinCodeInput}" placeholder="ROOM CODE" />
+            <input class="online-input code" id="inp-ws-code" type="text" maxlength="8" value="${escapeHtml(this.joinCodeInput)}" placeholder="ROOM CODE" />
             <button class="online-btn secondary" id="btn-ws-join">Join</button>
           </div>
         </div>
@@ -392,8 +589,9 @@ export class OnlineModal {
     nameInput.addEventListener('input', syncName);
 
     el.querySelector('#tab-online-p2p')!.addEventListener('click', () => {
-      this.activeTab = 'p2p';
+      this.activeTab = 'azure';
       this.renderBody();
+      void this.refreshLiveRooms(true);
     });
     el.querySelector('#tab-online-server')!.addEventListener('click', () => {
       this.activeTab = 'server';
@@ -408,17 +606,30 @@ export class OnlineModal {
       });
     });
 
-    if (this.activeTab === 'p2p') {
+    if (this.activeTab === 'azure') {
+      el.querySelectorAll<HTMLButtonElement>('[data-conn-pref]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.prefs.connPref = btn.dataset.connPref === 'relay' ? 'relay' : 'auto';
+          saveOnlinePrefs(this.prefs);
+          this.renderBody();
+        });
+      });
+
       const codeInput = el.querySelector<HTMLInputElement>('#inp-p2p-code')!;
       codeInput.addEventListener('input', () => {
         this.joinCodeInput = codeInput.value.toUpperCase();
       });
       el.querySelector('#btn-p2p-create')!.addEventListener('click', () => {
-        this.cb.onCreateP2P(this.prefs.format, syncName());
+        this.cb.onCreateAzure(this.prefs.format, syncName(), this.prefs.connPref);
       });
       el.querySelector('#btn-p2p-join')!.addEventListener('click', () => {
-        this.cb.onJoinP2P(codeInput.value, syncName());
+        this.cb.onJoinAzure(codeInput.value, syncName(), this.prefs.connPref);
       });
+      el.querySelector('#btn-refresh-rooms')?.addEventListener('click', () => {
+        void this.refreshLiveRooms();
+      });
+      const listEl = el.querySelector('#live-rooms-list');
+      if (listEl) this.bindLiveRoomJoinButtons(listEl);
     } else {
       const wsInput = el.querySelector<HTMLInputElement>('#inp-ws-url')!;
       const codeInput = el.querySelector<HTMLInputElement>('#inp-ws-code')!;

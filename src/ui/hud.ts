@@ -337,7 +337,7 @@ export class HudController {
         this.sbClockEl.textContent = clockStr;
         this.sbClockEl.classList.toggle('overtime', match.overtime);
       }
-      const pingStr = match.isHost && room.transport === 'p2p' ? 'HOST' : `${match.pingMs}ms`;
+      const pingStr = match.isHost && room.transport !== 'ws' ? 'HOST' : `${match.pingMs}ms`;
       const metaStr = `${room.format.toUpperCase()} · ${room.roomCode} · ${pingStr}`;
       if (metaStr !== this.lastSbMeta) {
         this.lastSbMeta = metaStr;

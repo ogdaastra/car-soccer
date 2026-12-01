@@ -1,0 +1,13 @@
+{
+  "name": "car-soccer-azure-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Same-origin Azure Static Web Apps WebRTC signaling and firewall-safe HTTPS relay",
+  "main": "src/functions/*.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@azure/functions": "^4.5.0"
+  }
+}

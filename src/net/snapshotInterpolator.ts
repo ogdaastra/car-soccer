@@ -39,6 +39,10 @@ export class SnapshotInterpolator {
   private latestSnap: NetWorldSnapshot | null = null;
   private renderDelayMs = 36; // ~2 packets at 60Hz for jitter-free smoothness
 
+  setRenderDelay(ms: number): void {
+    this.renderDelayMs = Math.max(20, Math.min(140, ms));
+  }
+
   reset(): void {
     this.buffer.length = 0;
     this.latestSnap = null;

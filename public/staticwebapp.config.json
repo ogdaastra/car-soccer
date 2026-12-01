@@ -1,4 +1,20 @@
 {
+  "platform": {
+    "apiRuntime": "node:20"
+  },
+  "navigationFallback": {
+    "rewrite": "/index.html",
+    "exclude": [
+      "/api/*",
+      "/assets/*",
+      "/*.wasm",
+      "/*.js",
+      "/*.css",
+      "/*.png",
+      "/*.svg",
+      "/*.ico"
+    ]
+  },
   "mimeTypes": {
     ".wasm": "application/wasm",
     ".js": "application/javascript; charset=utf-8"

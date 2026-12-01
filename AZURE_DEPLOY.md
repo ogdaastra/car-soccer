@@ -1,32 +1,24 @@
-# Deploying RL Physics Lab to Azure (Static Web Apps + Optional Dedicated Server)
+# Hosting Online Multiplayer 100% on Azure
 
-## 1. Zero-Server Online Play (Azure Static Web Apps / Vercel)
-Your frontend already includes **zero-server WebRTC P2P multiplayer (`1v1`, `2v2`, `3v3`)** plus `public/staticwebapp.config.json` (which sets `Content-Type: application/wasm` for `/rocketsim.wasm`).
+## 1. Built-In Azure Static Web Apps Online (Default — Zero Extra Setup)
+Your existing Azure Static Web App (`*.azurestaticapps.net`) now hosts **100% of online multiplayer on the exact same Azure domain** via the built-in Managed Function at `api/` (`/api/signal`) — **zero third-party signaling servers** (`peerjs.com`, Vercel, etc. are never contacted!).
 
-Simply push to `main`:
-- Click **Online** → **P2P Room (Zero Server)** → **Create Room**
-- Click **Copy Invite Link** and send it to friends (`https://<your-app>.azurestaticapps.net/?room=XXXXXX`)
-- Works immediately with **$0 backend cost**!
+How it works automatically after pushing to `main`:
+- **Same-Origin WebRTC Signaling (`/api/signal`)**: Connects players directly peer-to-peer on office/school LANs or home networks (`< 2 ms` LAN latency, 60Hz snapshots) even when external STUN servers are blocked.
+- **Automatic Firewall-Safe HTTPS Relay Fallback**: If a corporate/school firewall also blocks WebRTC UDP, guests automatically switch to pure HTTPS port 443 relay through `/api/signal` (or you can select **Firewall-Safe HTTPS Only** in the **Online** menu).
+- **Live Azure Rooms Browser**: Colleagues opening the same Azure link see active rooms immediately under **Live Rooms on This Azure Site** and can join in one click (6-letter room codes and `?room=XXXXXX` invite links also work).
 
 ---
 
-## 2. Optional: Deploy the Dedicated 120Hz Server (Public Quick Match & Fair Ping)
-The `server/` folder runs the **exact same 120Hz Bullet 3.24 + RocketSim WASM engine** inside Node.js 22 with public **1v1 / 2v2 / 3v3 Quick Match** queues and custom rooms.
+## 2. Optional Upgrade: Single-Origin Dedicated 120Hz Azure Server
+If you ever want a dedicated authoritative 120Hz WebSocket server (fair ping across offices + public `1v1` / `2v2` / `3v3` Quick Match queues), `server/Dockerfile` builds an **all-in-one single-origin container** serving both the 3D frontend (`dist/`) and `wss://` WebSockets on one Azure domain (`*.azurecontainerapps.io` or `*.azurewebsites.net`).
 
-### Local Run
-```bash
-cd server
-npm install
-npm start
-# WebSocket listens on ws://localhost:8787 (health check: http://localhost:8787/health)
-```
-
-### Deploy to Azure Container Apps (Recommended — Built-In WebSockets + WSS TLS)
+### Deploy to Azure Container Apps
 From the repository root:
 ```bash
 az login
 az containerapp up \
-  --name rl-physics-server \
+  --name rl-physics-azure \
   --resource-group <your-resource-group> \
   --location eastus \
   --source . \
@@ -34,6 +26,4 @@ az containerapp up \
   --target-port 8787 \
   --ingress external
 ```
-Then copy the generated HTTPS domain (e.g. `rl-physics-server.<region>.azurecontainerapps.io`) and:
-1. Either paste `wss://rl-physics-server.<region>.azurecontainerapps.io` directly into **Online → Dedicated Server → Server URL**, **OR**
-2. Set `VITE_WS_URL=wss://rl-physics-server.<region>.azurecontainerapps.io` in your Azure Static Web App / GitHub Actions environment variables so it is pre-filled for every visitor automatically!
+Open the generated `https://rl-physics-azure.<region>.azurecontainerapps.io` link directly — the app automatically detects `/health` (`ws: true`) and pre-configures same-origin `wss://<host>/ws` with zero external domains!

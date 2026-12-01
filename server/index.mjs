@@ -661,16 +661,93 @@ async function tryMatchQueue(fmt) {
   }
 }
 
+const DIST_DIR = path.resolve(__dirname, '../dist');
+const HAS_DIST = fs.existsSync(path.join(DIST_DIR, 'index.html'));
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function serveStaticFile(reqPath, res) {
+  let cleanPath = '/';
+  try {
+    cleanPath = decodeURIComponent((reqPath || '/').split('?')[0]);
+  } catch {
+    cleanPath = '/';
+  }
+  const rel = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
+  let target = path.resolve(DIST_DIR, rel);
+  if (target !== DIST_DIR && !target.startsWith(DIST_DIR + path.sep)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Forbidden');
+    return;
+  }
+  if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    // SPA fallback for routes without a file extension
+    if (!path.extname(rel)) {
+      target = path.join(DIST_DIR, 'index.html');
+    } else {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+  }
+  const ext = path.extname(target).toLowerCase();
+  const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  const cache =
+    ext === '.html'
+      ? 'no-cache'
+      : rel.startsWith('assets/') || rel === 'rocketsim.wasm' || rel === 'rocketsim.js'
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=3600';
+  res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': cache });
+  const stream = fs.createReadStream(target);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain' });
+    res.end();
+  });
+  stream.pipe(res);
+}
+
 const server = http.createServer((req, res) => {
-  if (req.url === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  const urlPath = (req.url || '/').split('?')[0];
+  if (urlPath === '/health') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+    });
     res.end(
       JSON.stringify({
         ok: true,
+        ws: true,
+        staticHosted: HAS_DIST,
         rooms: rooms.size,
         queued: { '1v1': queues['1v1'].length, '2v2': queues['2v2'].length, '3v3': queues['3v3'].length },
       })
     );
+    return;
+  }
+  if (urlPath === '/api/signal') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: false, mode: 'dedicated-ws' }));
+    return;
+  }
+  if (urlPath.startsWith('/api/')) {
+    res.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: false, error: 'Use WebSocket endpoint /ws on Dedicated 120Hz Server' }));
+    return;
+  }
+  if (HAS_DIST) {
+    serveStaticFile(req.url, res);
     return;
   }
   res.writeHead(200, { 'Content-Type': 'text/plain' });

@@ -800,8 +800,9 @@ async function bootstrap(): Promise<void> {
   });
 
   onlineModal = new OnlineModal(onlineRoot, {
-    onCreateP2P: (fmt, name) => online.createP2PRoom(fmt, getLocalProfile(name)),
-    onJoinP2P: (code, name) => online.joinP2PRoom(code, getLocalProfile(name)),
+    onCreateAzure: (fmt, name, pref) => void online.createAzureRoom(fmt, getLocalProfile(name), pref),
+    onJoinAzure: (code, name, pref) => void online.joinAzureRoom(code, getLocalProfile(name), pref),
+    onRefreshAzureRooms: () => online.listAzureRooms(),
     onWsCreateRoom: (url, fmt, name) => online.connectWsCreateRoom(url, fmt, getLocalProfile(name)),
     onWsJoinRoom: (url, code, name) => online.connectWsJoinRoom(url, code, getLocalProfile(name)),
     onWsQuickMatch: (url, fmt, name) => online.connectWsQuickMatch(url, fmt, getLocalProfile(name)),
@@ -817,6 +818,9 @@ async function bootstrap(): Promise<void> {
     },
     onClose: () => setOnlineModalOpen(false),
   });
+
+  // Non-blocking same-origin probe for Azure SWA /api/signal and/or Dedicated Azure WS /health
+  void online.detectBackendCapabilities().then((caps) => onlineModal.applyBackendCapabilities(caps));
 
   input = new InputManager(canvas, {
     onToggleBallCam: () => cameraController.toggleBallCam(),
@@ -1022,6 +1026,8 @@ async function bootstrap(): Promise<void> {
     online: {
       state: () => ({
         mode: online.mode,
+        transportKind: online.transportKind,
+        connectionLabel: online.activeConnectionLabel,
         pingMs: online.pingMs,
         statusText: online.statusText,
         roomState: online.roomState,
@@ -1029,6 +1035,11 @@ async function bootstrap(): Promise<void> {
       }),
       openModal: () => setOnlineModalOpen(true),
       closeModal: () => setOnlineModalOpen(false),
+      createAzure: (fmt: '1v1' | '2v2' | '3v3', name: string, pref: 'auto' | 'relay' = 'auto') =>
+        online.createAzureRoom(fmt, getLocalProfile(name), pref),
+      joinAzure: (code: string, name: string, pref: 'auto' | 'relay' = 'auto') =>
+        online.joinAzureRoom(code, getLocalProfile(name), pref),
+      listAzureRooms: () => online.listAzureRooms(),
       connectWsCreate: (url: string, fmt: '1v1' | '2v2' | '3v3', name: string) =>
         online.connectWsCreateRoom(url, fmt, getLocalProfile(name)),
       connectWsJoin: (url: string, code: string, name: string) =>

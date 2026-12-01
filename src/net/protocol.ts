@@ -3,7 +3,17 @@
 
 export type MatchFormat = '1v1' | '2v2' | '3v3';
 export type MatchPhase = 'lobby' | 'countdown' | 'playing' | 'goal_scored' | 'post_match';
-export type NetTransportKind = 'p2p' | 'ws';
+export type NetTransportKind = 'azure_rtc' | 'azure_relay' | 'p2p' | 'ws';
+
+export interface AzurePublicRoom {
+  roomCode: string;
+  hostName: string;
+  format: MatchFormat;
+  phase: MatchPhase;
+  playerCount: number;
+  maxPlayers: number;
+  ageSec: number;
+}
 
 export const PHASE_TO_ID: Record<MatchPhase, number> = {
   lobby: 0,
@@ -599,4 +609,26 @@ export function generateRoomCode(): string {
 export function sanitizePlayerName(name: string | undefined): string {
   const cleaned = (name ?? '').replace(/[^\w \-.]/g, '').trim().slice(0, 16);
   return cleaned || 'Player';
+}
+
+export function bytesToBase64(data: ArrayBuffer | Uint8Array): string {
+  const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+  let bin = '';
+  for (let i = 0; i < u8.length; i++) {
+    bin += String.fromCharCode(u8[i]);
+  }
+  return btoa(bin);
+}
+
+export function base64ToUint8Array(b64: string): Uint8Array | null {
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
 }
