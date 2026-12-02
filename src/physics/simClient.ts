@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GameModeId, gameModeToInt, intToGameMode } from './constants';
 
+declare const __WASM_VERSION__: string;
+
 export interface CarControlsInput {
   throttle: number;  // -1..1
   steer: number;     // -1..1 (+1 = right)
@@ -382,12 +384,16 @@ export class RocketSimClient {
   }
 
   async init(): Promise<ArenaBundleData> {
-    const loaderUrl = `${import.meta.env.BASE_URL}rocketsim.js`;
+    const wasmVer =
+      typeof __WASM_VERSION__ === 'string' && __WASM_VERSION__.length > 0
+        ? __WASM_VERSION__
+        : 'dev';
+    const loaderUrl = `${import.meta.env.BASE_URL}rocketsim.js?v=${wasmVer}`;
     const imported = await import(/* @vite-ignore */ loaderUrl);
     const createModule = imported.default as (opts?: Record<string, unknown>) => Promise<EmscriptenModule>;
 
     this.mod = await createModule({
-      locateFile: (path: string) => `${import.meta.env.BASE_URL}${path}`,
+      locateFile: (path: string) => `${import.meta.env.BASE_URL}${path}?v=${wasmVer}`,
     });
 
     this.mod._sim_init();
@@ -396,6 +402,9 @@ export class RocketSimClient {
     this.multiCarPtr = this.mod._sim_get_multi_car_ptr?.() ?? 0;
     this.multiCarStride = this.mod._sim_get_multi_car_stride?.() ?? 40;
     this.dropshotTilesPtr = this.mod._sim_get_dropshot_tiles_ptr?.() ?? 0;
+    if (!this.mod._sim_set_game_mode || !this.mod._sim_get_dropshot_arena_vert_count) {
+      throw new Error('Loaded outdated rocketsim.wasm missing Heatseeker/Dropshot exports — please hard refresh.');
+    }
     this.readState();
 
     const vertCount = this.mod._sim_get_arena_vert_count();

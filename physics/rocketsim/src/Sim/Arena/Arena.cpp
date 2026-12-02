@@ -199,10 +199,22 @@ void Arena::ResetToRandomKickoff(int seed) {
 
 	BallState ballState = BallState();
 	if (gameMode == GameMode::HEATSEEKER) {
-		int nextRand = (*randEngine)();
-		Vec scale = Vec(1, (nextRand % 2) ? 1 : -1, 1);
+		int nextRandY = (*randEngine)();
+		int nextRandX = (*randEngine)();
+		Vec scale = Vec((nextRandX % 2) ? 1.f : -1.f, (nextRandY % 2) ? 1.f : -1.f, 1.f);
 		ballState.pos = Heatseeker::BALL_START_POS * scale;
 		ballState.vel = Heatseeker::BALL_START_VEL * scale;
+		ballState.hsInfo.yTargetDir = 0.f;
+		ballState.hsInfo.curTargetSpeed = Heatseeker::INITIAL_TARGET_SPEED;
+		ballState.hsInfo.timeSinceHit = 0.f;
+	} else if (gameMode == GameMode::DROPSHOT) {
+		ballState.pos = Vec(0.f, 0.f, RLConst::BALL_COLLISION_RADIUS_DROPSHOT);
+		ballState.vel = Vec(0.f, 0.f, 0.f);
+		ballState.angVel = Vec(0.f, 0.f, 0.f);
+		ballState.dsInfo.chargeLevel = 1;
+		ballState.dsInfo.accumulatedHitForce = 0.f;
+		ballState.dsInfo.yTargetDir = 0.f;
+		ballState.dsInfo.hasDamaged = false;
 	} else if (gameMode == GameMode::SNOWDAY) {
 		// Don't freeze
 		ballState.vel.z = FLT_EPSILON;

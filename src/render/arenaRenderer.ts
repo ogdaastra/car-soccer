@@ -571,37 +571,62 @@ function createGoalNetTexture(tintHex: string): THREE.CanvasTexture {
 }
 
 function createDropshotTileTexture(): THREE.CanvasTexture {
-  const size = 128;
+  const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#d4deea';
+  // Clean dark metallic outer chamfer base (eliminates black gaps AND grazing-angle flicker!)
+  ctx.fillStyle = '#0c1320';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle recessed inner hexagonal panel detail
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const drawHex = (r: number) => {
+    ctx.beginPath();
+    for (let k = 0; k < 6; k++) {
+      // Pointy-top hex aligned with U = 0.5 + vx/(2*R), V = 0.5 + vz/(2*R) (angles 90, 30, -30...)
+      const a = Math.PI * 0.5 - (k * Math.PI) / 3;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+
+  // Bright bevel rim inside outer seam (tinted smoothly by per-instance Blue/Orange color!)
+  drawHex(size * 0.488);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  // Inner armored Core 707 deck plate (slightly darker than the crisp glowing rim!)
+  drawHex(size * 0.442);
+  const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, size * 0.44);
+  grad.addColorStop(0, '#c8d4e3');
+  grad.addColorStop(0.78, '#9eb0c6');
+  grad.addColorStop(1, '#7a8da6');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Subtle recessed inner hex seam & center reactor rivet
+  drawHex(size * 0.30);
+  ctx.strokeStyle = 'rgba(12, 20, 34, 0.36)';
   ctx.lineWidth = 4;
-  ctx.beginPath();
-  for (let k = 0; k < 6; k++) {
-    const a = (k * Math.PI) / 3 - Math.PI / 6;
-    const px = size / 2 + Math.cos(a) * 44;
-    const py = size / 2 + Math.sin(a) * 44;
-    if (k === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.arc(size / 2, size / 2, 16, 0, Math.PI * 2);
+  ctx.arc(cx, cy, size * 0.11, 0, Math.PI * 2);
   ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   return tex;
 }
 
@@ -657,12 +682,17 @@ export class ArenaRenderer {
   private smallRingInst!: THREE.InstancedMesh;
   private haloInst!: THREE.InstancedMesh;
 
-  // Dropshot Core 707 instanced 140 breakable hex tiles (only 2 draw calls total!)
+  // Dropshot Core 707 exact instanced tiles:
+  // 114 full-hex prisms (rows 1..6) + 26 clipped Row-0 half-hex prisms + broken-hole outline rims (4 draw calls total!)
   private dsLipMat: THREE.MeshLambertMaterial | null = null;
   private dsWallMat: THREE.MeshBasicMaterial | null = null;
-  private dsTileTopInst: THREE.InstancedMesh | null = null;
-  private dsTileRimInst: THREE.InstancedMesh | null = null;
+  private dsFullTileInst: THREE.InstancedMesh | null = null;
+  private dsHalfTileInst: THREE.InstancedMesh | null = null;
+  private dsFullHoleRimInst: THREE.InstancedMesh | null = null;
+  private dsHalfHoleRimInst: THREE.InstancedMesh | null = null;
   private dsTileCoordsThree = new Float32Array(140 * 2); // [x, z]
+  private dsTileSlotMap = new Int16Array(140); // index inside full (0..113) or half (0..25) instanced mesh
+  private dsTileIsHalf = new Uint8Array(140); // 1 for Row-0 clipped half-hexes (0..12, 70..82), 0 for full hexes
   private dsTileStateCache = new Uint8Array(140);
   private dsTileDirtyTheme = true;
 
@@ -1336,22 +1366,22 @@ export class ArenaRenderer {
     orangeCore.position.set(0, -410, -2200);
     this.dropshotGroup.add(blueCore, orangeCore);
 
-    // Solid glowing Core 707 midline divider bar (cleanly covers |z| <= 127.368 UU)
-    const midDeckGeo = new THREE.BoxGeometry(10120, 4, 256);
+    // Solid glowing Core 707 midline divider bar (cleanly fills |z| <= 127.368 UU, ZERO overlap with Row-0 half-hexes!)
+    const midDeckGeo = new THREE.BoxGeometry(9964, 4, 254.0);
     const midDeck = new THREE.Mesh(
       midDeckGeo,
-      new THREE.MeshLambertMaterial({ color: 0x263447 })
+      new THREE.MeshLambertMaterial({ color: 0x223044 })
     );
-    midDeck.position.set(0, -0.3, 0);
+    midDeck.position.set(0, -1.6, 0);
     midDeck.receiveShadow = true;
     this.dropshotGroup.add(midDeck);
 
-    const midStripeGeo = new THREE.BoxGeometry(10040, 2.2, 22);
+    const midStripeGeo = new THREE.BoxGeometry(9920, 1.4, 22);
     const midStripe = new THREE.Mesh(
       midStripeGeo,
       new THREE.MeshBasicMaterial({ color: 0xf8fafc })
     );
-    midStripe.position.set(0, 1.9, 0);
+    midStripe.position.set(0, 0.9, 0);
     this.dropshotGroup.add(midStripe);
 
     // Glowing hexagonal wall elevation neon bands (225 UU, 1024 UU, 1564 UU)
@@ -1388,39 +1418,173 @@ export class ArenaRenderer {
     const ho = mergeStaticGeos(hexOrangeGeos);
     if (ho) this.dropshotGroup.add(new THREE.Mesh(ho, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
 
-    // 140 Instanced Hexagonal Floor Tiles (ONLY 2 draw calls total, zero Z-fighting!)
-    // CylinderGeometry(R, R, H, 6) has vertices at angles 0, 60, 120... around Y -> exact pointy-Z hex matching RL!
-    const tileTopGeo = new THREE.CylinderGeometry(402, 396, 18, 6);
-    const tileTopMat = new THREE.MeshLambertMaterial({
-      map: createDropshotTileTexture(),
+    // 140 Exact RocketSim Core 707 Hexagonal Floor Tiles (ONLY 4 draw calls total, ZERO gaps, ZERO midline overlap!)
+    // Exact RLConst::Dropshot dimensions: R = 442.5 UU, halfW = 383.215 UU, halfR = 221.25 UU.
+    // Build a 3D prism with top face at y=0 and 62 UU deep side walls so broken holes show real recessed walls!
+    const buildTilePrismGeo = (polyXZ: Array<[number, number]>, depth = 62): THREE.BufferGeometry => {
+      const n = polyXZ.length;
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const uvs: number[] = [];
+      const indicesOut: number[] = [];
+
+      let cx = 0;
+      let cz = 0;
+      for (const [vx, vz] of polyXZ) {
+        cx += vx;
+        cz += vz;
+      }
+      cx /= n;
+      cz /= n;
+
+      const R_UV = 442.5;
+      const pushV = (x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number) => {
+        const idx = positions.length / 3;
+        positions.push(x, y, z);
+        normals.push(nx, ny, nz);
+        uvs.push(u, v);
+        return idx;
+      };
+
+      // Top face fan (normal = +Y; polyXZ ordered (0,+R) -> (+W,+H) -> ... gives +Y via (p_i - c) x (p_{i+1} - c))
+      const cIdx = pushV(cx, 0, cz, 0, 1, 0, 0.5 + cx / (2 * R_UV), 0.5 + cz / (2 * R_UV));
+      const topIdx: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const [vx, vz] = polyXZ[i];
+        topIdx.push(pushV(vx, 0, vz, 0, 1, 0, 0.5 + vx / (2 * R_UV), 0.5 + vz / (2 * R_UV)));
+      }
+      for (let i = 0; i < n; i++) {
+        indicesOut.push(cIdx, topIdx[i], topIdx[(i + 1) % n]);
+      }
+
+      // Recessed 3D outer side walls (visible when an adjacent tile breaks open!)
+      for (let i = 0; i < n; i++) {
+        const [x0, z0] = polyXZ[i];
+        const [x1, z1] = polyXZ[(i + 1) % n];
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const len = Math.hypot(dx, dz) || 1;
+        // Outward normal for our (0,+R)->(+W,+H) ordering is (-dz, 0, +dx) / len
+        const nx = -dz / len;
+        const nz = dx / len;
+        const t0 = pushV(x0, 0, z0, nx, 0, nz, 0.04, 0.04);
+        const t1 = pushV(x1, 0, z1, nx, 0, nz, 0.04, 0.04);
+        const b1 = pushV(x1, -depth, z1, nx, 0, nz, 0.02, 0.02);
+        const b0 = pushV(x0, -depth, z0, nx, 0, nz, 0.02, 0.02);
+        indicesOut.push(t0, b0, b1, t0, b1, t1);
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(indicesOut);
+      return geo;
+    };
+
+    // Thin glowing outline rim shown ONLY around open broken holes (st === 2)!
+    const buildHoleRimGeo = (polyXZ: Array<[number, number]>, rimFrac = 0.89): THREE.BufferGeometry => {
+      const n = polyXZ.length;
+      const positions: number[] = [];
+      const indicesOut: number[] = [];
+      let cx = 0;
+      let cz = 0;
+      for (const [vx, vz] of polyXZ) {
+        cx += vx;
+        cz += vz;
+      }
+      cx /= n;
+      cz /= n;
+
+      for (let i = 0; i < n; i++) {
+        const [ox, oz] = polyXZ[i];
+        const ix = cx + (ox - cx) * rimFrac;
+        const iz = cz + (oz - cz) * rimFrac;
+        positions.push(ox, 0, oz);
+        positions.push(ix, 0, iz);
+      }
+      for (let i = 0; i < n; i++) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = ((i + 1) % n) * 2;
+        const d = c + 1;
+        indicesOut.push(a, c, b, b, c, d);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setIndex(indicesOut);
+      return geo;
+    };
+
+    const FULL_R = 442.4;
+    const FULL_W = 383.15;
+    const FULL_H = 221.2;
+    const fullHexPoly: Array<[number, number]> = [
+      [0, FULL_R],
+      [FULL_W, FULL_H],
+      [FULL_W, -FULL_H],
+      [0, -FULL_R],
+      [-FULL_W, -FULL_H],
+      [-FULL_W, FULL_H],
+    ];
+
+    // Exact RocketSim Row-0 clipped half-hex (Blue half z >= +1.5 relative to center at z = +127.368;
+    // Orange Row-0 uses the same geometry rotated 180 deg around Y -> z <= -1.5 relative to z = -127.368!)
+    const halfHexPoly: Array<[number, number]> = [
+      [0, FULL_R],
+      [FULL_W, FULL_H],
+      [FULL_W, 1.5],
+      [-FULL_W, 1.5],
+      [-FULL_W, FULL_H],
+    ];
+
+    const tileTopTex = createDropshotTileTexture();
+    const tileMat = new THREE.MeshLambertMaterial({
+      map: tileTopTex,
       color: 0xffffff,
     });
-    this.dsTileTopInst = new THREE.InstancedMesh(tileTopGeo, tileTopMat, 140);
-    this.dsTileTopInst.receiveShadow = true;
-    this.dsTileTopInst.frustumCulled = false;
-
-    const tileRimGeo = new THREE.RingGeometry(402, 436, 6);
-    tileRimGeo.rotateX(-Math.PI / 2);
-    tileRimGeo.rotateY(Math.PI / 6); // Align ring vertices with CylinderGeometry(6) hex!
-    const tileRimMat = new THREE.MeshBasicMaterial({
+    const holeRimMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     });
-    this.dsTileRimInst = new THREE.InstancedMesh(tileRimGeo, tileRimMat, 140);
-    this.dsTileRimInst.frustumCulled = false;
 
+    this.dsFullTileInst = new THREE.InstancedMesh(buildTilePrismGeo(fullHexPoly, 62), tileMat, 114);
+    this.dsHalfTileInst = new THREE.InstancedMesh(buildTilePrismGeo(halfHexPoly, 62), tileMat, 26);
+    this.dsFullHoleRimInst = new THREE.InstancedMesh(buildHoleRimGeo(fullHexPoly, 0.89), holeRimMat, 114);
+    this.dsHalfHoleRimInst = new THREE.InstancedMesh(buildHoleRimGeo(halfHexPoly, 0.88), holeRimMat, 26);
+
+    for (const inst of [this.dsFullTileInst, this.dsHalfTileInst]) {
+      inst.receiveShadow = true;
+      inst.frustumCulled = false;
+    }
+    for (const inst of [this.dsFullHoleRimInst, this.dsHalfHoleRimInst]) {
+      inst.frustumCulled = false;
+    }
+
+    let fullCursor = 0;
+    let halfCursor = 0;
     for (let i = 0; i < 140; i++) {
       const rlX = tilePositionsXY[i * 2 + 0];
       const rlY = tilePositionsXY[i * 2 + 1];
       rlPosToThree(rlX, rlY, 0, this.tmpPos);
       this.dsTileCoordsThree[i * 2 + 0] = this.tmpPos.x;
       this.dsTileCoordsThree[i * 2 + 1] = this.tmpPos.z;
+
+      const localIdx = i % 70;
+      const isRow0Half = localIdx < 13; // First row along midline has 13 half-hex tiles per team!
+      this.dsTileIsHalf[i] = isRow0Half ? 1 : 0;
+      this.dsTileSlotMap[i] = isRow0Half ? halfCursor++ : fullCursor++;
     }
 
-    this.dropshotGroup.add(this.dsTileTopInst, this.dsTileRimInst);
+    this.dropshotGroup.add(
+      this.dsFullTileInst,
+      this.dsHalfTileInst,
+      this.dsFullHoleRimInst,
+      this.dsHalfHoleRimInst
+    );
     this.dsTileStateCache.fill(255); // Force initial sync
 
     // Debug collision wireframe for Dropshot
@@ -1436,13 +1600,19 @@ export class ArenaRenderer {
   }
 
   public updateDropshotTiles(tileStates: Uint8Array): void {
-    if (!this.dsTileTopInst || !this.dsTileRimInst) return;
+    if (!this.dsFullTileInst || !this.dsHalfTileInst || !this.dsFullHoleRimInst || !this.dsHalfHoleRimInst) {
+      return;
+    }
     const isDay = this.currentTheme === 'day';
 
-    let topDirty = false;
-    let rimDirty = false;
-    let topColorDirty = false;
-    let rimColorDirty = false;
+    let fullDirty = false;
+    let halfDirty = false;
+    let fullColorDirty = false;
+    let halfColorDirty = false;
+    let fullRimDirty = false;
+    let halfRimDirty = false;
+    let fullRimColorDirty = false;
+    let halfRimColorDirty = false;
 
     for (let i = 0; i < 140; i++) {
       const st = tileStates[i] ?? 0;
@@ -1450,79 +1620,104 @@ export class ArenaRenderer {
       this.dsTileStateCache[i] = st;
 
       const isOrange = i >= 70;
+      const isHalf = this.dsTileIsHalf[i] === 1;
+      const slot = this.dsTileSlotMap[i];
       const x = this.dsTileCoordsThree[i * 2 + 0];
       const z = this.dsTileCoordsThree[i * 2 + 1];
+      const rotY = isHalf && isOrange ? Math.PI : 0;
+
+      const tileInst = isHalf ? this.dsHalfTileInst : this.dsFullTileInst;
+      const rimInst = isHalf ? this.dsHalfHoleRimInst : this.dsFullHoleRimInst;
 
       if (st === 2) {
-        // Broken tile: open hole into glowing core pit!
-        this.dummy.position.set(x, -20, z);
-        this.dummy.rotation.set(0, 0, 0);
+        // Broken tile: hide plate completely -> opens straight down into the deep reactor pit!
+        this.dummy.position.set(x, -80, z);
+        this.dummy.rotation.set(0, rotY, 0);
         this.dummy.scale.set(0, 0, 0);
         this.dummy.updateMatrix();
-        this.dsTileTopInst.setMatrixAt(i, this.dummy.matrix);
-        topDirty = true;
+        tileInst.setMatrixAt(slot, this.dummy.matrix);
+        if (isHalf) halfDirty = true;
+        else fullDirty = true;
 
-        // Bright glowing hex frame highlighting the open scoring pit
-        this.dummy.position.set(x, 2.2, z);
+        // Bright glowing hex outline highlighting the open scoring hole
+        this.dummy.position.set(x, 1.4, z);
+        this.dummy.rotation.set(0, rotY, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        this.dsTileRimInst.setMatrixAt(i, this.dummy.matrix);
+        rimInst.setMatrixAt(slot, this.dummy.matrix);
         this.tmpColor.setHex(isOrange ? 0xff7b1a : 0x22d3ee);
-        this.dsTileRimInst.setColorAt(i, this.tmpColor);
-        rimDirty = true;
-        rimColorDirty = true;
-      } else if (st === 1) {
-        // Damaged tile (1 hit from breaking!): glowing vibrant team energy plate slightly recessed
-        this.dummy.position.set(x, -12.0, z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(0.985, 1, 0.985);
-        this.dummy.updateMatrix();
-        this.dsTileTopInst.setMatrixAt(i, this.dummy.matrix);
-        this.tmpColor.setHex(isOrange ? 0xf97316 : 0x0ea5e9);
-        this.dsTileTopInst.setColorAt(i, this.tmpColor);
-        topDirty = true;
-        topColorDirty = true;
-
-        this.dummy.position.set(x, 1.8, z);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        this.dsTileRimInst.setMatrixAt(i, this.dummy.matrix);
-        this.tmpColor.setHex(isOrange ? 0xfef08a : 0xbae6fd);
-        this.dsTileRimInst.setColorAt(i, this.tmpColor);
-        rimDirty = true;
-        rimColorDirty = true;
-      } else {
-        // Intact tile: crisp armored Core 707 slate with subtle team-colored hex grid
-        this.dummy.position.set(x, -9.8, z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        this.dsTileTopInst.setMatrixAt(i, this.dummy.matrix);
-        if (isDay) {
-          this.tmpColor.setHex(isOrange ? 0x5c4f49 : 0x465b73);
+        rimInst.setColorAt(slot, this.tmpColor);
+        if (isHalf) {
+          halfRimDirty = true;
+          halfRimColorDirty = true;
         } else {
-          this.tmpColor.setHex(isOrange ? 0x3b2f2a : 0x26384d);
+          fullRimDirty = true;
+          fullRimColorDirty = true;
         }
-        this.dsTileTopInst.setColorAt(i, this.tmpColor);
-        topDirty = true;
-        topColorDirty = true;
+      } else if (st === 1) {
+        // Damaged tile (1 hit from breaking!): recessed -8 UU and glowing bright vibrant Blue / Orange!
+        this.dummy.position.set(x, -8.0, z);
+        this.dummy.rotation.set(0, rotY, 0);
+        this.dummy.scale.set(0.992, 1, 0.992);
+        this.dummy.updateMatrix();
+        tileInst.setMatrixAt(slot, this.dummy.matrix);
+        this.tmpColor.setHex(isOrange ? 0xff8a1f : 0x22c7ff);
+        tileInst.setColorAt(slot, this.tmpColor);
 
-        this.dummy.position.set(x, 1.6, z);
+        // Hide broken-hole rim
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        rimInst.setMatrixAt(slot, this.dummy.matrix);
+
+        if (isHalf) {
+          halfDirty = true;
+          halfColorDirty = true;
+          halfRimDirty = true;
+        } else {
+          fullDirty = true;
+          fullColorDirty = true;
+          fullRimDirty = true;
+        }
+      } else {
+        // Intact tile: crisp flush Core 707 armored deck at y=0 with clean subtle team tint!
+        this.dummy.position.set(x, 0.0, z);
+        this.dummy.rotation.set(0, rotY, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        this.dsTileRimInst.setMatrixAt(i, this.dummy.matrix);
-        this.tmpColor.setHex(isOrange ? 0x9a4a18 : 0x1e6ea1);
-        this.dsTileRimInst.setColorAt(i, this.tmpColor);
-        rimDirty = true;
-        rimColorDirty = true;
+        tileInst.setMatrixAt(slot, this.dummy.matrix);
+        if (isDay) {
+          this.tmpColor.setHex(isOrange ? 0x7c5d4c : 0x4c6e91);
+        } else {
+          this.tmpColor.setHex(isOrange ? 0x5c4032 : 0x2f5173);
+        }
+        tileInst.setColorAt(slot, this.tmpColor);
+
+        // Hide broken-hole rim on intact tiles (eliminates ALL grazing-angle flicker!)
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        rimInst.setMatrixAt(slot, this.dummy.matrix);
+
+        if (isHalf) {
+          halfDirty = true;
+          halfColorDirty = true;
+          halfRimDirty = true;
+        } else {
+          fullDirty = true;
+          fullColorDirty = true;
+          fullRimDirty = true;
+        }
       }
     }
 
     this.dsTileDirtyTheme = false;
-    if (topDirty) this.dsTileTopInst.instanceMatrix.needsUpdate = true;
-    if (rimDirty) this.dsTileRimInst.instanceMatrix.needsUpdate = true;
-    if (topColorDirty && this.dsTileTopInst.instanceColor) this.dsTileTopInst.instanceColor.needsUpdate = true;
-    if (rimColorDirty && this.dsTileRimInst.instanceColor) this.dsTileRimInst.instanceColor.needsUpdate = true;
+    if (fullDirty) this.dsFullTileInst.instanceMatrix.needsUpdate = true;
+    if (halfDirty) this.dsHalfTileInst.instanceMatrix.needsUpdate = true;
+    if (fullColorDirty && this.dsFullTileInst.instanceColor) this.dsFullTileInst.instanceColor.needsUpdate = true;
+    if (halfColorDirty && this.dsHalfTileInst.instanceColor) this.dsHalfTileInst.instanceColor.needsUpdate = true;
+    if (fullRimDirty) this.dsFullHoleRimInst.instanceMatrix.needsUpdate = true;
+    if (halfRimDirty) this.dsHalfHoleRimInst.instanceMatrix.needsUpdate = true;
+    if (fullRimColorDirty && this.dsFullHoleRimInst.instanceColor) this.dsFullHoleRimInst.instanceColor.needsUpdate = true;
+    if (halfRimColorDirty && this.dsHalfHoleRimInst.instanceColor) this.dsHalfHoleRimInst.instanceColor.needsUpdate = true;
   }
 
   /**

@@ -431,7 +431,7 @@ void SpawnAtKickoff(int preset) {
             case 5:
             case 0:
             default:
-                cs.pos = {0.0f, -4300.0f, RLConst::CAR_SPAWN_REST_Z};
+                cs.pos = {0.0f, -4050.0f, RLConst::CAR_SPAWN_REST_Z};
                 break;
         }
         cs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
@@ -470,17 +470,28 @@ void SpawnAtKickoff(int preset) {
 
     BallState bs;
     if (g_gameMode == 1) {
-        // Exact RL Heatseeker kickoff loft on Blue's side so the player can strike it to initiate homing
-        bs.pos = RLConst::Heatseeker::BALL_START_POS * Vec(1.0f, -1.0f, 1.0f);
-        bs.vel = RLConst::Heatseeker::BALL_START_VEL * Vec(1.0f, -1.0f, 1.0f);
+        // Exact RL Heatseeker kickoff loft on Blue's side (BALL_START_POS is already y=-2220 on Blue's half!)
+        static int s_hsServeSide = 0;
+        float sideSign = (preset == 2 || preset == 4)
+            ? -1.0f
+            : (preset == 1 || preset == 3)
+                ? 1.0f
+                : ((s_hsServeSide++ % 2 == 0) ? 1.0f : -1.0f);
+        bs.pos = RLConst::Heatseeker::BALL_START_POS * Vec(sideSign, 1.0f, 1.0f);
+        bs.vel = RLConst::Heatseeker::BALL_START_VEL;
         bs.angVel = {0.0f, 0.0f, 0.0f};
         bs.hsInfo.yTargetDir = 0.0f;
         bs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+        bs.hsInfo.timeSinceHit = 0.0f;
     } else if (g_gameMode == 2) {
         // Dropshot kickoff: ball starts centered on floor and auto-launches up at 0.26s (985 UU/s)
         bs.pos = {0.0f, 0.0f, RLConst::BALL_COLLISION_RADIUS_DROPSHOT};
         bs.vel = {0.0f, 0.0f, 0.0f};
         bs.angVel = {0.0f, 0.0f, 0.0f};
+        bs.dsInfo.chargeLevel = 1;
+        bs.dsInfo.accumulatedHitForce = 0.0f;
+        bs.dsInfo.yTargetDir = 0.0f;
+        bs.dsInfo.hasDamaged = false;
         g_arena->SetDropshotTilesState({});
     } else {
         bs.pos = {0.0f, 0.0f, RLConst::BALL_REST_Z};
@@ -930,9 +941,16 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
     switch (actionId) {
         case 1: {
             // Start Dribble: place ball gently on top of car hood moving with car
-            bs.pos = cs.pos + fwd2D * 14.0f + Vec(0.0f, 0.0f, 134.0f);
+            bs.pos = cs.pos + fwd2D * 14.0f + Vec(0.0f, 0.0f, (g_gameMode == 2) ? 142.0f : 134.0f);
             bs.vel = cs.vel + Vec(0.0f, 0.0f, 25.0f);
             bs.angVel = {0, 0, 0};
+            if (g_gameMode == 1) {
+                bs.hsInfo.yTargetDir = 0.0f;
+                bs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+                bs.hsInfo.timeSinceHit = 0.0f;
+            } else if (g_gameMode == 2) {
+                bs.dsInfo.yTargetDir = (g_car->team == Team::BLUE) ? 1.0f : -1.0f;
+            }
             g_arena->ball->SetState(bs);
             break;
         }
@@ -947,6 +965,11 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             if (spd > 2800.0f) vx = vx * (2800.0f / spd);
             bs.vel = vx;
             bs.angVel = {0, 0, 0};
+            if (g_gameMode == 1) {
+                bs.hsInfo.yTargetDir = 0.0f;
+                bs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+                bs.hsInfo.timeSinceHit = 0.0f;
+            }
             g_arena->ball->SetState(bs);
             break;
         }
@@ -959,16 +982,41 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             break;
         }
         case 4: {
-            // Defend Shot: fire shot toward nearest goal (or active Heatseeker homing volley!)
+            // Defend Shot: mode-tailored drill (Soccar shot, Heatseeker varied incoming homing volley, Dropshot charged slam!)
             if (g_gameMode == 1) {
-                float targetDir = (cs.pos.y < 0.0f) ? -1.0f : 1.0f;
-                bs.pos = {1400.0f, -targetDir * 3200.0f, 380.0f};
-                Vec dir = Vec(-1000.0f, targetDir * 3200.0f, 520.0f).Normalized();
+                static int s_hsVolleyIdx = 0;
+                const int variant = s_hsVolleyIdx++ % 4;
+                float targetDir = (cs.pos.y <= 0.0f) ? -1.0f : 1.0f;
+                const float spawnX = (variant == 0) ? 1650.0f : (variant == 1) ? -1650.0f : (variant == 2) ? 2350.0f : -1100.0f;
+                const float spawnZ = (variant == 2) ? 720.0f : (variant == 3) ? 540.0f : 380.0f;
+                const float aimX   = (variant == 0) ? -1150.0f : (variant == 1) ? 1150.0f : (variant == 2) ? -1550.0f : 650.0f;
+                const float aimZ   = (variant == 2) ? 780.0f : 500.0f;
+                bs.pos = {spawnX, -targetDir * 3300.0f, spawnZ};
+                Vec dir = Vec(aimX, targetDir * 3200.0f, aimZ).Normalized();
                 bs.vel = dir * RLConst::Heatseeker::INITIAL_TARGET_SPEED;
                 bs.angVel = {0, 0, 0};
                 bs.hsInfo.yTargetDir = targetDir;
                 bs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
-                bs.hsInfo.timeSinceHit = 1.0f;
+                bs.hsInfo.timeSinceHit = 1.5f;
+                g_arena->ball->SetState(bs);
+            } else if (g_gameMode == 2) {
+                // Dropshot: loft a charged Blue ball onto Orange's half (Stage 2 -> 7 tiles!)
+                float targetDir = (g_car->team == Team::BLUE) ? 1.0f : -1.0f;
+                Vec target = {0.0f, targetDir * 2100.0f, 120.0f};
+                Vec delta = target - bs.pos;
+                float dist = delta.Length();
+                float t = std::clamp(dist / 1700.0f, 0.7f, 1.45f);
+                bs.vel = {
+                    delta.x / t,
+                    delta.y / t,
+                    (delta.z - 0.5f * RLConst::GRAVITY_Z * t * t) / t
+                };
+                bs.angVel = {0, 0, 0};
+                bs.dsInfo.yTargetDir = targetDir;
+                if (bs.dsInfo.chargeLevel < 2) {
+                    bs.dsInfo.chargeLevel = 2;
+                    bs.dsInfo.accumulatedHitForce = RLConst::Dropshot::MIN_ABSORBED_FORCE_FOR_CHARGE;
+                }
                 g_arena->ball->SetState(bs);
             } else {
                 float goalY = (cs.pos.y < 0.0f) ? -5120.0f : 5120.0f;
@@ -989,25 +1037,42 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
         case 5: {
             // Wall-to-Air Dribble / Flip Reset Setup on Right Side Wall
             CarState ncs;
-            ncs.pos = {2400.0f, -600.0f, RLConst::CAR_SPAWN_REST_Z};
-            ncs.vel = {1050.0f, 220.0f, 0.0f};
-            ncs.rotMat = Angle(std::atan2(220.0f, 1050.0f), 0.0f, 0.0f).ToRotMat();
-            ncs.boost = 100.0f;
-            ncs.isOnGround = true;
-            g_car->SetState(ncs);
-
             BallState nbs;
-            nbs.pos = {3150.0f, -440.0f, g_arena->GetMutatorConfig().ballRadius};
-            nbs.vel = {1120.0f, 235.0f, 0.0f};
+            if (g_gameMode == 2) {
+                // Inside Dropshot's hexagonal Core 707 arena heading cleanly toward the right angled hex wall
+                ncs.pos = {2650.0f, -520.0f, RLConst::CAR_SPAWN_REST_Z + 1.5f};
+                ncs.vel = {1050.0f, 220.0f, 0.0f};
+                ncs.rotMat = Angle(std::atan2(220.0f, 1050.0f), 0.0f, 0.0f).ToRotMat();
+                ncs.boost = 100.0f;
+                ncs.isOnGround = true;
+
+                nbs.pos = {3400.0f, -360.0f, RLConst::BALL_COLLISION_RADIUS_DROPSHOT};
+                nbs.vel = {1120.0f, 235.0f, 0.0f};
+                nbs.dsInfo.yTargetDir = 1.0f;
+            } else {
+                ncs.pos = {2400.0f, -600.0f, RLConst::CAR_SPAWN_REST_Z};
+                ncs.vel = {1050.0f, 220.0f, 0.0f};
+                ncs.rotMat = Angle(std::atan2(220.0f, 1050.0f), 0.0f, 0.0f).ToRotMat();
+                ncs.boost = 100.0f;
+                ncs.isOnGround = true;
+
+                nbs.pos = {3150.0f, -440.0f, g_arena->GetMutatorConfig().ballRadius};
+                nbs.vel = {1120.0f, 235.0f, 0.0f};
+                if (g_gameMode == 1) {
+                    nbs.hsInfo.yTargetDir = 0.0f;
+                    nbs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+                }
+            }
             nbs.angVel = {0, 0, 0};
             nbs.isExploded = false;
+            g_car->SetState(ncs);
             g_arena->ball->SetState(nbs);
             break;
         }
         case 6: {
             // Aerial Redirect / High Center Pass Setup
             CarState ncs;
-            ncs.pos = {0.0f, -2400.0f, RLConst::CAR_SPAWN_REST_Z};
+            ncs.pos = {0.0f, -2400.0f, RLConst::CAR_SPAWN_REST_Z + (g_gameMode == 2 ? 1.5f : 0.0f)};
             ncs.vel = {0.0f, 900.0f, 0.0f};
             ncs.rotMat = Angle(static_cast<float>(M_PI) * 0.5f, 0.0f, 0.0f).ToRotMat();
             ncs.boost = 100.0f;
@@ -1019,6 +1084,10 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             nbs.vel = {700.0f, -200.0f, 880.0f};
             nbs.angVel = {0, 0, 0};
             nbs.isExploded = false;
+            if (g_gameMode == 1) {
+                nbs.hsInfo.yTargetDir = 0.0f;
+                nbs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+            }
             g_arena->ball->SetState(nbs);
             break;
         }
@@ -1028,6 +1097,13 @@ EXPORT_FN void sim_freeplay_action(int actionId) {
             bs.pos.z = std::max(cs.pos.z + 80.0f, g_arena->GetMutatorConfig().ballRadius);
             bs.vel = cs.vel * 0.85f;
             bs.angVel = {0, 0, 0};
+            if (g_gameMode == 1) {
+                bs.hsInfo.yTargetDir = 0.0f;
+                bs.hsInfo.curTargetSpeed = RLConst::Heatseeker::INITIAL_TARGET_SPEED;
+                bs.hsInfo.timeSinceHit = 0.0f;
+            } else if (g_gameMode == 2) {
+                bs.dsInfo.yTargetDir = (g_car->team == Team::BLUE) ? 1.0f : -1.0f;
+            }
             g_arena->ball->SetState(bs);
             break;
         }

@@ -445,7 +445,8 @@ bool Ball::_OnDropshotTileCollision(
 	dsInfo.lastDamageTick = tickCount;
 	dsInfo.accumulatedHitForce = 0;
 	dsInfo.chargeLevel = 1;
-	dsInfo.yTargetDir = 0;
+	// Keep dsInfo.yTargetDir (team color) on bounce just like real Rocket League Dropshot:
+	// discharge drops back to Stage 1, while double-bounces on the opponent's half still damage tiles!
 	return true;
 }
 

@@ -24,14 +24,14 @@
       "route": "/rocketsim.wasm",
       "headers": {
         "Content-Type": "application/wasm",
-        "Cache-Control": "public, max-age=31536000, immutable"
+        "Cache-Control": "public, max-age=3600, must-revalidate"
       }
     },
     {
       "route": "/rocketsim.js",
       "headers": {
         "Content-Type": "application/javascript; charset=utf-8",
-        "Cache-Control": "public, max-age=31536000, immutable"
+        "Cache-Control": "public, max-age=3600, must-revalidate"
       }
     }
   ]

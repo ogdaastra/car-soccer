@@ -340,37 +340,45 @@ export class BallRenderer {
     // Mode-specific emissive & energy shell styling
     if (state.gameMode === 'heatseeker' && state.hsTargetDir !== 0) {
       const heatNorm = Math.max(0, Math.min(1, (state.hsTargetSpeed - 2900) / (4600 - 2900)));
-      // Authentic RL Heatseeker color ramp: Electric Cyan -> Magenta/Purple -> Blazing Violet-White
+      // Iconic RL Heatseeker progression: Vivid Electric Purple -> Hot Neon Magenta -> Blazing White-Violet
       if (heatNorm < 0.5) {
-        this.tmpColor.setHex(0x38bdf8).lerp(new THREE.Color(0xc026d3), heatNorm * 2);
+        this.tmpColor.setHex(0xa855f7).lerp(new THREE.Color(0xec4899), heatNorm * 2);
       } else {
-        this.tmpColor.setHex(0xc026d3).lerp(new THREE.Color(0xfdf4ff), (heatNorm - 0.5) * 2);
+        this.tmpColor.setHex(0xec4899).lerp(new THREE.Color(0xfdf4ff), (heatNorm - 0.5) * 2);
       }
       this.ballMat.emissive.copy(this.tmpColor);
-      this.ballMat.emissiveIntensity = 1.35 + heatNorm * 1.4;
+      this.ballMat.emissiveIntensity = 1.65 + heatNorm * 1.55;
       this.energyShell.visible = true;
       this.energyShell.position.copy(this.tmpPos);
-      this.energyShell.rotation.set(this.animTime * 2.8, this.animTime * 3.6, 0);
-      const pulse = 1.0 + Math.sin(this.animTime * 18) * 0.035;
-      this.energyShell.scale.setScalar(pulse * (0.98 + heatNorm * 0.08));
+      this.energyShell.rotation.set(this.animTime * (3.2 + heatNorm * 3.5), this.animTime * (4.1 + heatNorm * 3.2), 0);
+      const pulse = 1.02 + Math.sin(this.animTime * (16 + heatNorm * 14)) * 0.04;
+      this.energyShell.scale.setScalar(pulse * (1.0 + heatNorm * 0.1));
       this.energyShellMat.color.copy(this.tmpColor);
-      this.energyShellMat.opacity = 0.28 + heatNorm * 0.34;
+      this.energyShellMat.opacity = 0.42 + heatNorm * 0.36;
     } else if (state.gameMode === 'dropshot') {
       const dir = state.dsTargetDir;
       const charge = state.dsChargeLevel; // 1, 2, or 3
       const teamHex = dir > 0 ? 0x38bdf8 : dir < 0 ? 0xf97316 : 0xe2e8f0;
       this.ballMat.emissive.setHex(teamHex);
-      this.ballMat.emissiveIntensity = dir === 0 ? 0.65 : 0.95 + (charge - 1) * 0.65;
+      this.ballMat.emissiveIntensity = dir === 0 ? 0.65 : 1.08 + (charge - 1) * 0.72;
 
       if (charge >= 2) {
         this.energyShell.visible = true;
         this.energyShell.position.copy(this.tmpPos);
-        const spinSpd = charge === 3 ? 6.2 : 3.2;
+        const spinSpd = charge === 3 ? 6.8 : 3.4;
         this.energyShell.rotation.set(this.animTime * spinSpd, -this.animTime * spinSpd * 0.8, 0);
-        const pulse = radiusScale * (charge === 3 ? 1.08 + Math.sin(this.animTime * 26) * 0.055 : 1.02 + Math.sin(this.animTime * 15) * 0.03);
+        const pulse = radiusScale * (charge === 3 ? 1.1 + Math.sin(this.animTime * 28) * 0.06 : 1.03 + Math.sin(this.animTime * 16) * 0.035);
         this.energyShell.scale.setScalar(pulse);
-        this.energyShellMat.color.setHex(charge === 3 ? (dir > 0 ? 0x7dd3fc : 0xfdba74) : teamHex);
-        this.energyShellMat.opacity = charge === 3 ? 0.58 : 0.32;
+        this.energyShellMat.color.setHex(charge === 3 ? (dir > 0 ? 0xbae6fd : 0xfed7aa) : teamHex);
+        this.energyShellMat.opacity = charge === 3 ? 0.68 : 0.38;
+      } else if (dir !== 0) {
+        // Subtle Stage-1 team energy contour so Blue vs Orange ownership reads unmistakably in Dropshot!
+        this.energyShell.visible = true;
+        this.energyShell.position.copy(this.tmpPos);
+        this.energyShell.rotation.set(this.animTime * 1.4, -this.animTime * 1.1, 0);
+        this.energyShell.scale.setScalar(radiusScale * 0.99);
+        this.energyShellMat.color.setHex(teamHex);
+        this.energyShellMat.opacity = 0.16;
       } else {
         this.energyShell.visible = false;
       }
@@ -380,7 +388,7 @@ export class BallRenderer {
       this.energyShell.visible = false;
     }
 
-    this.groundIndicator.position.set(this.tmpPos.x, state.gameMode === 'dropshot' ? 4.2 : 2.5, this.tmpPos.z);
+    this.groundIndicator.position.set(this.tmpPos.x, state.gameMode === 'dropshot' ? 2.4 : 2.5, this.tmpPos.z);
 
     // Exact RL height-encoded inner circle: shrinks nonlinearly across 0..1950 UU so low & high aerial heights read clearly
     const heightAboveRest = Math.max(0, state.ballPosRL[2] - RL_CONST.BALL_REST_Z);

@@ -32,30 +32,48 @@ class RibbonTrail {
   private count = 0;
   private readonly maxPts: number;
   private readonly halfWidth: number;
+  private readonly crossed: boolean;
   private positions: Float32Array;
   private colors: Float32Array;
   private baseColor: THREE.Color;
   private tmpSide = new THREE.Vector3();
+  private tmpUp = new THREE.Vector3();
   private tmpDir = new THREE.Vector3();
   private upVec = new THREE.Vector3(0, 1, 0);
 
-  constructor(scene: THREE.Scene, maxPts: number, halfWidth: number, colorHex: number, opacity = 0.75) {
+  constructor(
+    scene: THREE.Scene,
+    maxPts: number,
+    halfWidth: number,
+    colorHex: number,
+    opacity = 0.75,
+    crossed = false
+  ) {
     this.maxPts = maxPts;
     this.halfWidth = halfWidth;
+    this.crossed = crossed;
     this.baseColor = new THREE.Color(colorHex);
     this.ring = Array.from({ length: maxPts }, () => new THREE.Vector3());
 
-    const vertCount = maxPts * 2;
+    const vertsPerPt = crossed ? 4 : 2;
+    const vertCount = maxPts * vertsPerPt;
     this.positions = new Float32Array(vertCount * 3);
     this.colors = new Float32Array(vertCount * 3);
 
     const indices: number[] = [];
     for (let i = 0; i < maxPts - 1; i++) {
-      const a = i * 2;
+      const a = i * vertsPerPt;
       const b = a + 1;
-      const c = a + 2;
-      const d = a + 3;
+      const c = a + vertsPerPt;
+      const d = c + 1;
       indices.push(a, b, c, b, d, c);
+      if (crossed) {
+        const a2 = a + 2;
+        const b2 = a + 3;
+        const c2 = c + 2;
+        const d2 = c + 3;
+        indices.push(a2, b2, c2, b2, d2, c2);
+      }
     }
 
     const geo = new THREE.BufferGeometry();
@@ -81,6 +99,10 @@ class RibbonTrail {
 
   public setColor(colorHex: number): void {
     this.baseColor.setHex(colorHex);
+  }
+
+  public setOpacity(opacity: number): void {
+    (this.mesh.material as THREE.MeshBasicMaterial).opacity = opacity;
   }
 
   public clear(): void {
@@ -114,6 +136,7 @@ class RibbonTrail {
     this.mesh.visible = true;
     const posAttr = this.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
     const colAttr = this.mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const vertsPerPt = this.crossed ? 4 : 2;
 
     for (let i = 0; i < this.maxPts; i++) {
       const idx = i < n ? i : n - 1;
@@ -133,7 +156,11 @@ class RibbonTrail {
       const w = this.halfWidth * t;
       const fade = t * t;
 
-      const v0 = i * 2;
+      const r = this.baseColor.r * fade;
+      const g = this.baseColor.g * fade;
+      const b = this.baseColor.b * fade;
+
+      const v0 = i * vertsPerPt;
       const v1 = v0 + 1;
 
       this.positions[v0 * 3 + 0] = p.x - this.tmpSide.x * w;
@@ -144,16 +171,32 @@ class RibbonTrail {
       this.positions[v1 * 3 + 1] = p.y + this.tmpSide.y * w;
       this.positions[v1 * 3 + 2] = p.z + this.tmpSide.z * w;
 
-      const r = this.baseColor.r * fade;
-      const g = this.baseColor.g * fade;
-      const b = this.baseColor.b * fade;
-
       this.colors[v0 * 3 + 0] = r;
       this.colors[v0 * 3 + 1] = g;
       this.colors[v0 * 3 + 2] = b;
       this.colors[v1 * 3 + 0] = r;
       this.colors[v1 * 3 + 1] = g;
       this.colors[v1 * 3 + 2] = b;
+
+      if (this.crossed) {
+        this.tmpUp.crossVectors(this.tmpSide, this.tmpDir).normalize();
+        const v2 = v0 + 2;
+        const v3 = v0 + 3;
+        this.positions[v2 * 3 + 0] = p.x - this.tmpUp.x * w;
+        this.positions[v2 * 3 + 1] = p.y - this.tmpUp.y * w;
+        this.positions[v2 * 3 + 2] = p.z - this.tmpUp.z * w;
+
+        this.positions[v3 * 3 + 0] = p.x + this.tmpUp.x * w;
+        this.positions[v3 * 3 + 1] = p.y + this.tmpUp.y * w;
+        this.positions[v3 * 3 + 2] = p.z + this.tmpUp.z * w;
+
+        this.colors[v2 * 3 + 0] = r;
+        this.colors[v2 * 3 + 1] = g;
+        this.colors[v2 * 3 + 2] = b;
+        this.colors[v3 * 3 + 0] = r;
+        this.colors[v3 * 3 + 1] = g;
+        this.colors[v3 * 3 + 2] = b;
+      }
     }
 
     posAttr.needsUpdate = true;
@@ -298,9 +341,9 @@ export class VFXManager {
     this.particlePoints.renderOrder = 6;
     scene.add(this.particlePoints);
 
-    this.supersonicTrailL = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85);
-    this.supersonicTrailR = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85);
-    this.ballTrail = new RibbonTrail(scene, 20, 30, 0xf8fafc, 0.44);
+    this.supersonicTrailL = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85, false);
+    this.supersonicTrailR = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85, false);
+    this.ballTrail = new RibbonTrail(scene, 28, 36, 0xf8fafc, 0.52, true);
 
     // Thinner, crisper RL-style shockwave ring
     this.shockwaveGeo = new THREE.RingGeometry(21, 26.5, 28);
@@ -807,19 +850,62 @@ export class VFXManager {
     this.supersonicTrailL.push(carRenderer.rearWheelWorldLeft, state.isSupersonic && !state.isDemoed);
     this.supersonicTrailR.push(carRenderer.rearWheelWorldRight, state.isSupersonic && !state.isDemoed);
 
-    // 5. Ball Motion Ribbon Trail (Heatseeker purple-magenta homing trail, Dropshot electric charge trail, or fast Soccar!)
+    // 5. Ball Motion Ribbon Trail (Heatseeker purple-magenta 3D homing trail, Dropshot electric charge trail, or fast Soccar!)
     if (state.ballExploded) {
       this.ballTrail.clear();
     } else {
       const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
       if (state.gameMode === 'heatseeker' && state.hsTargetDir !== 0) {
         const heatNorm = Math.max(0, Math.min(1, (state.hsTargetSpeed - 2900) / 1700));
-        this.ballTrail.setColor(heatNorm > 0.55 ? 0xf0abfc : heatNorm > 0.2 ? 0xc026d3 : 0x38bdf8);
-        this.ballTrail.push(this.tmpBallPos, ballSpeed > 450);
+        this.ballTrail.setColor(heatNorm > 0.6 ? 0xf5d0fe : heatNorm > 0.2 ? 0xec4899 : 0xa855f7);
+        this.ballTrail.setOpacity(0.76 + heatNorm * 0.18);
+        this.ballTrail.push(this.tmpBallPos, ballSpeed > 320);
+        // Crisp trailing plasma ember sparks along the curved Heatseeker homing arc
+        if (ballSpeed > 600 && Math.random() < 0.45 + heatNorm * 0.4) {
+          this.tmpEmitVel.set(
+            (Math.random() - 0.5) * 180,
+            (Math.random() - 0.5) * 180,
+            (Math.random() - 0.5) * 180
+          );
+          this.spawnParticle(
+            this.tmpBallPos,
+            this.tmpEmitVel,
+            0.16 + Math.random() * 0.12,
+            6.0 + heatNorm * 4.5,
+            0.9,
+            heatNorm > 0.5 ? 1.0 : 0.78,
+            heatNorm > 0.5 ? 0.55 : 0.30,
+            1.0,
+            0,
+            3.5
+          );
+        }
       } else if (state.gameMode === 'dropshot' && state.dsTargetDir !== 0) {
-        this.ballTrail.setColor(state.dsTargetDir > 0 ? 0x38bdf8 : 0xf97316);
-        this.ballTrail.push(this.tmpBallPos, state.dsChargeLevel >= 2 || ballSpeed > 950);
+        const isBlue = state.dsTargetDir > 0;
+        this.ballTrail.setColor(isBlue ? 0x38bdf8 : 0xf97316);
+        this.ballTrail.setOpacity(state.dsChargeLevel >= 3 ? 0.82 : state.dsChargeLevel === 2 ? 0.65 : 0.42);
+        this.ballTrail.push(this.tmpBallPos, state.dsChargeLevel >= 2 || ballSpeed > 750);
+        if (state.dsChargeLevel >= 2 && ballSpeed > 300 && Math.random() < (state.dsChargeLevel === 3 ? 0.55 : 0.25)) {
+          this.tmpEmitVel.set(
+            (Math.random() - 0.5) * 220,
+            (Math.random() - 0.5) * 220,
+            (Math.random() - 0.5) * 220
+          );
+          this.spawnParticle(
+            this.tmpBallPos,
+            this.tmpEmitVel,
+            0.14 + Math.random() * 0.1,
+            state.dsChargeLevel === 3 ? 6.5 : 4.5,
+            0.7,
+            isBlue ? 0.35 : 1.0,
+            isBlue ? 0.85 : 0.6,
+            isBlue ? 1.0 : 0.18,
+            -180,
+            4.0
+          );
+        }
       } else {
+        this.ballTrail.setOpacity(0.46);
         if (ballSpeed > 1800) {
           this.ballTrail.setColor(state.ballPosRL[1] >= 0 ? 0xf97316 : 0x38bdf8);
         } else {

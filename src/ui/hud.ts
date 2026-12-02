@@ -158,7 +158,7 @@ export class HudController {
   private lastGoalTeam = -1;
   private lastDisplayBoost = -1;
   private lastBoostOffset = '';
-  private lastInfMode: boolean | null = null;
+  private lastBoostModeKey = '';
   private lastLowBoost: boolean | null = null;
   private lastBoosting: boolean | null = null;
   private lastBallCam: boolean | null = null;
@@ -873,8 +873,9 @@ export class HudController {
       this.boostArcEl.style.strokeDashoffset = offsetStr;
     }
     const effectiveInf = state.infiniteBoost || state.gameMode === 'heatseeker';
-    if (effectiveInf !== this.lastInfMode) {
-      this.lastInfMode = effectiveInf;
+    const boostModeKey = `${state.gameMode}:${effectiveInf ? 1 : 0}:${state.infiniteBoost ? 1 : 0}`;
+    if (boostModeKey !== this.lastBoostModeKey) {
+      this.lastBoostModeKey = boostModeKey;
       this.boostInfEl.textContent =
         state.gameMode === 'heatseeker'
           ? '∞ HEATSEEKER'
@@ -883,11 +884,23 @@ export class HudController {
             : effectiveInf
               ? '∞ FREE PLAY'
               : 'CONSUMED';
-      this.boostModeBtnEl.textContent = effectiveInf ? 'BOOST: ∞' : 'BOOST: CONSUMED';
+      this.boostModeBtnEl.textContent =
+        state.gameMode === 'heatseeker'
+          ? 'BOOST: ∞ (HS)'
+          : effectiveInf
+            ? 'BOOST: ∞'
+            : state.gameMode === 'dropshot'
+              ? 'BOOST: AUTO +10/S'
+              : 'BOOST: CONSUMED';
       this.boostModeBtnEl.classList.toggle('consumed', !effectiveInf);
-      this.boostModeBtnEl.title = effectiveInf
-        ? 'Infinite boost ON — click to enable boost consumption (33.3/s & boost pads)'
-        : 'Boost consumed at 33.3/s (collect pads to refill) — click for infinite boost';
+      this.boostModeBtnEl.title =
+        state.gameMode === 'heatseeker'
+          ? 'Heatseeker always uses infinite boost'
+          : effectiveInf
+            ? 'Infinite boost ON — click to enable boost consumption'
+            : state.gameMode === 'dropshot'
+              ? 'Dropshot auto-recharges +10/s — click for infinite Free Play boost'
+              : 'Boost consumed at 33.3/s (collect pads to refill) — click for infinite boost';
     }
     const isLow = !effectiveInf && boostClamped < 20;
     if (isLow !== this.lastLowBoost) {
@@ -976,8 +989,9 @@ export class HudController {
           this.goalBannerEl.classList.toggle('orange', ev.scoringTeam === 1);
           this.goalBannerEl.classList.toggle('blue', ev.scoringTeam === 0);
         } else {
+          const targetWord = state.gameMode === 'dropshot' ? 'FLOOR' : 'NET';
           this.goalTitleEl.textContent =
-            bannerGoalTeam === 1 ? 'ORANGE NET SCORED!' : 'BLUE NET SCORED!';
+            bannerGoalTeam === 1 ? `ORANGE ${targetWord} SCORED!` : `BLUE ${targetWord} SCORED!`;
           this.goalBannerEl.classList.toggle('orange', bannerGoalTeam === 1);
           this.goalBannerEl.classList.toggle('blue', bannerGoalTeam === 0);
           this.goalSpeedEl.textContent = `${Math.round(kmh)} KM/H · ${Math.round(mph)} MPH`;

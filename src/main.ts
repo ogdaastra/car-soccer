@@ -756,7 +756,10 @@ async function bootstrap(): Promise<void> {
   };
 
   const applyGameMode = (mode: GameModeId, persist = true) => {
-    if (online?.isInMatch) return;
+    if (online?.isInMatch) {
+      drawer.syncGameMode(sim.state.gameMode);
+      return;
+    }
     labState.gameMode = mode;
     sim.setGameMode(mode);
     sim.setInfiniteBoost(mode === 'heatseeker' ? true : labState.infiniteBoost);
