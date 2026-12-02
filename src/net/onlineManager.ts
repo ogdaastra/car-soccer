@@ -63,6 +63,11 @@ interface PeerChannels {
   fast: DataConnection | null;
 }
 
+interface SeqCtrlMsg {
+  seq: number;
+  raw: string;
+}
+
 interface AzureGuestPeer {
   peerId: string;
   transport: 'connecting' | 'rtc' | 'relay';
@@ -72,6 +77,16 @@ interface AzureGuestPeer {
   pendingIce: RTCIceCandidateInit[];
   iceOutBuf: RTCIceCandidateInit[];
   iceFlushTimer: number | null;
+  lastOfferSdp: string;
+  localAnswerSdp: string;
+  allLocalIce: RTCIceCandidateInit[];
+  answerResendTimer: number | null;
+  answerResendCount: number;
+  nextCtrlSeq: number;
+  unackedCtrl: SeqCtrlMsg[];
+  lastGuestCtrlSeq: number;
+  lastInputSeq: number;
+  lastHeardAt: number;
 }
 
 interface AzureSession {
@@ -85,8 +100,21 @@ interface AzureSession {
 
 const PEER_PREFIX = 'rllab-';
 const AZURE_SIGNAL_ENDPOINT = '/api/signal';
-const RTC_FALLBACK_TIMEOUT_MS = 4500;
-const RELAY_TICK_MS = 38; // ~26Hz full-duplex firewall-safe HTTPS relay
+const RTC_FALLBACK_TIMEOUT_MS = 5500;
+const RELAY_TICK_MS = 78; // ~13Hz full-duplex firewall-safe HTTPS relay (multi-worker safe)
+const AZURE_DEAD_TIMEOUT_MS = 25000;
+
+function randomHex(bytes: number): string {
+  const arr = new Uint8Array(bytes);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < bytes; i++) arr[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < arr.length; i++) out += arr[i].toString(16).padStart(2, '0');
+  return out;
+}
 
 // STUN is optional & non-blocking via Trickle ICE:
 // on office/school LANs, local host candidates connect directly in <250ms even if STUN is firewalled!
@@ -131,8 +159,9 @@ export class OnlineManager {
   private azureGuests = new Map<string, AzureGuestPeer>();
   private azureHostLoopTimer: number | null = null;
   private azureHostLoopInFlight = false;
-  private azureHostRelayOutCtrl: Array<{ to: string; raw: string }> = [];
+  private azureHostWarmTimers: number[] = [];
   private azureHostLatestSnapPacket: ArrayBuffer | null = null;
+  private azureHostSnapSeq = 0;
 
   private azureGuestTransport: 'none' | 'connecting' | 'rtc' | 'relay' = 'none';
   private azureGuestProfile: LocalPlayerProfile | null = null;
@@ -141,14 +170,21 @@ export class OnlineManager {
   private azureGuestFast: RTCDataChannel | null = null;
   private azureGuestPendingIce: RTCIceCandidateInit[] = [];
   private azureGuestIceOutBuf: RTCIceCandidateInit[] = [];
+  private azureGuestAllLocalIce: RTCIceCandidateInit[] = [];
+  private azureGuestLocalOfferSdp = '';
   private azureGuestIceFlushTimer: number | null = null;
+  private azureGuestOfferResendTimer: number | null = null;
   private azureGuestPollTimer: number | null = null;
   private azureGuestPollInFlight = false;
   private azureGuestFallbackTimer: number | null = null;
   private azureGuestStopPollTimer: number | null = null;
-  private azureGuestRelayOutCtrl: string[] = [];
+  private azureGuestNextCtrlSeq = 1;
+  private azureGuestUnackedCtrl: SeqCtrlMsg[] = [];
+  private azureGuestLastHostCtrlSeq = 0;
   private azureGuestLatestInputPacket: ArrayBuffer | null = null;
-  private azureGuestLastSnapSeq = -1;
+  private azureGuestInputSeq = 0;
+  private azureGuestLastSnapSeq = 0;
+  private azureGuestLastHostHeardAt = 0;
 
   // Legacy PeerJS P2P fallback state (only used if /api/signal is absent)
   private peer: Peer | null = null;
@@ -320,27 +356,40 @@ export class OnlineManager {
   }
 
   async listAzureRooms(): Promise<{ available: boolean; rooms: AzurePublicRoom[] }> {
-    try {
-      const res = await fetch(AZURE_SIGNAL_ENDPOINT, { method: 'GET', cache: 'no-store' });
-      if (!res.ok) return { available: false, rooms: [] };
-      const data = (await res.json()) as { ok?: boolean; rooms?: AzurePublicRoom[] };
-      if (!data?.ok) return { available: false, rooms: [] };
-      return { available: true, rooms: Array.isArray(data.rooms) ? data.rooms : [] };
-    } catch {
-      return { available: false, rooms: [] };
+    const fetchOnce = async (): Promise<{ available: boolean; rooms: AzurePublicRoom[] }> => {
+      try {
+        const res = await fetch(AZURE_SIGNAL_ENDPOINT, { method: 'GET', cache: 'no-store' });
+        if (!res.ok) return { available: false, rooms: [] };
+        const data = (await res.json()) as { ok?: boolean; rooms?: AzurePublicRoom[] };
+        if (!data?.ok) return { available: false, rooms: [] };
+        return { available: true, rooms: Array.isArray(data.rooms) ? data.rooms : [] };
+      } catch {
+        return { available: false, rooms: [] };
+      }
+    };
+
+    const first = await fetchOnce();
+    if (!first.available) return first;
+    // If Azure SWA scaled across multiple workers, one quick follow-up GET catches rooms hosted on another worker
+    if (first.rooms.length === 0) {
+      await new Promise((r) => window.setTimeout(r, 90));
+      const second = await fetchOnce();
+      if (second.available && second.rooms.length > 0) return second;
     }
+    return first;
   }
 
   /**
-   * True when /api/signal isn't usable on this host: missing (404/405), unreachable (0), or the Azure
-   * managed Functions backend is down / not deployed (5xx "Backend call failure").
+   * True ONLY when /api/signal isn't usable on this host: unreachable (0), wrong method (405),
+   * or non-JSON 404/5xx (static host or Azure Functions outage). Any structured JSON response
+   * containing boolean `ok` came directly from our live /api/signal endpoint and must NEVER
+   * trigger the legacy PeerJS fallback.
    */
   private static signalBackendMissing(resp: { status: number; data: unknown }): boolean {
+    const d = resp.data as { ok?: unknown } | null;
+    if (d && typeof d === 'object' && typeof d.ok === 'boolean') return false;
     if (resp.status === 0 || resp.status === 404 || resp.status === 405) return true;
-    if (resp.status >= 500) {
-      const d = resp.data as { ok?: boolean } | null;
-      return !d || d.ok === undefined;
-    }
+    if (resp.status >= 500) return true;
     return false;
   }
 
@@ -465,7 +514,22 @@ export class OnlineManager {
         : `Azure Room ${roomCode} Ready — Visible in Live Rooms or share link!`
     );
 
-    this.scheduleAzureHostLoop(gen, 120);
+    // Warm-replicate the newly created room so any additional Azure Functions workers learn it immediately
+    for (const delay of [80, 240]) {
+      const tid = window.setTimeout(() => {
+        if (gen !== this.sessionGen || !this.azureSession?.isHost) return;
+        void this.postAzureSignal({
+          action: 'sync_host',
+          roomCode: this.azureSession.roomCode,
+          peerId: this.azureSession.peerId,
+          hostToken: this.azureSession.hostToken,
+          hostMeta: this.getAzureHostMeta(),
+        });
+      }, delay);
+      this.azureHostWarmTimers.push(tid);
+    }
+
+    this.scheduleAzureHostLoop(gen, 150);
   }
 
   async joinAzureRoom(
@@ -483,24 +547,54 @@ export class OnlineManager {
     const gen = this.sessionGen;
     const forceRelay = connPref === 'relay';
     const cleanName = sanitizePlayerName(profile.name);
+    const stableGuestId = `g_${randomHex(6)}`;
 
     this.mode = 'p2p_guest';
     this.interpolator.reset();
-    this.interpolator.setRenderDelay(forceRelay ? 78 : 36);
+    this.interpolator.setRenderDelay(forceRelay ? 105 : 36);
     this.azureGuestProfile = { ...profile, name: cleanName };
     this.setStatus(`Joining Azure room ${code}...`);
 
-    const resp = await this.postAzureSignal<{
-      ok?: boolean;
-      roomCode?: string;
-      peerId?: string;
-      hostId?: string;
-      error?: string;
-    }>({
-      action: 'join',
-      roomCode: code,
-      guestName: cleanName,
-    });
+    // Retry transient `missing` 404s across Azure Functions workers while host heartbeat hydrates them
+    const retryDelaysMs = [110, 190, 270, 350, 460, 560, 680];
+    let resp: {
+      httpOk: boolean;
+      status: number;
+      data: {
+        ok?: boolean;
+        missing?: boolean;
+        explicitClosed?: boolean;
+        roomCode?: string;
+        peerId?: string;
+        hostId?: string;
+        error?: string;
+      } | null;
+    } = { httpOk: false, status: 0, data: null };
+
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      resp = await this.postAzureSignal({
+        action: 'join',
+        roomCode: code,
+        guestId: stableGuestId,
+        guestName: cleanName,
+      });
+
+      if (gen !== this.sessionGen) return;
+
+      if (resp.httpOk && resp.data?.ok && resp.data.peerId && resp.data.hostId) {
+        break;
+      }
+      if (resp.data?.explicitClosed || OnlineManager.signalBackendMissing(resp)) {
+        break;
+      }
+      if (resp.data?.missing && attempt < retryDelaysMs.length) {
+        this.setStatus(`Locating Azure room ${code}...`);
+        await new Promise((r) => window.setTimeout(r, retryDelaysMs[attempt]));
+        if (gen !== this.sessionGen) return;
+        continue;
+      }
+      break;
+    }
 
     if (gen !== this.sessionGen) return;
 
@@ -528,6 +622,7 @@ export class OnlineManager {
       isHost: false,
       forceRelay,
     };
+    this.azureGuestLastHostHeardAt = performance.now();
 
     if (forceRelay) {
       this.activateAzureGuestRelay(gen, `Connecting to ${code} via Azure HTTPS Relay...`);
@@ -550,9 +645,16 @@ export class OnlineManager {
   }
 
   private hasAzureRelayGuests(): boolean {
-    if (this.azureHostRelayOutCtrl.length > 0) return true;
+    if (this.azureSession?.forceRelay && this.azureGuests.size > 0) return true;
     for (const g of this.azureGuests.values()) {
       if (g.transport === 'relay') return true;
+    }
+    return false;
+  }
+
+  private hasPendingHostRelayCtrl(): boolean {
+    for (const g of this.azureGuests.values()) {
+      if (g.transport === 'relay' && g.unackedCtrl.length > 0) return true;
     }
     return false;
   }
@@ -562,6 +664,21 @@ export class OnlineManager {
       if (g.transport === 'connecting') return true;
     }
     return false;
+  }
+
+  private enqueueAzureHostCtrl(g: AzureGuestPeer, rawJson: string, coalesceType?: string): void {
+    if (coalesceType) {
+      // Replace older unacked control message of the same replaceable type (e.g. room_state or pong)
+      for (let i = g.unackedCtrl.length - 1; i >= 0; i--) {
+        if (g.unackedCtrl[i].raw.includes(`"type":"${coalesceType}"`)) {
+          g.unackedCtrl.splice(i, 1);
+        }
+      }
+    }
+    g.unackedCtrl.push({ seq: g.nextCtrlSeq++, raw: rawJson });
+    if (g.unackedCtrl.length > 32) {
+      g.unackedCtrl.splice(0, g.unackedCtrl.length - 32);
+    }
   }
 
   private scheduleAzureHostLoop(gen: number, delayMs: number): void {
@@ -578,31 +695,7 @@ export class OnlineManager {
 
   private wakeAzureHostLoop(): void {
     if (!this.azureSession?.isHost || this.azureHostLoopInFlight) return;
-    this.scheduleAzureHostLoop(this.sessionGen, 0);
-  }
-
-  private async reRegisterAzureHostRoom(gen: number): Promise<void> {
-    if (gen !== this.sessionGen || !this.azureSession?.isHost || !this.hostEngine) return;
-    const sess = this.azureSession;
-    const hostPlayer = this.hostEngine.players.find((p) => p.isHost) ?? this.hostEngine.players[0];
-    const resp = await this.postAzureSignal<{
-      ok?: boolean;
-      roomCode?: string;
-      peerId?: string;
-      hostToken?: string;
-    }>({
-      action: 'create',
-      roomCode: sess.roomCode,
-      format: this.hostEngine.format,
-      gameMode: this.hostEngine.gameMode,
-      hostName: hostPlayer?.name ?? 'Host',
-    });
-    if (gen !== this.sessionGen || !this.azureSession || !resp.data?.ok) return;
-    if (resp.data.peerId && resp.data.hostToken) {
-      this.azureSession.peerId = resp.data.peerId;
-      this.azureSession.hostId = resp.data.peerId;
-      this.azureSession.hostToken = resp.data.hostToken;
-    }
+    this.scheduleAzureHostLoop(this.sessionGen, 12);
   }
 
   private async runAzureHostTick(gen: number): Promise<void> {
@@ -612,21 +705,33 @@ export class OnlineManager {
 
     const t0 = performance.now();
     const sess = this.azureSession;
-    const useRelay = this.hasAzureRelayGuests();
+    const useRelay = this.hasAzureRelayGuests() || sess.forceRelay;
 
     try {
       if (useRelay) {
-        const outCtrl = this.azureHostRelayOutCtrl.splice(0, this.azureHostRelayOutCtrl.length);
         let snapB64: string | undefined;
+        let snapSeq: number | undefined;
         if (this.hostEngine.phase !== 'lobby' && this.azureHostLatestSnapPacket) {
           snapB64 = bytesToBase64(this.azureHostLatestSnapPacket);
+          snapSeq = this.azureHostSnapSeq;
+        }
+
+        const guestOut: Array<{ to: string; ack: number; msgs?: SeqCtrlMsg[] }> = [];
+        for (const g of this.azureGuests.values()) {
+          if (g.transport !== 'relay') continue;
+          guestOut.push({
+            to: g.peerId,
+            ack: g.lastGuestCtrlSeq,
+            msgs: g.unackedCtrl.length > 0 ? g.unackedCtrl : undefined,
+          });
         }
 
         const resp = await this.postAzureSignal<{
           ok?: boolean;
-          closed?: boolean;
-          inputs?: Array<{ from: string; b64: string }>;
-          ctrl?: Array<{ from: string; raw: string }>;
+          explicitClosed?: boolean;
+          inputs?: Array<{ from: string; b64: string; seq?: number }>;
+          ctrl?: Array<{ from: string; seq?: number; raw: string }>;
+          guestAcks?: Record<string, number>;
           signals?: Array<{ type: string; from: string; payload?: Record<string, unknown> }>;
         }>({
           action: 'relay_host',
@@ -634,27 +739,51 @@ export class OnlineManager {
           peerId: sess.peerId,
           hostToken: sess.hostToken,
           snapB64,
-          outCtrl: outCtrl.length > 0 ? outCtrl : undefined,
+          snapSeq,
+          guestOut: guestOut.length > 0 ? guestOut : undefined,
           hostMeta: this.getAzureHostMeta(),
         });
 
         if (gen !== this.sessionGen || !this.hostEngine) return;
 
         if (resp.data?.ok) {
-          if (Array.isArray(resp.data.signals)) {
+          const nowPerf = performance.now();
+          if (resp.data.guestAcks && typeof resp.data.guestAcks === 'object') {
+            for (const [gid, ackVal] of Object.entries(resp.data.guestAcks)) {
+              const g = this.azureGuests.get(gid);
+              if (g && typeof ackVal === 'number' && ackVal > 0) {
+                g.unackedCtrl = g.unackedCtrl.filter((m) => m.seq > ackVal);
+              }
+            }
+          }
+          if (Array.isArray(resp.data.signals) && resp.data.signals.length > 0) {
             await this.handleAzureHostSignals(gen, resp.data.signals);
           }
-          if (Array.isArray(resp.data.ctrl)) {
-            for (const c of resp.data.ctrl) {
+          if (Array.isArray(resp.data.ctrl) && resp.data.ctrl.length > 0) {
+            const sorted = [...resp.data.ctrl].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+            for (const c of sorted) {
               const g = this.ensureAzureGuest(c.from);
               if (g.transport !== 'relay') {
                 this.switchAzureGuestToRelay(g);
               }
+              g.lastHeardAt = nowPerf;
+              const seq = typeof c.seq === 'number' ? c.seq : 0;
+              if (seq > 0) {
+                if (seq <= g.lastGuestCtrlSeq) continue;
+                g.lastGuestCtrlSeq = seq;
+              }
               this.handleAzureGuestControlJson(c.from, c.raw);
             }
           }
-          if (Array.isArray(resp.data.inputs)) {
+          if (Array.isArray(resp.data.inputs) && resp.data.inputs.length > 0) {
             for (const item of resp.data.inputs) {
+              const g = this.azureGuests.get(item.from);
+              if (g) {
+                const inSeq = typeof item.seq === 'number' ? item.seq : 0;
+                if (inSeq > 0 && inSeq <= g.lastInputSeq) continue;
+                if (inSeq > 0) g.lastInputSeq = inSeq;
+                g.lastHeardAt = nowPerf;
+              }
               const bin = base64ToUint8Array(item.b64);
               if (bin) {
                 const inp = decodeInputPacket(bin);
@@ -662,24 +791,30 @@ export class OnlineManager {
               }
             }
           }
+
+          // Evict relay guests only if completely silent for 25+ seconds
+          for (const [gid, g] of this.azureGuests.entries()) {
+            if (g.transport === 'relay' && nowPerf - g.lastHeardAt > AZURE_DEAD_TIMEOUT_MS) {
+              this.removeAzureGuest(gid);
+            }
+          }
         }
       } else {
         const resp = await this.postAzureSignal<{
           ok?: boolean;
-          closed?: boolean;
+          explicitClosed?: boolean;
           messages?: Array<{ type: string; from: string; payload?: Record<string, unknown> }>;
         }>({
           action: 'poll',
           roomCode: sess.roomCode,
           peerId: sess.peerId,
+          hostToken: sess.hostToken,
           hostMeta: this.getAzureHostMeta(),
         });
 
         if (gen !== this.sessionGen || !this.hostEngine) return;
 
-        if (resp.data?.closed) {
-          await this.reRegisterAzureHostRoom(gen);
-        } else if (resp.data?.ok && Array.isArray(resp.data.messages)) {
+        if (resp.data?.ok && Array.isArray(resp.data.messages) && resp.data.messages.length > 0) {
           await this.handleAzureHostSignals(gen, resp.data.messages);
         }
       }
@@ -691,18 +826,18 @@ export class OnlineManager {
 
     const elapsed = performance.now() - t0;
     let nextDelay = 380;
-    if (this.azureHostRelayOutCtrl.length > 0) {
-      nextDelay = 10;
+    if (this.hasPendingHostRelayCtrl()) {
+      nextDelay = Math.max(25, 55 - elapsed);
     } else if (this.hasAzureRelayGuests()) {
-      const target = this.hostEngine.phase === 'lobby' ? 160 : RELAY_TICK_MS;
-      nextDelay = Math.max(10, target - elapsed);
+      const target = this.hostEngine.phase === 'lobby' || this.hostEngine.phase === 'post_match' ? 220 : RELAY_TICK_MS;
+      nextDelay = Math.max(15, target - elapsed);
     } else if (this.hasAzureConnectingGuests()) {
-      nextDelay = 110;
+      nextDelay = 140;
     } else if (this.hostEngine.phase === 'lobby' || this.hostEngine.phase === 'post_match') {
-      nextDelay = 380;
+      nextDelay = 400;
     } else {
       // Active match with direct WebRTC peers — keep lightweight room heartbeat only
-      nextDelay = 4000;
+      nextDelay = 5000;
     }
     this.scheduleAzureHostLoop(gen, nextDelay);
   }
@@ -719,6 +854,16 @@ export class OnlineManager {
         pendingIce: [],
         iceOutBuf: [],
         iceFlushTimer: null,
+        lastOfferSdp: '',
+        localAnswerSdp: '',
+        allLocalIce: [],
+        answerResendTimer: null,
+        answerResendCount: 0,
+        nextCtrlSeq: 1,
+        unackedCtrl: [],
+        lastGuestCtrlSeq: 0,
+        lastInputSeq: 0,
+        lastHeardAt: performance.now(),
       };
       this.azureGuests.set(peerId, g);
     }
@@ -730,8 +875,15 @@ export class OnlineManager {
       clearTimeout(g.iceFlushTimer);
       g.iceFlushTimer = null;
     }
+    if (g.answerResendTimer !== null) {
+      clearInterval(g.answerResendTimer);
+      g.answerResendTimer = null;
+    }
     g.iceOutBuf.length = 0;
     g.pendingIce.length = 0;
+    g.allLocalIce.length = 0;
+    g.lastOfferSdp = '';
+    g.localAnswerSdp = '';
     try { g.ctrl?.close(); } catch { /* ignore */ }
     try { g.fast?.close(); } catch { /* ignore */ }
     try { g.pc?.close(); } catch { /* ignore */ }
@@ -743,6 +895,7 @@ export class OnlineManager {
   private switchAzureGuestToRelay(g: AzureGuestPeer): void {
     if (g.transport === 'relay') return;
     g.transport = 'relay';
+    g.lastHeardAt = performance.now();
     this.closeAzureGuestRtcOnly(g);
     this.wakeAzureHostLoop();
   }
@@ -766,8 +919,25 @@ export class OnlineManager {
       action: 'signal',
       roomCode: this.azureSession.roomCode,
       from: this.azureSession.peerId,
+      hostToken: this.azureSession.hostToken,
       to: g.peerId,
       payload: { kind: 'ice_batch', candidates: batch },
+    });
+  }
+
+  private postHostAnswerSnapshot(g: AzureGuestPeer): void {
+    if (!this.azureSession || !g.localAnswerSdp) return;
+    void this.postAzureSignal({
+      action: 'signal',
+      roomCode: this.azureSession.roomCode,
+      from: this.azureSession.peerId,
+      hostToken: this.azureSession.hostToken,
+      to: g.peerId,
+      payload: {
+        kind: 'answer',
+        sdp: g.localAnswerSdp,
+        ice: g.allLocalIce.length > 0 ? g.allLocalIce.slice(0, 24) : undefined,
+      },
     });
   }
 
@@ -785,12 +955,14 @@ export class OnlineManager {
 
       if (msg.type === 'peer_joined') {
         const g = this.ensureAzureGuest(from);
+        g.lastHeardAt = performance.now();
         if (sess.forceRelay) {
           this.switchAzureGuestToRelay(g);
           void this.postAzureSignal({
             action: 'signal',
             roomCode: sess.roomCode,
             from: sess.peerId,
+            hostToken: sess.hostToken,
             to: from,
             payload: { kind: 'use_relay' },
           });
@@ -807,6 +979,7 @@ export class OnlineManager {
       const payload = msg.payload;
       const kind = String(payload.kind || '');
       const g = this.ensureAzureGuest(from);
+      g.lastHeardAt = performance.now();
 
       if (kind === 'use_relay') {
         this.switchAzureGuestToRelay(g);
@@ -820,20 +993,40 @@ export class OnlineManager {
             action: 'signal',
             roomCode: sess.roomCode,
             from: sess.peerId,
+            hostToken: sess.hostToken,
             to: from,
             payload: { kind: 'use_relay' },
           });
           continue;
         }
 
+        const offerSdp = String(payload.sdp || '');
+        const bundledIce: RTCIceCandidateInit[] = Array.isArray(payload.ice)
+          ? (payload.ice as RTCIceCandidateInit[])
+          : [];
+
+        // Idempotent multi-worker offer resend: keep existing RTCPeerConnection & re-send answer + ICE!
+        if (g.pc && g.lastOfferSdp === offerSdp && g.localAnswerSdp) {
+          for (const c of bundledIce) {
+            g.pc.addIceCandidate(c).catch(() => {});
+          }
+          if (g.transport === 'connecting') {
+            this.postHostAnswerSnapshot(g);
+          }
+          continue;
+        }
+
         this.closeAzureGuestRtcOnly(g);
         const pc = new RTCPeerConnection(RTC_CONFIG);
         g.pc = pc;
+        g.lastOfferSdp = offerSdp;
         g.transport = 'connecting';
 
         pc.onicecandidate = (ev) => {
           if (gen !== this.sessionGen || g.pc !== pc || !ev.candidate) return;
-          g.iceOutBuf.push(ev.candidate.toJSON());
+          const cand = ev.candidate.toJSON();
+          g.allLocalIce.push(cand);
+          g.iceOutBuf.push(cand);
           if (g.iceFlushTimer === null) {
             g.iceFlushTimer = window.setTimeout(() => this.flushHostGuestIce(gen, g), 50);
           }
@@ -851,6 +1044,10 @@ export class OnlineManager {
             if (gen !== this.sessionGen || g.pc !== pc) return;
             if (!isFast && g.transport !== 'relay') {
               g.transport = 'rtc';
+              if (g.answerResendTimer !== null) {
+                clearInterval(g.answerResendTimer);
+                g.answerResendTimer = null;
+              }
             }
           };
 
@@ -870,10 +1067,13 @@ export class OnlineManager {
         };
 
         try {
-          await pc.setRemoteDescription({ type: 'offer', sdp: String(payload.sdp || '') });
+          await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
           if (gen !== this.sessionGen || g.pc !== pc) return;
 
           for (const c of g.pendingIce.splice(0, g.pendingIce.length)) {
+            pc.addIceCandidate(c).catch(() => {});
+          }
+          for (const c of bundledIce) {
             pc.addIceCandidate(c).catch(() => {});
           }
 
@@ -882,13 +1082,28 @@ export class OnlineManager {
           await pc.setLocalDescription(answer);
           if (gen !== this.sessionGen || g.pc !== pc) return;
 
-          void this.postAzureSignal({
-            action: 'signal',
-            roomCode: sess.roomCode,
-            from: sess.peerId,
-            to: from,
-            payload: { kind: 'answer', sdp: answer.sdp },
-          });
+          g.localAnswerSdp = answer.sdp || '';
+          g.answerResendCount = 0;
+          this.postHostAnswerSnapshot(g);
+
+          // Replicate answer + accumulated ICE across Azure workers until DataChannel opens
+          g.answerResendTimer = window.setInterval(() => {
+            if (gen !== this.sessionGen || g.pc !== pc || g.transport !== 'connecting') {
+              if (g.answerResendTimer !== null) {
+                clearInterval(g.answerResendTimer);
+                g.answerResendTimer = null;
+              }
+              return;
+            }
+            if (++g.answerResendCount > 9) {
+              if (g.answerResendTimer !== null) {
+                clearInterval(g.answerResendTimer);
+                g.answerResendTimer = null;
+              }
+              return;
+            }
+            this.postHostAnswerSnapshot(g);
+          }, 520);
         } catch {
           // If WebRTC negotiation fails on host, switch guest cleanly to HTTPS relay
           this.switchAzureGuestToRelay(g);
@@ -896,6 +1111,7 @@ export class OnlineManager {
             action: 'signal',
             roomCode: sess.roomCode,
             from: sess.peerId,
+            hostToken: sess.hostToken,
             to: from,
             payload: { kind: 'use_relay' },
           });
@@ -943,13 +1159,13 @@ export class OnlineManager {
     }
   }
 
-  private sendToAzureGuest(remoteId: string, rawJson: string): void {
+  private sendToAzureGuest(remoteId: string, rawJson: string, coalesceType?: string): void {
     const g = this.azureGuests.get(remoteId);
     if (!g) return;
     if (g.transport === 'rtc' && g.ctrl && g.ctrl.readyState === 'open') {
       try { g.ctrl.send(rawJson); } catch { /* ignore */ }
     } else if (g.transport === 'relay') {
-      this.azureHostRelayOutCtrl.push({ to: remoteId, raw: rawJson });
+      this.enqueueAzureHostCtrl(g, rawJson, coalesceType);
       this.wakeAzureHostLoop();
     }
   }
@@ -997,17 +1213,36 @@ export class OnlineManager {
     } else if (msg.type === 'ping') {
       this.sendToAzureGuest(
         remoteId,
-        JSON.stringify({ type: 'pong', ts: msg.ts } satisfies ServerControlMsg)
+        JSON.stringify({ type: 'pong', ts: msg.ts } satisfies ServerControlMsg),
+        'pong'
       );
     }
   }
 
   // --- Azure Guest Side (WebRTC -> automatic HTTPS Relay fallback) ---
 
+  private enqueueAzureGuestCtrl(rawJson: string, coalesceType?: string): void {
+    if (coalesceType) {
+      for (let i = this.azureGuestUnackedCtrl.length - 1; i >= 0; i--) {
+        if (this.azureGuestUnackedCtrl[i].raw.includes(`"type":"${coalesceType}"`)) {
+          this.azureGuestUnackedCtrl.splice(i, 1);
+        }
+      }
+    }
+    this.azureGuestUnackedCtrl.push({ seq: this.azureGuestNextCtrlSeq++, raw: rawJson });
+    if (this.azureGuestUnackedCtrl.length > 32) {
+      this.azureGuestUnackedCtrl.splice(0, this.azureGuestUnackedCtrl.length - 32);
+    }
+  }
+
   private closeAzureGuestRtcOnlyLocal(): void {
     if (this.azureGuestIceFlushTimer !== null) {
       clearTimeout(this.azureGuestIceFlushTimer);
       this.azureGuestIceFlushTimer = null;
+    }
+    if (this.azureGuestOfferResendTimer !== null) {
+      clearInterval(this.azureGuestOfferResendTimer);
+      this.azureGuestOfferResendTimer = null;
     }
     if (this.azureGuestFallbackTimer !== null) {
       clearTimeout(this.azureGuestFallbackTimer);
@@ -1019,6 +1254,8 @@ export class OnlineManager {
     }
     this.azureGuestIceOutBuf.length = 0;
     this.azureGuestPendingIce.length = 0;
+    this.azureGuestAllLocalIce.length = 0;
+    this.azureGuestLocalOfferSdp = '';
     try { this.azureGuestCtrl?.close(); } catch { /* ignore */ }
     try { this.azureGuestFast?.close(); } catch { /* ignore */ }
     try { this.azureGuestPc?.close(); } catch { /* ignore */ }
@@ -1040,6 +1277,21 @@ export class OnlineManager {
       from: this.azureSession.peerId,
       to: this.azureSession.hostId,
       payload: { kind: 'ice_batch', candidates: batch },
+    });
+  }
+
+  private postGuestOfferSnapshot(): void {
+    if (!this.azureSession || !this.azureGuestLocalOfferSdp) return;
+    void this.postAzureSignal({
+      action: 'signal',
+      roomCode: this.azureSession.roomCode,
+      from: this.azureSession.peerId,
+      to: this.azureSession.hostId,
+      payload: {
+        kind: 'offer',
+        sdp: this.azureGuestLocalOfferSdp,
+        ice: this.azureGuestAllLocalIce.length > 0 ? this.azureGuestAllLocalIce.slice(0, 24) : undefined,
+      },
     });
   }
 
@@ -1106,6 +1358,10 @@ export class OnlineManager {
         clearTimeout(this.azureGuestFallbackTimer);
         this.azureGuestFallbackTimer = null;
       }
+      if (this.azureGuestOfferResendTimer !== null) {
+        clearInterval(this.azureGuestOfferResendTimer);
+        this.azureGuestOfferResendTimer = null;
+      }
       this.azureGuestTransport = 'rtc';
       this.interpolator.setRenderDelay(36);
       this.setStatus(`Connected to Azure room ${sess.roomCode} (Direct WebRTC)`);
@@ -1142,7 +1398,9 @@ export class OnlineManager {
 
     pc.onicecandidate = (ev) => {
       if (gen !== this.sessionGen || this.azureGuestPc !== pc || !ev.candidate) return;
-      this.azureGuestIceOutBuf.push(ev.candidate.toJSON());
+      const cand = ev.candidate.toJSON();
+      this.azureGuestAllLocalIce.push(cand);
+      this.azureGuestIceOutBuf.push(cand);
       if (this.azureGuestIceFlushTimer === null) {
         this.azureGuestIceFlushTimer = window.setTimeout(() => this.flushGuestIce(gen), 50);
       }
@@ -1164,13 +1422,20 @@ export class OnlineManager {
       await pc.setLocalDescription(offer);
       if (gen !== this.sessionGen || this.azureGuestPc !== pc) return;
 
-      await this.postAzureSignal({
-        action: 'signal',
-        roomCode: sess.roomCode,
-        from: sess.peerId,
-        to: sess.hostId,
-        payload: { kind: 'offer', sdp: offer.sdp },
-      });
+      this.azureGuestLocalOfferSdp = offer.sdp || '';
+      this.postGuestOfferSnapshot();
+
+      // Re-send offer + accumulated ICE every 520ms while connecting so multi-worker Azure SWA always delivers it
+      this.azureGuestOfferResendTimer = window.setInterval(() => {
+        if (gen !== this.sessionGen || this.azureGuestTransport !== 'connecting') {
+          if (this.azureGuestOfferResendTimer !== null) {
+            clearInterval(this.azureGuestOfferResendTimer);
+            this.azureGuestOfferResendTimer = null;
+          }
+          return;
+        }
+        this.postGuestOfferSnapshot();
+      }, 520);
     } catch {
       this.activateAzureGuestRelay(gen, 'Direct WebRTC unavailable — using Azure HTTPS Relay...');
       return;
@@ -1189,7 +1454,7 @@ export class OnlineManager {
       }
     }, RTC_FALLBACK_TIMEOUT_MS);
 
-    this.scheduleAzureGuestLoop(gen, 100);
+    this.scheduleAzureGuestLoop(gen, 120);
   }
 
   private activateAzureGuestRelay(gen: number, statusMsg?: string): void {
@@ -1198,8 +1463,12 @@ export class OnlineManager {
 
     this.closeAzureGuestRtcOnlyLocal();
     this.azureGuestTransport = 'relay';
-    this.azureGuestLastSnapSeq = -1;
-    this.interpolator.setRenderDelay(78);
+    this.azureGuestLastSnapSeq = 0;
+    this.azureGuestNextCtrlSeq = 1;
+    this.azureGuestLastHostCtrlSeq = 0;
+    this.azureGuestUnackedCtrl.length = 0;
+    this.azureGuestLastHostHeardAt = performance.now();
+    this.interpolator.setRenderDelay(105);
 
     if (statusMsg) {
       this.setStatus(statusMsg);
@@ -1224,7 +1493,7 @@ export class OnlineManager {
         steerSens: this.azureGuestProfile.steerSens,
         aerialSens: this.azureGuestProfile.aerialSens,
       };
-      this.azureGuestRelayOutCtrl.push(JSON.stringify(hello));
+      this.enqueueAzureGuestCtrl(JSON.stringify(hello), 'hello');
     }
 
     this.startPingLoop();
@@ -1246,7 +1515,7 @@ export class OnlineManager {
   private wakeAzureGuestRelayLoop(): void {
     if (!this.azureSession || this.azureSession.isHost) return;
     if (this.azureGuestTransport !== 'relay' || this.azureGuestPollInFlight) return;
-    this.scheduleAzureGuestLoop(this.sessionGen, 0);
+    this.scheduleAzureGuestLoop(this.sessionGen, 12);
   }
 
   private async runAzureGuestTick(gen: number): Promise<void> {
@@ -1259,41 +1528,66 @@ export class OnlineManager {
 
     try {
       if (this.azureGuestTransport === 'relay') {
-        const ctrl = this.azureGuestRelayOutCtrl.splice(0, this.azureGuestRelayOutCtrl.length);
         let inputB64: string | undefined;
+        let inputSeq: number | undefined;
         if (this.azureGuestLatestInputPacket) {
           inputB64 = bytesToBase64(this.azureGuestLatestInputPacket);
+          inputSeq = this.azureGuestInputSeq;
         }
 
         const resp = await this.postAzureSignal<{
           ok?: boolean;
-          closed?: boolean;
+          explicitClosed?: boolean;
           error?: string;
+          hydrated?: boolean;
+          hostSeenAgoMs?: number | null;
           snapB64?: string | null;
           snapSeq?: number;
-          ctrl?: string[];
+          hostAck?: number;
+          ctrl?: Array<{ seq?: number; raw: string } | string>;
         }>({
           action: 'relay_guest',
           roomCode: sess.roomCode,
           peerId: sess.peerId,
+          hostId: sess.hostId,
           inputB64,
-          ctrl: ctrl.length > 0 ? ctrl : undefined,
+          inputSeq,
+          ack: this.azureGuestLastHostCtrlSeq,
+          ctrl: this.azureGuestUnackedCtrl.length > 0 ? this.azureGuestUnackedCtrl : undefined,
           lastSnapSeq: this.azureGuestLastSnapSeq,
         });
 
         if (gen !== this.sessionGen) return;
 
-        if (resp.data?.closed) {
+        // Only disconnect immediately when Host explicitly closed the room (tombstone)
+        if (resp.data?.explicitClosed) {
           this.setStatus(resp.data.error || 'Host closed the room', true);
           this.disconnect();
           return;
         }
 
         if (resp.data?.ok) {
-          if (typeof resp.data.snapSeq === 'number') {
-            this.azureGuestLastSnapSeq = resp.data.snapSeq;
+          const nowPerf = performance.now();
+          let sawHostLife = false;
+
+          if (typeof resp.data.hostSeenAgoMs === 'number' && resp.data.hostSeenAgoMs < 15000) {
+            sawHostLife = true;
           }
-          if (typeof resp.data.snapB64 === 'string' && resp.data.snapB64.length > 0) {
+
+          if (typeof resp.data.hostAck === 'number' && resp.data.hostAck > 0) {
+            const prevLen = this.azureGuestUnackedCtrl.length;
+            this.azureGuestUnackedCtrl = this.azureGuestUnackedCtrl.filter((m) => m.seq > resp.data!.hostAck!);
+            if (this.azureGuestUnackedCtrl.length < prevLen) sawHostLife = true;
+          }
+
+          if (
+            typeof resp.data.snapSeq === 'number' &&
+            resp.data.snapSeq > this.azureGuestLastSnapSeq &&
+            typeof resp.data.snapB64 === 'string' &&
+            resp.data.snapB64.length > 0
+          ) {
+            this.azureGuestLastSnapSeq = resp.data.snapSeq;
+            sawHostLife = true;
             const bin = base64ToUint8Array(resp.data.snapB64);
             if (bin) {
               const snap = decodeSnapshotPacket(bin);
@@ -1303,21 +1597,44 @@ export class OnlineManager {
               }
             }
           }
-          if (Array.isArray(resp.data.ctrl)) {
-            for (const raw of resp.data.ctrl) {
+
+          if (Array.isArray(resp.data.ctrl) && resp.data.ctrl.length > 0) {
+            const normalized: Array<{ seq: number; raw: string }> = [];
+            for (const entry of resp.data.ctrl) {
+              if (typeof entry === 'string') {
+                normalized.push({ seq: 0, raw: entry });
+              } else if (entry && typeof entry.raw === 'string') {
+                normalized.push({ seq: typeof entry.seq === 'number' ? entry.seq : 0, raw: entry.raw });
+              }
+            }
+            normalized.sort((a, b) => a.seq - b.seq);
+            for (const item of normalized) {
+              if (item.seq > 0) {
+                if (item.seq <= this.azureGuestLastHostCtrlSeq) continue;
+                this.azureGuestLastHostCtrlSeq = item.seq;
+              }
+              sawHostLife = true;
               try {
-                const msg = JSON.parse(raw) as ServerControlMsg;
+                const msg = JSON.parse(item.raw) as ServerControlMsg;
                 this.handleServerControlMsg(msg);
               } catch {
                 // ignore
               }
             }
           }
+
+          if (sawHostLife) {
+            this.azureGuestLastHostHeardAt = nowPerf;
+          } else if (nowPerf - this.azureGuestLastHostHeardAt > AZURE_DEAD_TIMEOUT_MS) {
+            this.setStatus('Lost connection to host', true);
+            this.disconnect();
+            return;
+          }
         }
       } else if (this.azureGuestTransport === 'connecting' || this.azureGuestTransport === 'rtc') {
         const resp = await this.postAzureSignal<{
           ok?: boolean;
-          closed?: boolean;
+          explicitClosed?: boolean;
           error?: string;
           messages?: Array<{ type: string; from: string; payload?: Record<string, unknown> }>;
         }>({
@@ -1328,7 +1645,7 @@ export class OnlineManager {
 
         if (gen !== this.sessionGen) return;
 
-        if (resp.data?.closed && this.azureGuestTransport === 'connecting') {
+        if (resp.data?.explicitClosed && this.azureGuestTransport === 'connecting') {
           this.setStatus(resp.data.error || 'Host closed the room', true);
           this.disconnect();
           return;
@@ -1348,19 +1665,31 @@ export class OnlineManager {
               return;
             }
 
-            if (kind === 'answer' && this.azureGuestPc && !this.azureGuestPc.remoteDescription) {
-              try {
-                await this.azureGuestPc.setRemoteDescription({
-                  type: 'answer',
-                  sdp: String(msg.payload.sdp || ''),
-                });
-                if (gen !== this.sessionGen || !this.azureGuestPc) return;
-                for (const c of this.azureGuestPendingIce.splice(0, this.azureGuestPendingIce.length)) {
+            if (kind === 'answer' && this.azureGuestPc) {
+              const bundledIce: RTCIceCandidateInit[] = Array.isArray(msg.payload.ice)
+                ? (msg.payload.ice as RTCIceCandidateInit[])
+                : [];
+              if (!this.azureGuestPc.remoteDescription) {
+                try {
+                  await this.azureGuestPc.setRemoteDescription({
+                    type: 'answer',
+                    sdp: String(msg.payload.sdp || ''),
+                  });
+                  if (gen !== this.sessionGen || !this.azureGuestPc) return;
+                  for (const c of this.azureGuestPendingIce.splice(0, this.azureGuestPendingIce.length)) {
+                    this.azureGuestPc.addIceCandidate(c).catch(() => {});
+                  }
+                  for (const c of bundledIce) {
+                    this.azureGuestPc.addIceCandidate(c).catch(() => {});
+                  }
+                } catch {
+                  this.activateAzureGuestRelay(gen, 'Direct WebRTC failed — switched to Azure HTTPS Relay');
+                  return;
+                }
+              } else {
+                for (const c of bundledIce) {
                   this.azureGuestPc.addIceCandidate(c).catch(() => {});
                 }
-              } catch {
-                this.activateAzureGuestRelay(gen, 'Direct WebRTC failed — switched to Azure HTTPS Relay');
-                return;
               }
             } else if ((kind === 'ice' || kind === 'ice_batch') && this.azureGuestPc) {
               const list: RTCIceCandidateInit[] =
@@ -1388,18 +1717,18 @@ export class OnlineManager {
 
     const elapsed = performance.now() - t0;
     if (this.azureGuestTransport === 'relay') {
-      if (this.azureGuestRelayOutCtrl.length > 0) {
-        this.scheduleAzureGuestLoop(gen, 10);
+      if (this.azureGuestUnackedCtrl.length > 0) {
+        this.scheduleAzureGuestLoop(gen, Math.max(25, 55 - elapsed));
       } else {
         const inLobby = !this.roomState || this.roomState.phase === 'lobby' || this.roomState.phase === 'post_match';
-        const target = inLobby ? 160 : RELAY_TICK_MS;
-        this.scheduleAzureGuestLoop(gen, Math.max(10, target - elapsed));
+        const target = inLobby ? 220 : RELAY_TICK_MS;
+        this.scheduleAzureGuestLoop(gen, Math.max(15, target - elapsed));
       }
     } else if (this.azureGuestTransport === 'connecting') {
-      this.scheduleAzureGuestLoop(gen, 110);
+      this.scheduleAzureGuestLoop(gen, 150);
     } else if (this.azureGuestTransport === 'rtc' && this.azureGuestStopPollTimer !== null) {
       // Keep polling briefly while trailing ICE candidates arrive, then stop cleanly
-      this.scheduleAzureGuestLoop(gen, 250);
+      this.scheduleAzureGuestLoop(gen, 280);
     }
   }
 
@@ -1706,7 +2035,7 @@ export class OnlineManager {
       if (g.transport === 'rtc' && g.ctrl && g.ctrl.readyState === 'open') {
         try { g.ctrl.send(raw); } catch { /* ignore */ }
       } else if (g.transport === 'relay') {
-        this.azureHostRelayOutCtrl.push({ to: peerId, raw });
+        this.enqueueAzureHostCtrl(g, raw, 'room_state');
         queuedRelay = true;
       }
     }
@@ -1729,11 +2058,11 @@ export class OnlineManager {
       if (g.transport === 'rtc' && g.ctrl && g.ctrl.readyState === 'open') {
         try { g.ctrl.send(raw); } catch { /* ignore */ }
       } else if (g.transport === 'relay') {
+        this.enqueueAzureHostCtrl(g, raw);
         hasRelay = true;
       }
     }
     if (hasRelay) {
-      this.azureHostRelayOutCtrl.push({ to: '*', raw });
       this.wakeAzureHostLoop();
     }
 
@@ -1744,6 +2073,7 @@ export class OnlineManager {
 
   private broadcastP2PSnapshot(buf: ArrayBuffer): void {
     this.azureHostLatestSnapPacket = buf;
+    this.azureHostSnapSeq++;
 
     for (const g of this.azureGuests.values()) {
       if (g.transport !== 'rtc') continue;
@@ -1941,7 +2271,8 @@ export class OnlineManager {
         if (this.azureGuestTransport === 'rtc' && this.azureGuestCtrl?.readyState === 'open') {
           try { this.azureGuestCtrl.send(raw); } catch { /* ignore */ }
         } else if (this.azureGuestTransport === 'relay') {
-          this.azureGuestRelayOutCtrl.push(raw);
+          const coalesce = msg.type === 'ping' || msg.type === 'update_profile' ? msg.type : undefined;
+          this.enqueueAzureGuestCtrl(raw, coalesce);
           this.wakeAzureGuestRelayLoop();
         }
       } else if (this.hostCtrlConn?.open) {
@@ -2191,6 +2522,7 @@ export class OnlineManager {
             }
           } else if (this.azureGuestTransport === 'relay') {
             this.azureGuestLatestInputPacket = packet;
+            this.azureGuestInputSeq++;
             if (digitalChanged) this.wakeAzureGuestRelayLoop();
           }
         } else {
@@ -2227,19 +2559,29 @@ export class OnlineManager {
     this.botBrains = [];
     this.stopPingLoop();
 
-    // Notify Azure signaling server cleanly so room/peer disappears immediately
+    for (const tid of this.azureHostWarmTimers.splice(0, this.azureHostWarmTimers.length)) {
+      clearTimeout(tid);
+    }
+
+    // Notify Azure signaling server cleanly so room/peer disappears across workers immediately
     if (this.azureSession) {
       const old = this.azureSession;
       this.azureSession = null;
-      void this.postAzureSignal(
-        {
-          action: 'leave',
-          roomCode: old.roomCode,
-          peerId: old.peerId,
-          hostToken: old.hostToken,
-        },
-        true
-      );
+      const leaveBody = {
+        action: 'leave',
+        roomCode: old.roomCode,
+        peerId: old.peerId,
+        hostToken: old.hostToken,
+      };
+      void this.postAzureSignal(leaveBody, true);
+      if (old.isHost && old.hostToken) {
+        // Staggered tombstones ensure all warm Azure Functions workers mark this room closed
+        for (const delay of [65, 160]) {
+          window.setTimeout(() => {
+            void this.postAzureSignal(leaveBody, true);
+          }, delay);
+        }
+      }
     }
 
     if (this.azureHostLoopTimer !== null) {
@@ -2247,8 +2589,8 @@ export class OnlineManager {
       this.azureHostLoopTimer = null;
     }
     this.azureHostLoopInFlight = false;
-    this.azureHostRelayOutCtrl.length = 0;
     this.azureHostLatestSnapPacket = null;
+    this.azureHostSnapSeq = 0;
 
     for (const g of this.azureGuests.values()) {
       this.closeAzureGuestRtcOnly(g);
@@ -2263,9 +2605,13 @@ export class OnlineManager {
     this.closeAzureGuestRtcOnlyLocal();
     this.azureGuestTransport = 'none';
     this.azureGuestProfile = null;
-    this.azureGuestRelayOutCtrl.length = 0;
+    this.azureGuestNextCtrlSeq = 1;
+    this.azureGuestUnackedCtrl.length = 0;
+    this.azureGuestLastHostCtrlSeq = 0;
     this.azureGuestLatestInputPacket = null;
-    this.azureGuestLastSnapSeq = -1;
+    this.azureGuestInputSeq = 0;
+    this.azureGuestLastSnapSeq = 0;
+    this.azureGuestLastHostHeardAt = 0;
 
     // Legacy PeerJS cleanup
     for (const ch of this.guestChannels.values()) {

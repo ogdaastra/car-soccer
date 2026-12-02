@@ -123,12 +123,13 @@ export class CarRenderer {
   private suspensionArms: THREE.Mesh[] = [];
   private boostFlameL!: THREE.Mesh;
   private boostFlameR!: THREE.Mesh;
+  private boostGlowMat!: THREE.SpriteMaterial;
   private boostAnimTime = 0;
   private readonly flameUniforms = {
     uTime: { value: 0 },
-    uCore: { value: new THREE.Vector3(1, 0.98, 0.9) },
-    uMid: { value: new THREE.Vector3(1, 0.55, 0.1) },
-    uTail: { value: new THREE.Vector3(0.85, 0.12, 0.03) },
+    uCore: { value: new THREE.Vector3(1.0, 0.99, 0.9) },
+    uMid: { value: new THREE.Vector3(1.0, 0.82, 0.28) },
+    uTail: { value: new THREE.Vector3(0.92, 0.52, 0.05) },
   };
   private loadout: Loadout = { ...DEFAULT_LOADOUT };
   private team: 0 | 1 = 0;
@@ -276,9 +277,8 @@ export class CarRenderer {
   }
 
   private buildBoostFlames(): void {
-    // Layered rocket plume (original design): white-hot nozzle core -> amber body -> red tapering tail,
-    // with scrolling shader turbulence so the flame flickers instead of reading as a solid cone, plus an
-    // additive nozzle glow disc.
+    // Whisper-sleek translucent nozzle ignition jet (never blocks aerial vision) so the
+    // ultra-fine Alpha Boost microparticle stream is the unmistakable star of the effect.
     const makeFlameMat = (inner: boolean) =>
       new THREE.ShaderMaterial({
         uniforms: this.flameUniforms,
@@ -303,16 +303,16 @@ export class CarRenderer {
           }
           void main() {
             float t = vUv.y;                       // 0 at nozzle, 1 at tail tip
-            float n = noise(vec2(vUv.x * 9.0, t * 6.0 - uTime * ${inner ? '38.0' : '26.0'}));
-            n = 0.55 + 0.45 * n;
-            float body = pow(1.0 - t, ${inner ? '2.2' : '1.35'});
-            float alpha = body * n;
+            float n = noise(vec2(vUv.x * 16.0, t * 8.0 - uTime * ${inner ? '44.0' : '32.0'}));
+            n = 0.48 + 0.52 * n;
+            float body = pow(1.0 - t, ${inner ? '2.6' : '2.2'}) * smoothstep(0.0, 0.08, t);
+            float alpha = body * n * ${inner ? '0.56' : '0.32'};
             ${
               inner
-                ? 'vec3 col = mix(uCore, mix(uCore, uMid, 0.5), t);'
-                : 'vec3 col = mix(mix(uCore, uMid, 0.55), uMid, smoothstep(0.0, 0.45, t));\n            col = mix(col, uTail, smoothstep(0.5, 1.0, t));'
+                ? 'vec3 col = mix(uCore, uMid, smoothstep(0.0, 0.8, t));'
+                : 'vec3 col = mix(mix(uCore, uMid, 0.45), uMid, smoothstep(0.0, 0.45, t));\n            col = mix(col, uTail, smoothstep(0.45, 1.0, t));'
             }
-            gl_FragColor = vec4(col * ${inner ? '1.35' : '1.1'}, clamp(alpha, 0.0, 1.0));
+            gl_FragColor = vec4(col * ${inner ? '1.15' : '0.92'}, clamp(alpha, 0.0, 1.0));
           }`,
         transparent: true,
         blending: THREE.AdditiveBlending,
@@ -320,39 +320,42 @@ export class CarRenderer {
         side: THREE.DoubleSide,
       });
 
-    // Long plume: ~1.6x the earlier flame so the trail reads clearly from the chase camera
-    const outerGeo = new THREE.ConeGeometry(8.8, 120, 14, 8, true);
+    // Ultra-slender translucent thruster core (~3.5x shorter & 2.6x narrower than old solid cones)
+    const outerGeo = new THREE.ConeGeometry(3.2, 32, 12, 5, true);
     outerGeo.rotateX(Math.PI / 2);
-    outerGeo.translate(0, 0, 60);
-    const innerGeo = new THREE.ConeGeometry(4.6, 64, 10, 6, true);
+    outerGeo.translate(0, 0, 16);
+    const innerGeo = new THREE.ConeGeometry(1.65, 18, 10, 4, true);
     innerGeo.rotateX(Math.PI / 2);
-    innerGeo.translate(0, 0, 32);
+    innerGeo.translate(0, 0, 9);
     const outerMat = makeFlameMat(false);
     const innerMat = makeFlameMat(true);
 
-    // Nozzle glow disc
+    // Tight pinpoint thruster nozzle glow disc (dynamically tinted per boost trail)
     const glowCanvas = document.createElement('canvas');
     glowCanvas.width = glowCanvas.height = 64;
     const g = glowCanvas.getContext('2d')!;
     const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-    grad.addColorStop(0, 'rgba(255,250,235,1)');
-    grad.addColorStop(0.35, 'rgba(255,190,90,0.75)');
-    grad.addColorStop(1, 'rgba(255,90,10,0)');
+    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(0.24, 'rgba(255,244,210,0.68)');
+    grad.addColorStop(0.55, 'rgba(255,220,140,0.20)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = grad;
     g.fillRect(0, 0, 64, 64);
-    const glowMat = new THREE.SpriteMaterial({
+    this.boostGlowMat = new THREE.SpriteMaterial({
       map: new THREE.CanvasTexture(glowCanvas),
+      color: new THREE.Color(1.0, 0.85, 0.36),
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       transparent: true,
+      opacity: 0.72,
     });
 
     const makeFlame = () => {
       const m = new THREE.Mesh(outerGeo, outerMat);
       const core = new THREE.Mesh(innerGeo, innerMat);
-      const glow = new THREE.Sprite(glowMat);
-      glow.scale.set(26, 26, 1);
-      glow.position.z = 2;
+      const glow = new THREE.Sprite(this.boostGlowMat);
+      glow.scale.set(13.5, 13.5, 1);
+      glow.position.z = 1.2;
       m.add(core, glow);
       m.visible = false;
       m.renderOrder = 3;
@@ -457,6 +460,13 @@ export class CarRenderer {
     } else {
       u.uMid.value.set(...t.mid);
       u.uTail.value.set(...t.tail);
+    }
+    if (this.boostGlowMat) {
+      this.boostGlowMat.color.setRGB(
+        u.uMid.value.x * 0.8 + 0.2,
+        u.uMid.value.y * 0.8 + 0.2,
+        u.uMid.value.z * 0.8 + 0.2
+      );
     }
     const len = t.length;
     if (this.boostFlameL) {

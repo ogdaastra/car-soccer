@@ -14,6 +14,12 @@ interface Particle {
   r: number;
   g: number;
   b: number;
+  endR: number;
+  endG: number;
+  endB: number;
+  alpha: number;
+  twinkle: number;
+  phase: number;
   gravity: number;
   drag: number;
 }
@@ -205,31 +211,31 @@ class RibbonTrail {
   }
 }
 
-function createSoftParticleTexture(): THREE.CanvasTexture {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  // Crisp pinpoint metallic core with steep falloff so sparks look razor-sharp like RL
-  const g = ctx.createRadialGradient(size / 2, size / 2, 0.5, size / 2, size / 2, size / 2);
-  g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.18, 'rgba(255,248,230,0.92)');
-  g.addColorStop(0.42, 'rgba(255,205,130,0.36)');
-  g.addColorStop(0.72, 'rgba(255,150,70,0.08)');
-  g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+function makeEmptyParticle(): Particle {
+  return {
+    active: false,
+    pos: new THREE.Vector3(),
+    vel: new THREE.Vector3(),
+    age: 0,
+    life: 0.4,
+    startSize: 4,
+    endSize: 0.5,
+    r: 1,
+    g: 0.78,
+    b: 0.2,
+    endR: 1,
+    endG: 0.55,
+    endB: 0.05,
+    alpha: 1,
+    twinkle: 0,
+    phase: 0,
+    gravity: 0,
+    drag: 2.0,
+  };
 }
 
-/** Boost trail particles live this much longer than other sparks, for a longer visible trail */
-const BOOST_LIFE = 1.6;
-
 export class VFXManager {
-  private readonly maxParticles = 900;
+  private readonly maxParticles = 2000;
   private particles: Particle[] = [];
   private cursor = 0;
   private activeParticleCount = 0;
@@ -238,8 +244,24 @@ export class VFXManager {
   private particlePos: Float32Array;
   private particleCol: Float32Array;
   private particleSize: Float32Array;
+  private particleAlpha: Float32Array;
   private particlePoints: THREE.Points;
   private particleMat: THREE.ShaderMaterial;
+
+  // Dedicated NormalBlending micro-dust pool (+1 draw call) so fine 24k Alpha gold dust stays
+  // richly saturated and razor-crisp even on bright sunlit daytime grass and blue sky!
+  private readonly maxDust = 3200;
+  private dust: Particle[] = [];
+  private dustCursor = 0;
+  private activeDustCount = 0;
+
+  private dustGeo: THREE.BufferGeometry;
+  private dustPos: Float32Array;
+  private dustCol: Float32Array;
+  private dustSize: Float32Array;
+  private dustAlpha: Float32Array;
+  private dustPoints: THREE.Points;
+  private dustMat: THREE.ShaderMaterial;
 
   private supersonicTrailL: RibbonTrail;
   private supersonicTrailR: RibbonTrail;
@@ -265,6 +287,9 @@ export class VFXManager {
   private boostRingAccum = new WeakMap<CarRenderer, number>();
   private boostRibbons = new Map<CarRenderer, RibbonTrail>();
   private tmpMidNozzle = new THREE.Vector3();
+  private tmpNozzlePos = new THREE.Vector3();
+  private tmpBasisU = new THREE.Vector3();
+  private tmpBasisV = new THREE.Vector3();
   private tmpColA = new THREE.Color();
   private tmpColB = new THREE.Color();
   /** Delayed bursts for multi-stage goal explosions (fireworks, singularity) */
@@ -292,55 +317,56 @@ export class VFXManager {
   constructor(scene: THREE.Scene) {
     this.scene = scene;
 
-    for (let i = 0; i < this.maxParticles; i++) {
-      this.particles.push({
-        active: false,
-        pos: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        age: 0,
-        life: 0.4,
-        startSize: 12,
-        endSize: 2,
-        r: 1,
-        g: 0.7,
-        b: 0.2,
-        gravity: 0,
-        drag: 2.0,
-      });
-    }
+    for (let i = 0; i < this.maxParticles; i++) this.particles.push(makeEmptyParticle());
+    for (let i = 0; i < this.maxDust; i++) this.dust.push(makeEmptyParticle());
 
     this.particlePos = new Float32Array(this.maxParticles * 3);
     this.particleCol = new Float32Array(this.maxParticles * 3);
     this.particleSize = new Float32Array(this.maxParticles);
+    this.particleAlpha = new Float32Array(this.maxParticles);
 
     this.particleGeo = new THREE.BufferGeometry();
     this.particleGeo.setAttribute('position', new THREE.BufferAttribute(this.particlePos, 3));
     this.particleGeo.setAttribute('color', new THREE.BufferAttribute(this.particleCol, 3));
     this.particleGeo.setAttribute('aSize', new THREE.BufferAttribute(this.particleSize, 1));
+    this.particleGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.particleAlpha, 1));
+
+    const initPr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     this.particleMat = new THREE.ShaderMaterial({
       uniforms: {
-        uMap: { value: createSoftParticleTexture() },
-        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.5) },
+        uPixelRatio: { value: initPr },
       },
       vertexShader: `
         attribute float aSize;
+        attribute float aAlpha;
         varying vec3 vColor;
+        varying float vAlpha;
         uniform float uPixelRatio;
         void main() {
           vColor = color;
+          vAlpha = aAlpha;
           vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = clamp(aSize * uPixelRatio * (420.0 / max(-mvPosition.z, 24.0)), 0.0, 74.0);
+          gl_PointSize = aSize > 0.001
+            ? clamp(aSize * uPixelRatio * (440.0 / max(-mvPosition.z, 24.0)), 1.25, 56.0)
+            : 0.0;
           gl_Position = projectionMatrix * mvPosition;
         }
       `,
       fragmentShader: `
-        uniform sampler2D uMap;
         varying vec3 vColor;
+        varying float vAlpha;
         void main() {
-          vec4 tex = texture2D(uMap, gl_PointCoord);
-          if (tex.a < 0.025) discard;
-          gl_FragColor = vec4(vColor * tex.rgb, tex.a);
+          vec2 uv = gl_PointCoord - 0.5;
+          float d = length(uv) * 2.0;
+          if (d > 1.0) discard;
+          // Crisp incandescent core with luminous tight halo — zero blurry sub-pixel washout!
+          float core = exp(-d * d * 4.5);
+          float disc = smoothstep(1.0, 0.25, d);
+          float a = clamp(disc * 0.85 + core * 0.35, 0.0, 1.0) * vAlpha;
+          if (a < 0.015) discard;
+          vec3 col = mix(vColor, vec3(1.0, 0.96, 0.78), core * 0.38);
+          gl_FragColor = vec4(col * (1.22 + core * 0.50), a);
         }
       `,
       transparent: true,
@@ -354,6 +380,66 @@ export class VFXManager {
     this.particlePoints.visible = false;
     this.particlePoints.renderOrder = 6;
     scene.add(this.particlePoints);
+
+    // NormalBlending ultra-fine golden micro-dust pool (rich 24k gold readability in daylight + night)
+    this.dustPos = new Float32Array(this.maxDust * 3);
+    this.dustCol = new Float32Array(this.maxDust * 3);
+    this.dustSize = new Float32Array(this.maxDust);
+    this.dustAlpha = new Float32Array(this.maxDust);
+
+    this.dustGeo = new THREE.BufferGeometry();
+    this.dustGeo.setAttribute('position', new THREE.BufferAttribute(this.dustPos, 3));
+    this.dustGeo.setAttribute('color', new THREE.BufferAttribute(this.dustCol, 3));
+    this.dustGeo.setAttribute('aSize', new THREE.BufferAttribute(this.dustSize, 1));
+    this.dustGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.dustAlpha, 1));
+
+    this.dustMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uPixelRatio: { value: initPr },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aAlpha;
+        varying vec3 vColor;
+        varying float vAlpha;
+        uniform float uPixelRatio;
+        void main() {
+          vColor = color;
+          vAlpha = aAlpha;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = aSize > 0.001
+            ? clamp(aSize * uPixelRatio * (440.0 / max(-mvPosition.z, 24.0)), 1.25, 42.0)
+            : 0.0;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          float d = length(uv) * 2.0;
+          if (d > 1.0) discard;
+          // Crisp anti-aliased metallic gold micro-grain with delicate luminous highlight center
+          float body = smoothstep(1.0, 0.28, d);
+          float glint = exp(-d * d * 5.0);
+          float a = body * vAlpha;
+          if (a < 0.015) discard;
+          vec3 col = mix(vColor, vec3(1.0, 0.97, 0.80), glint * 0.36);
+          gl_FragColor = vec4(col, a);
+        }
+      `,
+      transparent: true,
+      vertexColors: true,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+    });
+
+    this.dustPoints = new THREE.Points(this.dustGeo, this.dustMat);
+    this.dustPoints.frustumCulled = false;
+    this.dustPoints.visible = false;
+    this.dustPoints.renderOrder = 5;
+    scene.add(this.dustPoints);
 
     this.supersonicTrailL = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85, false);
     this.supersonicTrailR = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85, false);
@@ -379,6 +465,7 @@ export class VFXManager {
 
   public setPixelRatio(pr: number): void {
     this.particleMat.uniforms.uPixelRatio.value = pr;
+    this.dustMat.uniforms.uPixelRatio.value = pr;
   }
 
   public clearTrails(): void {
@@ -402,7 +489,12 @@ export class VFXManager {
     g: number,
     b: number,
     gravity = 0,
-    drag = 2.0
+    drag = 2.0,
+    endR = r,
+    endG = g,
+    endB = b,
+    twinkle = 0,
+    alpha = 1.0
   ): void {
     const p = this.particles[this.cursor];
     this.cursor = (this.cursor + 1) % this.maxParticles;
@@ -417,6 +509,52 @@ export class VFXManager {
     p.r = r;
     p.g = g;
     p.b = b;
+    p.endR = endR;
+    p.endG = endG;
+    p.endB = endB;
+    p.alpha = alpha;
+    p.twinkle = twinkle;
+    p.phase = Math.random() * 6.283185;
+    p.gravity = gravity;
+    p.drag = drag;
+  }
+
+  private spawnDust(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    life: number,
+    startSize: number,
+    endSize: number,
+    r: number,
+    g: number,
+    b: number,
+    gravity = 0,
+    drag = 3.0,
+    endR = r,
+    endG = g,
+    endB = b,
+    alpha = 0.85,
+    twinkle = 0
+  ): void {
+    const p = this.dust[this.dustCursor];
+    this.dustCursor = (this.dustCursor + 1) % this.maxDust;
+    if (!p.active) this.activeDustCount++;
+    p.active = true;
+    p.pos.copy(pos);
+    p.vel.copy(vel);
+    p.age = 0;
+    p.life = life;
+    p.startSize = startSize;
+    p.endSize = endSize;
+    p.r = r;
+    p.g = g;
+    p.b = b;
+    p.endR = endR;
+    p.endG = endG;
+    p.endB = endB;
+    p.alpha = alpha;
+    p.twinkle = twinkle;
+    p.phase = Math.random() * 6.283185;
     p.gravity = gravity;
     p.drag = drag;
   }
@@ -952,58 +1090,219 @@ export class VFXManager {
       }
     }
 
-    const rate = { embers: 96, smoke: 70, pixels: 60, rings: 40, ribbon: 26, sparks: 120, bubbles: 55 }[trail.particles] * density;
+    const rate =
+      {
+        alpha: 1750,
+        embers: 340,
+        smoke: 140,
+        pixels: 150,
+        rings: 120,
+        ribbon: 100,
+        sparks: 380,
+        bubbles: 110,
+      }[trail.particles] * density;
+
     let accum = density >= 1 ? this.boostSpawnAccum : 0;
     accum += dt * rate;
     let n = Math.floor(accum);
     accum -= n;
     if (density >= 1) this.boostSpawnAccum = accum;
     else if (n === 0 && Math.random() < dt * rate) n = 1;
-    n = Math.min(n, 14);
+    n = Math.min(n, trail.particles === 'alpha' ? 96 : 28);
+    if (n <= 0) return;
 
+    // Build orthonormal disk basis perpendicular to carFwd so dust spawns cleanly across each nozzle mouth
+    if (Math.abs(carFwd.y) < 0.92) {
+      this.tmpBasisU.set(0, 1, 0).cross(carFwd).normalize();
+    } else {
+      this.tmpBasisU.set(1, 0, 0).cross(carFwd).normalize();
+    }
+    this.tmpBasisV.crossVectors(carFwd, this.tmpBasisU).normalize();
+
+    const invN = 1 / n;
     for (let i = 0; i < n; i++) {
-      const nozzle = Math.random() > 0.5 ? car.exhaustWorldLeft : car.exhaustWorldRight;
-      const back = (min: number, span: number) =>
-        this.tmpEmitVel.copy(carVel).multiplyScalar(0.32).addScaledVector(carFwd, -(min + Math.random() * span));
-      const jitter = (amt: number) => {
-        this.tmpEmitVel.x += (Math.random() - 0.5) * amt;
-        this.tmpEmitVel.y += (Math.random() - 0.5) * amt;
-        this.tmpEmitVel.z += (Math.random() - 0.5) * amt;
+      // Alternate cleanly between left and right exhaust nozzles for balanced twin streams
+      const nozzle = (i & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
+      // Sub-frame motion interpolation prevents high-speed beading/clumping at 2300 UU/s
+      const frac = (i + Math.random()) * invN;
+      const diskAng = Math.random() * 6.283185;
+      const diskRad = Math.sqrt(Math.random()) * (trail.particles === 'alpha' ? 2.6 : 3.4);
+      const offU = Math.cos(diskAng) * diskRad;
+      const offV = Math.sin(diskAng) * diskRad;
+
+      this.tmpNozzlePos
+        .copy(nozzle)
+        .addScaledVector(carVel, -dt * frac)
+        .addScaledVector(carFwd, -frac * 5.0)
+        .addScaledVector(this.tmpBasisU, offU)
+        .addScaledVector(this.tmpBasisV, offV);
+
+      const back = (min: number, span: number, inherit = 0.42) =>
+        this.tmpEmitVel.copy(carVel).multiplyScalar(inherit).addScaledVector(carFwd, -(min + Math.random() * span));
+
+      const spreadCone = (radialAmt: number) => {
+        const a = Math.random() * 6.283185;
+        const r = Math.random() * radialAmt;
+        this.tmpEmitVel.addScaledVector(this.tmpBasisU, Math.cos(a) * r);
+        this.tmpEmitVel.addScaledVector(this.tmpBasisV, Math.sin(a) * r);
       };
+
       switch (trail.particles) {
+        case 'alpha': {
+          // Authentic Rocket League Alpha Boost (Gold Rush):
+          // Ultra-dense pouring 24k gold micro-powder (razor-fine 1.3..2.8px individual specks)
+          // + silky translucent golden mist core + incandescent champagne pinpoint glitter
+          const roll = Math.random();
+          if (roll < 0.70) {
+            // 70% Incredibly fine 24k metallic gold powder grains
+            back(200, 460, 0.44);
+            spreadCone(12 + Math.random() * 36);
+            const warm = Math.random();
+            this.spawnDust(
+              this.tmpNozzlePos,
+              this.tmpEmitVel,
+              0.28 + Math.random() * 0.28,
+              1.35 + Math.random() * 1.4,
+              0.30,
+              1.0,
+              0.76 + warm * 0.12,
+              0.12 + warm * 0.16,
+              -16,
+              3.2 + Math.random() * 1.4,
+              0.96,
+              0.46 + warm * 0.10,
+              0.02,
+              0.92,
+              0.24
+            );
+          } else if (roll < 0.80) {
+            // 10% Silky translucent warm gold core shimmer motes tying the twin streams together
+            back(135, 250, 0.48);
+            spreadCone(8 + Math.random() * 14);
+            this.spawnDust(
+              this.tmpNozzlePos,
+              this.tmpEmitVel,
+              0.16 + Math.random() * 0.12,
+              3.4 + Math.random() * 1.8,
+              1.1,
+              1.0,
+              0.72,
+              0.10,
+              -6,
+              4.2,
+              0.92,
+              0.44,
+              0.02,
+              0.22,
+              0
+            );
+          } else {
+            // 20% Incandescent warm champagne-gold pinpoint glitter sparkles (Additive!)
+            back(250, 560, 0.40);
+            spreadCone(22 + Math.random() * 58);
+            this.spawnParticle(
+              this.tmpNozzlePos,
+              this.tmpEmitVel,
+              0.28 + Math.random() * 0.28,
+              1.15 + Math.random() * 1.15,
+              0.22,
+              1.0,
+              0.91,
+              0.56,
+              -65,
+              2.8,
+              1.0,
+              0.62,
+              0.06,
+              0.45,
+              0.95
+            );
+          }
+          break;
+        }
         case 'smoke': {
-          const isEmber = Math.random() < 0.3;
-          back(isEmber ? 420 : 160, isEmber ? 380 : 140);
-          jitter(isEmber ? 140 : 60);
-          if (isEmber) this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.35 + Math.random() * 0.3, 4.5, 0.8, 1.0, 0.6, 0.15, -320, 2.2);
-          else this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.45 + Math.random() * 0.3, 14, 34, 0.32, 0.3, 0.3, 90, 2.6);
+          const isEmber = Math.random() < 0.45;
+          back(isEmber ? 360 : 150, isEmber ? 360 : 140, 0.36);
+          spreadCone(isEmber ? 85 : 42);
+          if (isEmber) {
+            this.spawnParticle(this.tmpNozzlePos, this.tmpEmitVel, 0.26 + Math.random() * 0.28, 2.0 + Math.random() * 1.4, 0.3, 1.0, 0.72, 0.22, -260, 2.4, 0.85, 0.26, 0.04, 0.3);
+          } else {
+            this.spawnParticle(this.tmpNozzlePos, this.tmpEmitVel, 0.34 + Math.random() * 0.24, 6.5, 16, 0.26, 0.24, 0.24, 75, 2.8, 0.12, 0.11, 0.11, 0);
+          }
           break;
         }
         case 'pixels':
-          back(300, 220);
-          jitter(90);
-          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.22 + Math.random() * 0.12, 15, 15, cA[0], cA[1], cA[2], -120, 3.0);
+          back(280, 240, 0.38);
+          spreadCone(58);
+          this.spawnParticle(this.tmpNozzlePos, this.tmpEmitVel, 0.22 + Math.random() * 0.14, 5.5, 4.5, cA[0], cA[1], cA[2], -90, 3.2, cB[0], cB[1], cB[2], 0);
           break;
         case 'sparks':
-          back(620, 520);
-          jitter(150);
-          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.14 + Math.random() * 0.14, 5 + Math.random() * 2, 0.6, cA[0], cA[1], cA[2], -200, 3.2);
+          back(340, 560, 0.42);
+          spreadCone(52);
+          this.spawnParticle(
+            this.tmpNozzlePos,
+            this.tmpEmitVel,
+            0.2 + Math.random() * 0.2,
+            1.2 + Math.random() * 1.4,
+            0.2,
+            1.0,
+            1.0,
+            1.0,
+            -120,
+            3.3,
+            cA[0],
+            cA[1],
+            cA[2],
+            0.35
+          );
           break;
         case 'bubbles':
-          back(140, 160);
-          jitter(70);
-          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.5 + Math.random() * 0.4, 6, 13, cA[0], cA[1], cA[2], 140, 3.5);
+          back(140, 170, 0.35);
+          spreadCone(48);
+          this.spawnParticle(this.tmpNozzlePos, this.tmpEmitVel, 0.38 + Math.random() * 0.32, 3.2, 6.8, cA[0], cA[1], cA[2], 120, 3.6, cB[0], cB[1], cB[2], 0.15);
           break;
         case 'ribbon':
         case 'rings':
         case 'embers':
         default: {
-          const fine = Math.random() < 0.28;
-          back(fine ? 540 : 390, fine ? 420 : 280);
-          jitter(fine ? 130 : 62);
-          const c = Math.random() > 0.42 ? cA : cB;
-          if (fine) this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.14 + Math.random() * 0.14, 4.2 + Math.random() * 2.2, 0.7, 1.0, 0.86, 0.42, -260, 3.6);
-          else this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.12 + Math.random() * 0.1, 16, 3.2, c[0], c[1], c[2], 35, 5.0);
+          const fine = Math.random() < 0.72;
+          back(fine ? 320 : 220, fine ? 420 : 240, 0.42);
+          spreadCone(fine ? 54 : 26);
+          if (fine) {
+            this.spawnParticle(
+              this.tmpNozzlePos,
+              this.tmpEmitVel,
+              0.2 + Math.random() * 0.2,
+              1.3 + Math.random() * 1.4,
+              0.22,
+              trail.core[0],
+              trail.core[1],
+              trail.core[2],
+              -140,
+              3.4,
+              cA[0],
+              cA[1],
+              cA[2],
+              0.25
+            );
+          } else {
+            this.spawnParticle(
+              this.tmpNozzlePos,
+              this.tmpEmitVel,
+              0.15 + Math.random() * 0.12,
+              3.8 + Math.random() * 1.8,
+              0.8,
+              cA[0] * 0.55,
+              cA[1] * 0.55,
+              cA[2] * 0.55,
+              15,
+              4.6,
+              cB[0] * 0.4,
+              cB[1] * 0.4,
+              cB[2] * 0.4,
+              0
+            );
+          }
           break;
         }
       }
@@ -1159,6 +1458,7 @@ export class VFXManager {
         const p = this.particles[i];
         if (!p.active) {
           this.particleSize[i] = 0;
+          this.particleAlpha[i] = 0;
           continue;
         }
         p.age += dt;
@@ -1166,6 +1466,7 @@ export class VFXManager {
           p.active = false;
           this.activeParticleCount--;
           this.particleSize[i] = 0;
+          this.particleAlpha[i] = 0;
           continue;
         }
         const damp = Math.exp(-p.drag * dt);
@@ -1174,21 +1475,81 @@ export class VFXManager {
         p.pos.addScaledVector(p.vel, dt);
 
         const t = p.age / p.life;
-        const fade = 1 - t;
+        const inv = 1 - t;
+        let fade = inv * Math.sqrt(inv);
+        if (p.twinkle > 0) {
+          fade *= 1 - p.twinkle * 0.5 + p.twinkle * 0.5 * Math.sin(p.age * 46 + p.phase);
+        }
+        const cr = p.r + (p.endR - p.r) * t;
+        const cg = p.g + (p.endG - p.g) * t;
+        const cb = p.b + (p.endB - p.b) * t;
         this.particlePos[i * 3 + 0] = p.pos.x;
         this.particlePos[i * 3 + 1] = p.pos.y;
         this.particlePos[i * 3 + 2] = p.pos.z;
-        this.particleCol[i * 3 + 0] = p.r * fade;
-        this.particleCol[i * 3 + 1] = p.g * fade;
-        this.particleCol[i * 3 + 2] = p.b * fade;
+        this.particleCol[i * 3 + 0] = cr;
+        this.particleCol[i * 3 + 1] = cg;
+        this.particleCol[i * 3 + 2] = cb;
         this.particleSize[i] = p.startSize + (p.endSize - p.startSize) * t;
+        this.particleAlpha[i] = p.alpha * fade;
       }
 
       (this.particleGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
       (this.particleGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
       (this.particleGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.particleGeo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
       if (this.activeParticleCount === 0) {
         this.particlePoints.visible = false;
+      }
+    }
+
+    // 6b. Normal-blended ultra-fine Alpha Boost 24k gold dust pool
+    if (this.activeDustCount > 0) {
+      this.dustPoints.visible = true;
+      for (let i = 0; i < this.maxDust; i++) {
+        const p = this.dust[i];
+        if (!p.active) {
+          this.dustSize[i] = 0;
+          this.dustAlpha[i] = 0;
+          continue;
+        }
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          this.activeDustCount--;
+          this.dustSize[i] = 0;
+          this.dustAlpha[i] = 0;
+          continue;
+        }
+        const damp = Math.exp(-p.drag * dt);
+        p.vel.multiplyScalar(damp);
+        p.vel.y += p.gravity * dt;
+        p.pos.addScaledVector(p.vel, dt);
+
+        const t = p.age / p.life;
+        const inv = 1 - t;
+        let fade = inv * Math.sqrt(inv);
+        if (p.twinkle > 0) {
+          fade *= 1 - p.twinkle * 0.45 + p.twinkle * 0.45 * Math.sin(p.age * 42 + p.phase);
+        }
+        const cr = p.r + (p.endR - p.r) * t;
+        const cg = p.g + (p.endG - p.g) * t;
+        const cb = p.b + (p.endB - p.b) * t;
+        this.dustPos[i * 3 + 0] = p.pos.x;
+        this.dustPos[i * 3 + 1] = p.pos.y;
+        this.dustPos[i * 3 + 2] = p.pos.z;
+        this.dustCol[i * 3 + 0] = cr;
+        this.dustCol[i * 3 + 1] = cg;
+        this.dustCol[i * 3 + 2] = cb;
+        this.dustSize[i] = p.startSize + (p.endSize - p.startSize) * t;
+        this.dustAlpha[i] = p.alpha * fade;
+      }
+
+      (this.dustGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.dustGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+      (this.dustGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.dustGeo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      if (this.activeDustCount === 0) {
+        this.dustPoints.visible = false;
       }
     }
 

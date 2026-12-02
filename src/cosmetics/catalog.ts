@@ -39,56 +39,61 @@ export interface BoostTrailStyle {
   /** Use the car's team colour for mid/tail instead */
   teamTinted: boolean;
   /** Particle style emitted behind the car */
-  particles: 'embers' | 'smoke' | 'pixels' | 'rings' | 'ribbon' | 'sparks' | 'bubbles';
+  particles: 'alpha' | 'embers' | 'smoke' | 'pixels' | 'rings' | 'ribbon' | 'sparks' | 'bubbles';
   /** Flame length multiplier */
   length: number;
 }
 
 export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
   standard: {
-    id: 'standard', name: 'Afterburner', blurb: 'Classic white-hot to amber rocket flame.',
+    id: 'standard', name: 'Gold Rush (Alpha)', blurb: 'Ultra-fine shimmering 24k gold dust inspired by RL Alpha Boost.',
+    swatch: ['#fffbe6', '#ffd24c', '#e07b08'],
+    core: [1.0, 0.99, 0.9], mid: [1.0, 0.82, 0.28], tail: [0.92, 0.52, 0.05], teamTinted: false, particles: 'alpha', length: 0.72,
+  },
+  afterburner: {
+    id: 'afterburner', name: 'Afterburner', blurb: 'Fine white-hot to amber micro-ember jet.',
     swatch: ['#fff3c4', '#ff8a1e', '#c81e06'],
-    core: [1, 0.98, 0.9], mid: [1, 0.55, 0.1], tail: [0.85, 0.12, 0.03], teamTinted: false, particles: 'embers', length: 1,
+    core: [1, 0.98, 0.9], mid: [1, 0.55, 0.1], tail: [0.85, 0.12, 0.03], teamTinted: false, particles: 'embers', length: 0.92,
   },
   plasma: {
-    id: 'plasma', name: 'Plasma Jet', blurb: 'Clean blue-white ion stream.',
+    id: 'plasma', name: 'Plasma Jet', blurb: 'Ultra-fine blue-white ion stream.',
     swatch: ['#ffffff', '#7dd3fc', '#1d4ed8'],
-    core: [0.95, 0.98, 1], mid: [0.45, 0.8, 1], tail: [0.12, 0.25, 0.95], teamTinted: false, particles: 'sparks', length: 1.15,
+    core: [0.95, 0.98, 1], mid: [0.45, 0.8, 1], tail: [0.12, 0.25, 0.95], teamTinted: false, particles: 'sparks', length: 0.9,
   },
   ember: {
-    id: 'ember', name: 'Coal Burner', blurb: 'Smoky flame that sheds glowing embers.',
+    id: 'ember', name: 'Coal Burner', blurb: 'Smoky flame that sheds fine glowing embers.',
     swatch: ['#ffd27a', '#f97316', '#3f3f46'],
-    core: [1, 0.85, 0.5], mid: [0.95, 0.4, 0.05], tail: [0.35, 0.08, 0.02], teamTinted: false, particles: 'smoke', length: 0.9,
+    core: [1, 0.85, 0.5], mid: [0.95, 0.4, 0.05], tail: [0.35, 0.08, 0.02], teamTinted: false, particles: 'smoke', length: 0.85,
   },
   pixel: {
-    id: 'pixel', name: '8-Bit Thrust', blurb: 'Chunky retro squares spill out the back.',
+    id: 'pixel', name: '8-Bit Thrust', blurb: 'Crisp retro micro-pixels spill out the back.',
     swatch: ['#a7f3d0', '#22c55e', '#065f46'],
-    core: [0.85, 1, 0.9], mid: [0.25, 0.9, 0.45], tail: [0.05, 0.45, 0.25], teamTinted: false, particles: 'pixels', length: 0.85,
+    core: [0.85, 1, 0.9], mid: [0.25, 0.9, 0.45], tail: [0.05, 0.45, 0.25], teamTinted: false, particles: 'pixels', length: 0.8,
   },
   ribbon: {
-    id: 'ribbon', name: 'Light Ribbon', blurb: 'A long glowing streak in your team colour.',
+    id: 'ribbon', name: 'Light Ribbon', blurb: 'A sleek glowing streak in your team colour.',
     swatch: ['#ffffff', '#38bdf8', '#f97316'],
-    core: [1, 1, 1], mid: [1, 1, 1], tail: [1, 1, 1], teamTinted: true, particles: 'ribbon', length: 1.3,
+    core: [1, 1, 1], mid: [1, 1, 1], tail: [1, 1, 1], teamTinted: true, particles: 'ribbon', length: 0.95,
   },
   shockwave: {
     id: 'shockwave', name: 'Pulse Drive', blurb: 'Rings pulse out of the exhaust.',
     swatch: ['#f5d0fe', '#c026d3', '#4c1d95'],
-    core: [1, 0.9, 1], mid: [0.85, 0.3, 0.95], tail: [0.35, 0.1, 0.6], teamTinted: false, particles: 'rings', length: 0.95,
+    core: [1, 0.9, 1], mid: [0.85, 0.3, 0.95], tail: [0.35, 0.1, 0.6], teamTinted: false, particles: 'rings', length: 0.85,
   },
   toxic: {
     id: 'toxic', name: 'Fizz', blurb: 'Bubbly lime-green chemical burn.',
     swatch: ['#ecfccb', '#a3e635', '#3f6212'],
-    core: [0.95, 1, 0.8], mid: [0.65, 0.95, 0.2], tail: [0.25, 0.4, 0.05], teamTinted: false, particles: 'bubbles', length: 1,
+    core: [0.95, 1, 0.8], mid: [0.65, 0.95, 0.2], tail: [0.25, 0.4, 0.05], teamTinted: false, particles: 'bubbles', length: 0.85,
   },
   prototype: {
-    id: 'prototype', name: 'Prototype', blurb: 'Beta exclusive. Cyan-to-magenta test-bench flame.', exclusive: 'beta',
+    id: 'prototype', name: 'Prototype', blurb: 'Beta exclusive. Cyan-to-magenta fine particle jet.', exclusive: 'beta',
     swatch: ['#ffffff', '#22d3ee', '#d946ef'],
-    core: [1, 1, 1], mid: [0.2, 0.9, 1.0], tail: [0.85, 0.15, 0.95], teamTinted: false, particles: 'sparks', length: 1.25,
+    core: [1, 1, 1], mid: [0.2, 0.9, 1.0], tail: [0.85, 0.15, 0.95], teamTinted: false, particles: 'sparks', length: 0.95,
   },
   team: {
-    id: 'team', name: 'Team Spirit', blurb: 'Hot core fading into your team colour.',
+    id: 'team', name: 'Team Spirit', blurb: 'Fine golden-white core fading into your team colour.',
     swatch: ['#fff7ed', '#60a5fa', '#fb923c'],
-    core: [1, 0.97, 0.9], mid: [1, 1, 1], tail: [1, 1, 1], teamTinted: true, particles: 'embers', length: 1,
+    core: [1, 0.97, 0.9], mid: [1, 1, 1], tail: [1, 1, 1], teamTinted: true, particles: 'embers', length: 0.85,
   },
 };
 
