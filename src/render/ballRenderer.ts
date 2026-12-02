@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RL_CONST } from '../physics/constants';
 import { SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
+import rlBallGlbUrl from '../assets/rl_ball.glb?url';
 
 /**
  * Generates crisp Rocket League style metallic paneled ball textures
@@ -162,9 +164,15 @@ function createSoftShadowTex(): THREE.CanvasTexture {
 }
 
 export class BallRenderer {
-  public readonly ballMesh: THREE.Mesh;
+  public readonly ballMesh = new THREE.Group();
   public readonly groundIndicator = new THREE.Group();
+  private fallbackMesh: THREE.Mesh;
   private ballMat: THREE.MeshStandardMaterial;
+  private glbShellMesh: THREE.Mesh | null = null;
+  private glbLightsMesh: THREE.Mesh | null = null;
+  private glbShellMat: THREE.MeshStandardMaterial | null = null;
+  private glbLightsMat: THREE.MeshStandardMaterial | null = null;
+  private envMap: THREE.Texture | null = null;
   private energyShell: THREE.Mesh;
   private energyShellMat: THREE.MeshBasicMaterial;
   private outerHalo: THREE.Mesh;
@@ -182,10 +190,10 @@ export class BallRenderer {
   private animTime = 0;
 
   constructor(scene: THREE.Scene, envMap: THREE.Texture | null = null) {
+    this.envMap = envMap;
     const { map, emissiveMap } = createBallTextures();
-    // Visual radius = 92.75 UU (matching RL visual shell over 91.25 UU collision sphere + margin)
+    // Instant procedural fallback sphere while rl_ball.glb (~253 KB) streams in
     const geo = new THREE.SphereGeometry(92.75, 28, 20);
-    // Matte-satin composite titanium (far less mirror-shiny than before, crisp in Day & Night!)
     this.ballMat = new THREE.MeshStandardMaterial({
       map,
       emissive: 0xffffff,
@@ -198,10 +206,13 @@ export class BallRenderer {
       transparent: true,
       opacity: 1.0,
     });
-    this.ballMesh = new THREE.Mesh(geo, this.ballMat);
-    this.ballMesh.castShadow = true;
-    this.ballMesh.receiveShadow = false;
+    this.fallbackMesh = new THREE.Mesh(geo, this.ballMat);
+    this.fallbackMesh.castShadow = true;
+    this.fallbackMesh.receiveShadow = false;
+    this.ballMesh.add(this.fallbackMesh);
     scene.add(this.ballMesh);
+
+    this.loadCustomBallModel();
 
     // Mode-specific energy shell (hidden in Soccar; glows purple/white in Heatseeker & electric team color in Dropshot!)
     const shellGeo = new THREE.IcosahedronGeometry(101, 2);
@@ -282,9 +293,90 @@ export class BallRenderer {
     scene.add(this.velArrow);
   }
 
+  private loadCustomBallModel(): void {
+    const loader = new GLTFLoader();
+    loader.load(
+      rlBallGlbUrl,
+      (gltf) => {
+        let shellMesh: THREE.Mesh | null = null;
+        let lightsMesh: THREE.Mesh | null = null;
+        gltf.scene.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          if (m.name === 'BallShell' || m.parent?.name === 'BallShell') shellMesh = m;
+          else if (m.name === 'BallLights' || m.parent?.name === 'BallLights') lightsMesh = m;
+        });
+
+        const sMesh = shellMesh as THREE.Mesh | null;
+        const lMesh = lightsMesh as THREE.Mesh | null;
+        if (!sMesh) return;
+
+        const origShellMat = sMesh.material as THREE.MeshStandardMaterial;
+        const shellMap = origShellMat?.map ?? null;
+        if (shellMap) {
+          shellMap.anisotropy = 4;
+          shellMap.needsUpdate = true;
+        }
+
+        this.glbShellMat = new THREE.MeshStandardMaterial({
+          map: shellMap,
+          color: 0xffffff,
+          emissive: 0xffffff,
+          emissiveMap: shellMap,
+          emissiveIntensity: 0.38,
+          roughness: 0.52,
+          metalness: 0.18,
+          envMap: this.envMap,
+          envMapIntensity: 0.68,
+          transparent: true,
+          opacity: 1.0,
+        });
+        this.glbShellMesh = new THREE.Mesh(sMesh.geometry, this.glbShellMat);
+        this.glbShellMesh.castShadow = true;
+        this.glbShellMesh.receiveShadow = false;
+        this.ballMesh.add(this.glbShellMesh);
+
+        if (lMesh) {
+          this.glbLightsMat = new THREE.MeshStandardMaterial({
+            color: 0x7ef7c8,
+            emissive: 0x38f2b8,
+            emissiveIntensity: 1.85,
+            roughness: 0.18,
+            metalness: 0.08,
+            envMap: this.envMap,
+            envMapIntensity: 0.55,
+            transparent: true,
+            opacity: 1.0,
+          });
+          this.glbLightsMesh = new THREE.Mesh(lMesh.geometry, this.glbLightsMat);
+          this.glbLightsMesh.castShadow = false;
+          this.glbLightsMesh.receiveShadow = false;
+          this.ballMesh.add(this.glbLightsMesh);
+        }
+
+        // Hide procedural fallback once the authentic 3D RL ball is mounted!
+        this.fallbackMesh.visible = false;
+        this.fallbackMesh.castShadow = false;
+      },
+      undefined,
+      (err) => {
+        console.warn('[BallRenderer] Failed to load rl_ball.glb, keeping procedural ball:', err);
+      }
+    );
+  }
+
   public setEnvMap(envMap: THREE.Texture | null): void {
+    this.envMap = envMap;
     this.ballMat.envMap = envMap;
     this.ballMat.needsUpdate = true;
+    if (this.glbShellMat) {
+      this.glbShellMat.envMap = envMap;
+      this.glbShellMat.needsUpdate = true;
+    }
+    if (this.glbLightsMat) {
+      this.glbLightsMat.envMap = envMap;
+      this.glbLightsMat.needsUpdate = true;
+    }
   }
 
   setDebugVisible(visible: boolean): void {
@@ -306,11 +398,21 @@ export class BallRenderer {
       const alpha = Math.max(0, Math.min(1, (this.dissolve - 0.5) / 0.214));
       if (alpha <= 0.01) {
         this.ballMesh.visible = false;
-        this.ballMesh.castShadow = false;
+        if (this.glbShellMesh) this.glbShellMesh.castShadow = false;
+        else this.fallbackMesh.castShadow = false;
       } else {
         this.ballMesh.visible = true;
         this.ballMat.opacity = alpha;
         this.ballMat.emissiveIntensity = 1.4 + (1 - alpha) * 4.5;
+        if (this.glbShellMat) {
+          this.glbShellMat.opacity = alpha;
+          this.glbShellMat.emissive.setHex(0xffffff);
+          this.glbShellMat.emissiveIntensity = 0.8 + (1 - alpha) * 3.5;
+        }
+        if (this.glbLightsMat) {
+          this.glbLightsMat.opacity = alpha;
+          this.glbLightsMat.emissiveIntensity = 2.0 + (1 - alpha) * 4.0;
+        }
       }
       return;
     }
@@ -319,8 +421,11 @@ export class BallRenderer {
     if (this.dissolve < 1.0 || !this.ballMesh.visible) {
       this.dissolve = 1.0;
       this.ballMat.opacity = 1.0;
+      if (this.glbShellMat) this.glbShellMat.opacity = 1.0;
+      if (this.glbLightsMat) this.glbLightsMat.opacity = 1.0;
       this.ballMesh.visible = true;
-      this.ballMesh.castShadow = true;
+      if (this.glbShellMesh) this.glbShellMesh.castShadow = true;
+      else this.fallbackMesh.castShadow = true;
       this.groundIndicator.visible = true;
       this.velArrow.visible = this.debugVisible;
     }
@@ -348,6 +453,15 @@ export class BallRenderer {
       }
       this.ballMat.emissive.copy(this.tmpColor);
       this.ballMat.emissiveIntensity = 1.65 + heatNorm * 1.55;
+      if (this.glbShellMat) {
+        this.glbShellMat.emissive.copy(this.tmpColor);
+        this.glbShellMat.emissiveIntensity = 0.52 + heatNorm * 0.45;
+      }
+      if (this.glbLightsMat) {
+        this.glbLightsMat.color.copy(this.tmpColor);
+        this.glbLightsMat.emissive.copy(this.tmpColor);
+        this.glbLightsMat.emissiveIntensity = 2.4 + heatNorm * 2.0;
+      }
       this.energyShell.visible = true;
       this.energyShell.position.copy(this.tmpPos);
       this.energyShell.rotation.set(this.animTime * (3.2 + heatNorm * 3.5), this.animTime * (4.1 + heatNorm * 3.2), 0);
@@ -361,6 +475,15 @@ export class BallRenderer {
       const teamHex = dir > 0 ? 0x38bdf8 : dir < 0 ? 0xf97316 : 0xe2e8f0;
       this.ballMat.emissive.setHex(teamHex);
       this.ballMat.emissiveIntensity = dir === 0 ? 0.65 : 1.08 + (charge - 1) * 0.72;
+      if (this.glbShellMat) {
+        this.glbShellMat.emissive.setHex(dir === 0 ? 0xffffff : teamHex);
+        this.glbShellMat.emissiveIntensity = dir === 0 ? 0.38 : 0.45 + (charge - 1) * 0.25;
+      }
+      if (this.glbLightsMat) {
+        this.glbLightsMat.color.setHex(teamHex);
+        this.glbLightsMat.emissive.setHex(teamHex);
+        this.glbLightsMat.emissiveIntensity = dir === 0 ? 1.4 : 2.0 + (charge - 1) * 1.1;
+      }
 
       if (charge >= 2) {
         this.energyShell.visible = true;
@@ -385,6 +508,15 @@ export class BallRenderer {
     } else {
       this.ballMat.emissive.setHex(0xffffff);
       this.ballMat.emissiveIntensity = 0.68 + Math.min(ballSpeed / 2800, 1.0) * 0.62;
+      if (this.glbShellMat) {
+        this.glbShellMat.emissive.setHex(0xffffff);
+        this.glbShellMat.emissiveIntensity = 0.38 + Math.min(ballSpeed / 3000, 1.0) * 0.16;
+      }
+      if (this.glbLightsMat) {
+        this.glbLightsMat.color.setHex(0x7ef7c8);
+        this.glbLightsMat.emissive.setHex(0x38f2b8);
+        this.glbLightsMat.emissiveIntensity = 1.65 + Math.min(ballSpeed / 2600, 1.0) * 1.25;
+      }
       this.energyShell.visible = false;
     }
 
