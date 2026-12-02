@@ -86,6 +86,7 @@ export interface PersistedLabSettingsV1 {
     infiniteBoost: boolean;
     soundEnabled: boolean;
     showTelemetry: boolean;
+    lockToWindow: boolean;
   };
 }
 
@@ -465,6 +466,7 @@ export function loadPersistedSettings(defaults: PersistedLabSettingsV1): Persist
       if (typeof p.infiniteBoost === 'boolean') result.practice.infiniteBoost = p.infiniteBoost;
       if (typeof p.soundEnabled === 'boolean') result.practice.soundEnabled = p.soundEnabled;
       if (typeof p.showTelemetry === 'boolean') result.practice.showTelemetry = p.showTelemetry;
+      if (typeof p.lockToWindow === 'boolean') result.practice.lockToWindow = p.lockToWindow;
     }
   } catch {
     // Ignore corrupt or unavailable localStorage

@@ -67,6 +67,41 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(canvas);
 }
 
+let tireTreadTex: THREE.CanvasTexture | null = null;
+/** Shared procedural rubber tread texture (chevron blocks around the barrel, smooth sidewalls). */
+function getTireTreadTexture(): THREE.CanvasTexture {
+  if (tireTreadTex) return tireTreadTex;
+  const w = 256;
+  const h = 64;
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#9aa0a8';
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = '#5b6068';
+  const blocks = 24;
+  for (let i = 0; i < blocks; i++) {
+    const x = (i / blocks) * w;
+    const bw = w / blocks;
+    // Offset chevron tread blocks, separated by dark grooves
+    g.beginPath();
+    g.moveTo(x + bw * 0.15, h * 0.12);
+    g.lineTo(x + bw * 0.55, h * 0.5);
+    g.lineTo(x + bw * 0.15, h * 0.88);
+    g.lineTo(x + bw * 0.42, h * 0.88);
+    g.lineTo(x + bw * 0.82, h * 0.5);
+    g.lineTo(x + bw * 0.42, h * 0.12);
+    g.closePath();
+    g.fill();
+  }
+  tireTreadTex = new THREE.CanvasTexture(cv);
+  tireTreadTex.colorSpace = THREE.SRGBColorSpace;
+  tireTreadTex.wrapS = THREE.RepeatWrapping;
+  tireTreadTex.wrapT = THREE.ClampToEdgeWrapping;
+  return tireTreadTex;
+}
+
 export class CarRenderer {
   public readonly group = new THREE.Group();
   public readonly debugGroup = new THREE.Group();
@@ -79,6 +114,7 @@ export class CarRenderer {
   private boostFlameL!: THREE.Mesh;
   private boostFlameR!: THREE.Mesh;
   private boostAnimTime = 0;
+  private readonly flameUniforms = { uTime: { value: 0 } };
   private frontVisualRadius = 15.8;
   private backVisualRadius = 18.4;
   private brakeLightMat!: THREE.MeshBasicMaterial;
@@ -206,35 +242,82 @@ export class CarRenderer {
   }
 
   private buildBoostFlames(): void {
-    // Sleek tapered RL rocket-jet plume: orange outer sheath + hot golden-white inner diamond core
-    const outerGeo = new THREE.ConeGeometry(7.2, 54, 10);
+    // Layered rocket plume (original design): white-hot nozzle core -> amber body -> red tapering tail,
+    // with scrolling shader turbulence so the flame flickers instead of reading as a solid cone, plus an
+    // additive nozzle glow disc.
+    const makeFlameMat = (inner: boolean) =>
+      new THREE.ShaderMaterial({
+        uniforms: this.flameUniforms,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }`,
+        fragmentShader: `
+          uniform float uTime;
+          varying vec2 vUv;
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float noise(vec2 p) {
+            vec2 i = floor(p); vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+                       mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+          }
+          void main() {
+            float t = vUv.y;                       // 0 at nozzle, 1 at tail tip
+            float n = noise(vec2(vUv.x * 9.0, t * 6.0 - uTime * ${inner ? '38.0' : '26.0'}));
+            n = 0.55 + 0.45 * n;
+            float body = pow(1.0 - t, ${inner ? '2.2' : '1.35'});
+            float alpha = body * n;
+            ${
+              inner
+                ? 'vec3 col = mix(vec3(1.0, 0.98, 0.92), vec3(1.0, 0.82, 0.45), t);'
+                : 'vec3 col = mix(vec3(1.0, 0.86, 0.5), vec3(1.0, 0.42, 0.06), smoothstep(0.0, 0.45, t));\n            col = mix(col, vec3(0.85, 0.12, 0.03), smoothstep(0.5, 1.0, t));'
+            }
+            gl_FragColor = vec4(col * ${inner ? '1.35' : '1.1'}, clamp(alpha, 0.0, 1.0));
+          }`,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+
+    const outerGeo = new THREE.ConeGeometry(8.4, 74, 14, 6, true);
     outerGeo.rotateX(Math.PI / 2);
-    outerGeo.translate(0, 0, 27);
-
-    const innerGeo = new THREE.ConeGeometry(3.8, 34, 8);
+    outerGeo.translate(0, 0, 37);
+    const innerGeo = new THREE.ConeGeometry(4.4, 40, 10, 4, true);
     innerGeo.rotateX(Math.PI / 2);
-    innerGeo.translate(0, 0, 17);
+    innerGeo.translate(0, 0, 20);
+    const outerMat = makeFlameMat(false);
+    const innerMat = makeFlameMat(true);
 
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: 0xff6d00,
-      transparent: true,
-      opacity: 0.78,
+    // Nozzle glow disc
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = glowCanvas.height = 64;
+    const g = glowCanvas.getContext('2d')!;
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, 'rgba(255,250,235,1)');
+    grad.addColorStop(0.35, 'rgba(255,190,90,0.75)');
+    grad.addColorStop(1, 'rgba(255,90,10,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    const glowMat = new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(glowCanvas),
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-    });
-    const innerMat = new THREE.MeshBasicMaterial({
-      color: 0xfff8d6,
       transparent: true,
-      opacity: 0.94,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
     });
 
     const makeFlame = () => {
       const m = new THREE.Mesh(outerGeo, outerMat);
       const core = new THREE.Mesh(innerGeo, innerMat);
-      m.add(core);
+      const glow = new THREE.Sprite(glowMat);
+      glow.scale.set(26, 26, 1);
+      glow.position.z = 2;
+      m.add(core, glow);
       m.visible = false;
+      m.renderOrder = 3;
       return m;
     };
 
@@ -337,12 +420,15 @@ export class CarRenderer {
     const halfH = hgt * 0.5;
 
     // Balanced glossy automotive PBR materials (crisp specular highlights without plastic/chrome blowout in Day or Night)
-    const paintMat = new THREE.MeshStandardMaterial({
+    // Two-layer automotive paint: metallic base coat under a glossy clear coat
+    const paintMat = new THREE.MeshPhysicalMaterial({
       color: paint.primary,
-      roughness: 0.22,
-      metalness: 0.44,
+      roughness: 0.34,
+      metalness: 0.55,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
       envMap: this.envMap,
-      envMapIntensity: 0.92,
+      envMapIntensity: 1.0,
     });
     const secondaryMat = new THREE.MeshStandardMaterial({
       color: paint.secondary,
@@ -378,7 +464,12 @@ export class CarRenderer {
 
     // Lightweight non-IBL materials for matte trim & self-lit accents
     const carbonMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-    const tireMat = new THREE.MeshLambertMaterial({ color: 0x242c36 });
+    const tireMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2f36,
+      map: getTireTreadTexture(),
+      roughness: 0.92,
+      metalness: 0.0,
+    });
     const armMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
     const accentGlowMat = new THREE.MeshBasicMaterial({ color: paint.accent });
     const headlightMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
@@ -1123,6 +1214,7 @@ export class CarRenderer {
     this.boostFlameR.visible = state.isBoosting;
     if (state.isBoosting) {
       this.boostAnimTime += dt;
+      this.flameUniforms.uTime.value = this.boostAnimTime;
       const w1 = Math.sin(this.boostAnimTime * 54);
       const w2 = Math.cos(this.boostAnimTime * 89 + 1.1);
       const rL = 0.94 + w1 * 0.08 + w2 * 0.05;
@@ -1246,6 +1338,7 @@ export class CarRenderer {
     this.boostFlameR.visible = car.isBoosting;
     if (car.isBoosting) {
       this.boostAnimTime += dt;
+      this.flameUniforms.uTime.value = this.boostAnimTime;
       const w1 = Math.sin(this.boostAnimTime * 54);
       const w2 = Math.cos(this.boostAnimTime * 89 + 1.1);
       const rL = 0.94 + w1 * 0.08 + w2 * 0.05;

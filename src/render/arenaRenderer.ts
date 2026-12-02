@@ -704,6 +704,7 @@ export class ArenaRenderer {
   private tmpColor = new THREE.Color();
   private activeRingColor = new THREE.Color(0xfbbf24);
   private inactiveRingColor = new THREE.Color(0x334155);
+  private tmpRingColor = new THREE.Color();
 
   constructor(bundle: ArenaBundleData, initialTheme: MapLightingTheme = 'day') {
     this.group.add(this.soccarGroup);
@@ -2050,17 +2051,30 @@ export class ArenaRenderer {
             this.haloInst.setMatrixAt(i, this.dummy.matrix);
             halosDirty = true;
           }
-        } else if (changed) {
-          this.dummy.scale.set(0, 0, 0);
+        } else {
+          // RL v2.66: large pads show a recharge indicator that gradually refills over the 10 s respawn.
+          // Here the orb regrows (small & low -> full size) while the ring brightens toward the active color.
+          const progress = Math.max(0, Math.min(1, 1 - pads[i].cooldown / 10));
+          const sc = 0.15 + progress * 0.6;
+          this.dummy.position.set(px, 18 + progress * 34, pz);
+          this.dummy.rotation.set(0, this.pulseTime * 0.9 + i, 0);
+          this.dummy.scale.set(sc, sc, sc);
           this.dummy.updateMatrix();
           this.bigOrbInst.setMatrixAt(i, this.dummy.matrix);
-          this.haloInst.setMatrixAt(i, this.dummy.matrix);
           bigOrbsDirty = true;
-          halosDirty = true;
+          if (changed) {
+            this.dummy.scale.set(0, 0, 0);
+            this.dummy.updateMatrix();
+            this.haloInst.setMatrixAt(i, this.dummy.matrix);
+            halosDirty = true;
+          }
+          this.tmpRingColor.copy(this.inactiveRingColor).lerp(this.activeRingColor, progress * 0.65);
+          this.bigRingInst.setColorAt(i, this.tmpRingColor);
+          bigRingsDirty = true;
         }
 
-        if (changed) {
-          this.bigRingInst.setColorAt(i, active ? this.activeRingColor : this.inactiveRingColor);
+        if (changed && active) {
+          this.bigRingInst.setColorAt(i, this.activeRingColor);
           bigRingsDirty = true;
         }
       } else if (changed) {

@@ -3,146 +3,90 @@ import { RL_CONST } from '../physics/constants';
 import { SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 
 /**
- * Generates crisp Rocket League style metallic paneled ball textures
- * (albedo + emissive LED seams) at 512x256 for fast upload and clean spin readability.
+ * Original geodesic "panel ball" look, drawn procedurally in the fragment shader (no UV seams, crisp at any
+ * distance): 12 dark pentagon panels + 20 satin-silver hexagon panels (the Voronoi cells of an icosahedron's
+ * 12 vertices + 20 face centres), separated by recessed seams that glow. The glow colour/intensity is driven
+ * by the material's emissive (white in Soccar, heat colours in Heatseeker, team colours in Dropshot).
  */
-function createBallTextures(): {
-  map: THREE.CanvasTexture;
-  emissiveMap: THREE.CanvasTexture;
-} {
-  const w = 512;
-  const h = 256;
-
-  const albedoCanvas = document.createElement('canvas');
-  albedoCanvas.width = w;
-  albedoCanvas.height = h;
-  const ctx = albedoCanvas.getContext('2d')!;
-
-  const emCanvas = document.createElement('canvas');
-  emCanvas.width = w;
-  emCanvas.height = h;
-  const eCtx = emCanvas.getContext('2d')!;
-
-  // Brushed matte-satin composite base (less glare, crisper spin readability in Day & Night!)
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, '#cfd8e3');
-  grad.addColorStop(0.5, '#b6c3d2');
-  grad.addColorStop(1, '#cfd8e3');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle brushed composite grain so the surface reads tactile instead of chrome-shiny
-  for (let i = 0; i < 4200; i++) {
-    const x = (i * 1973 + (i % 9) * 17) % w;
-    const y = (i * 3187 + (i % 7) * 13) % h;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.07)';
-    ctx.fillRect(x, y, 4, 1);
-  }
-
-  eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, w, h);
-
-  // Matte dark graphite equatorial housing band
-  ctx.fillStyle = '#1f2b3d';
-  ctx.fillRect(0, h * 0.43, w, h * 0.14);
-
-  const drawPanel = (cx: number, cy: number, r: number) => {
-    ctx.beginPath();
-    eCtx.beginPath();
-    for (let k = 0; k < 6; k++) {
-      const a = (k * Math.PI) / 3;
-      const px = cx + r * Math.cos(a);
-      const py = cy + r * Math.sin(a);
-      if (k === 0) {
-        ctx.moveTo(px, py);
-        eCtx.moveTo(px, py);
-      } else {
-        ctx.lineTo(px, py);
-        eCtx.lineTo(px, py);
+function geodesicSites(): THREE.Vector3[] {
+  const ico = new THREE.IcosahedronGeometry(1, 0);
+  const pos = ico.getAttribute('position');
+  const verts: THREE.Vector3[] = [];
+  const key = (v: THREE.Vector3) => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
+  const seen = new Set<string>();
+  const faces: THREE.Vector3[] = [];
+  for (let i = 0; i < pos.count; i += 3) {
+    const a = new THREE.Vector3().fromBufferAttribute(pos, i);
+    const b = new THREE.Vector3().fromBufferAttribute(pos, i + 1);
+    const c = new THREE.Vector3().fromBufferAttribute(pos, i + 2);
+    for (const v of [a, b, c]) {
+      const k = key(v);
+      if (!seen.has(k)) {
+        seen.add(k);
+        verts.push(v.clone().normalize());
       }
     }
-    ctx.closePath();
-    eCtx.closePath();
+    faces.push(a.add(b).add(c).normalize());
+  }
+  ico.dispose();
+  // First 12 = pentagon centres, next 20 = hexagon centres
+  return [...verts.slice(0, 12), ...faces.slice(0, 20)];
+}
 
-    ctx.fillStyle = '#243247';
-    ctx.fill();
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-
-    // Inner bevel accent
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.3, 0, Math.PI * 2);
-    ctx.fillStyle = '#dbeafe';
-    ctx.fill();
-
-    eCtx.beginPath();
-    eCtx.arc(cx, cy, r * 0.3, 0, Math.PI * 2);
-    eCtx.fillStyle = '#38bdf8';
-    eCtx.fill();
+function applyGeodesicPanels(mat: THREE.MeshStandardMaterial): void {
+  const sites = geodesicSites();
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSites = { value: sites };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBallObj;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBallObj = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vBallObj;
+uniform vec3 uSites[32];
+float gbSeam;
+float gbPent;
+float gbCore;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+{
+  vec3 n = normalize(vBallObj);
+  float best = -2.0; float second = -2.0; int bestI = 0;
+  for (int i = 0; i < 32; i++) {
+    float d = dot(n, uSites[i]);
+    if (d > best) { second = best; best = d; bestI = i; }
+    else if (d > second) { second = d; }
+  }
+  float edge = best - second;                       // 0 on a seam, grows toward the panel centre
+  float aa = fwidth(edge) * 1.2 + 1e-4;
+  gbSeam = 1.0 - smoothstep(0.006, 0.006 + aa, edge);
+  float bevel = 1.0 - smoothstep(0.012, 0.05, edge);
+  gbPent = bestI < 12 ? 1.0 : 0.0;
+  gbCore = gbPent * smoothstep(0.985, 0.992, best); // small glowing hub at each pentagon centre
+  vec3 hexCol = vec3(0.80, 0.83, 0.87);
+  vec3 pentCol = vec3(0.10, 0.12, 0.16);
+  vec3 panel = mix(hexCol, pentCol, gbPent);
+  panel *= 1.0 - bevel * 0.22;                      // soft inner bevel toward each seam
+  panel = mix(panel, vec3(0.03, 0.035, 0.045), gbSeam);
+  diffuseColor.rgb *= panel;
+}`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, 0.32, gbPent * (1.0 - gbSeam));`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+totalEmissiveRadiance *= clamp(gbSeam + gbCore * 1.4, 0.0, 1.6);`
+      );
   };
-
-  for (let i = 0; i < 6; i++) {
-    const cx = (i + 0.5) * (w / 6);
-    drawPanel(cx, h * 0.24, 21);
-    drawPanel(cx, h * 0.76, 21);
-  }
-
-  ctx.strokeStyle = '#475569';
-  ctx.lineWidth = 2.4;
-  for (let i = 0; i <= 6; i++) {
-    const x = i * (w / 6);
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
-    ctx.stroke();
-  }
-
-  // Twin glowing equatorial LED rings (Cyan top edge + Orange bottom edge)
-  ctx.strokeStyle = '#38bdf8';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(0, h * 0.43);
-  ctx.lineTo(w, h * 0.43);
-  ctx.stroke();
-
-  eCtx.strokeStyle = '#38bdf8';
-  eCtx.lineWidth = 5;
-  eCtx.beginPath();
-  eCtx.moveTo(0, h * 0.43);
-  eCtx.lineTo(w, h * 0.43);
-  eCtx.stroke();
-
-  ctx.strokeStyle = '#fb923c';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(0, h * 0.57);
-  ctx.lineTo(w, h * 0.57);
-  ctx.stroke();
-
-  eCtx.strokeStyle = '#f97316';
-  eCtx.lineWidth = 5;
-  eCtx.beginPath();
-  eCtx.moveTo(0, h * 0.57);
-  eCtx.lineTo(w, h * 0.57);
-  eCtx.stroke();
-
-  eCtx.fillStyle = '#f1f5f9';
-  for (let i = 0; i < 12; i++) {
-    const x = i * (w / 12) + 9;
-    eCtx.fillRect(x, h * 0.488, 18, 6);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(x, h * 0.488, 18, 6);
-  }
-
-  const map = new THREE.CanvasTexture(albedoCanvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
-
-  const emissiveMap = new THREE.CanvasTexture(emCanvas);
-  emissiveMap.colorSpace = THREE.SRGBColorSpace;
-
-  return { map, emissiveMap };
+  mat.customProgramCacheKey = () => 'geodesic-ball-v1';
 }
 
 function createSoftShadowTex(): THREE.CanvasTexture {
@@ -182,22 +126,21 @@ export class BallRenderer {
   private animTime = 0;
 
   constructor(scene: THREE.Scene, envMap: THREE.Texture | null = null) {
-    const { map, emissiveMap } = createBallTextures();
-    // Visual radius = 92.75 UU (matching RL visual shell over 91.25 UU collision sphere + margin)
-    const geo = new THREE.SphereGeometry(92.75, 28, 20);
-    // Matte-satin composite titanium (far less mirror-shiny than before, crisp in Day & Night!)
+    // Visual radius = 92.75 UU (visual shell over the 91.25 UU collision sphere + margin)
+    const geo = new THREE.SphereGeometry(92.75, 48, 32);
+    // Satin composite panels with glowing seams (geodesic pattern drawn in-shader, see applyGeodesicPanels)
     this.ballMat = new THREE.MeshStandardMaterial({
-      map,
+      color: 0xffffff,
       emissive: 0xffffff,
-      emissiveMap,
-      emissiveIntensity: 0.78,
-      roughness: 0.58,
-      metalness: 0.20,
+      emissiveIntensity: 1.2,
+      roughness: 0.46,
+      metalness: 0.35,
       envMap,
-      envMapIntensity: 0.36,
+      envMapIntensity: 0.55,
       transparent: true,
       opacity: 1.0,
     });
+    applyGeodesicPanels(this.ballMat);
     this.ballMesh = new THREE.Mesh(geo, this.ballMat);
     this.ballMesh.castShadow = true;
     this.ballMesh.receiveShadow = false;
@@ -383,8 +326,9 @@ export class BallRenderer {
         this.energyShell.visible = false;
       }
     } else {
-      this.ballMat.emissive.setHex(0xffffff);
-      this.ballMat.emissiveIntensity = 0.68 + Math.min(ballSpeed / 2800, 1.0) * 0.62;
+      // Seams glow cool white, brightening with ball speed
+      this.ballMat.emissive.setHex(0xdff3ff);
+      this.ballMat.emissiveIntensity = 0.9 + Math.min(ballSpeed / 2800, 1.0) * 1.6;
       this.energyShell.visible = false;
     }
 

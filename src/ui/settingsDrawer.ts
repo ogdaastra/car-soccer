@@ -38,6 +38,7 @@ export interface LabState {
   debugArenaWireframe: boolean;
   showTelemetry: boolean;
   soundEnabled: boolean;
+  lockToWindow: boolean;
   camera: CameraSettings;
   input: InputSettings;
   keybinds: KeybindMap;
@@ -58,6 +59,7 @@ export interface DrawerCallbacks {
   onDebugArenaChange: (val: boolean) => void;
   onTelemetryChange: (val: boolean) => void;
   onSoundChange: (val: boolean) => void;
+  onLockToWindowChange: (val: boolean) => void;
   onCameraChange: (cam: CameraSettings) => void;
   onInputChange: (inp: InputSettings) => void;
   onKeybindsChange: (kb: KeybindMap) => void;
@@ -308,6 +310,10 @@ export class SettingsDrawer {
           <span>Synthesized Physics Audio Cues</span>
           <input type="checkbox" id="chk-sound" ${this.state.soundEnabled ? 'checked' : ''} />
         </label>
+        <label class="toggle-row" title="Clicking into the game goes fullscreen and captures every key (Chrome/Edge), so Ctrl+W, Ctrl+T etc. can't close the tab. Hold Esc to leave fullscreen. Other browsers ask before closing.">
+          <span>Lock Game to Window (blocks Ctrl+W)</span>
+          <input type="checkbox" id="chk-lock-window" ${this.state.lockToWindow ? 'checked' : ''} />
+        </label>
       </section>
 
       <section class="lab-section">
@@ -411,6 +417,10 @@ export class SettingsDrawer {
     el.querySelector<HTMLInputElement>('#chk-sound')!.addEventListener('change', (e) => {
       this.state.soundEnabled = (e.target as HTMLInputElement).checked;
       this.cb.onSoundChange(this.state.soundEnabled);
+    });
+    el.querySelector<HTMLInputElement>('#chk-lock-window')!.addEventListener('change', (e) => {
+      this.state.lockToWindow = (e.target as HTMLInputElement).checked;
+      this.cb.onLockToWindowChange(this.state.lockToWindow);
     });
 
     el.querySelectorAll<HTMLButtonElement>('[data-kickoff]').forEach((btn) => {

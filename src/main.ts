@@ -22,6 +22,7 @@ import { OnlineModal } from './ui/onlineModal';
 import { OnlineManager, LocalPlayerProfile } from './net/onlineManager';
 import { GoalEventPayload } from './net/protocol';
 import { ReplayCameraMode, ReplayManager, SerializedReplayFile } from './replay/replayManager';
+import { WindowLock } from './input/windowLock';
 
 // Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare, countdown, demo boom)
 class SoundEngine {
@@ -310,6 +311,7 @@ async function bootstrap(): Promise<void> {
       infiniteBoost: true,
       soundEnabled: true,
       showTelemetry: false,
+      lockToWindow: true,
     },
   };
   const persisted = loadPersistedSettings(defaultPersisted);
@@ -327,10 +329,13 @@ async function bootstrap(): Promise<void> {
     debugArenaWireframe: false,
     showTelemetry: persisted.practice.showTelemetry,
     soundEnabled: persisted.practice.soundEnabled,
+    lockToWindow: persisted.practice.lockToWindow,
     camera: { ...persisted.camera },
     input: { ...persisted.input },
     keybinds: cloneKeybinds(persisted.keybinds),
   };
+
+  const windowLock = new WindowLock(canvas, labState.lockToWindow);
 
   // Scoped PMREM stadium reflections — applied ONLY to Car & Ball (NOT globally to scene!)
   let cachedEnvMap: THREE.Texture | null = isSoftwareGL ? null : buildStadiumEnvironmentMap(renderer, labState.mapTheme);
@@ -595,6 +600,7 @@ async function bootstrap(): Promise<void> {
         infiniteBoost: labState.infiniteBoost,
         soundEnabled: labState.soundEnabled,
         showTelemetry: labState.showTelemetry,
+        lockToWindow: labState.lockToWindow,
       },
     });
   };
@@ -701,18 +707,25 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  let prevUiLocked = false;
   const syncControlsLock = () => {
-    const locked =
-      drawer.isOpen ||
-      onlineModal.isOpen ||
-      hud.isChatInputFocused() ||
-      replayManager.isPlaying;
+    // "UI lock" = a menu, modal or chat input has focus: keys pressed there must not leak into driving.
+    const uiLocked = drawer.isOpen || onlineModal.isOpen || hud.isChatInputFocused();
+    // Replays also lock driving, but (like RL) keep tracking held keys/buttons so a player can hold
+    // boost/throttle through the replay + kickoff countdown and launch instantly at GO.
+    const locked = uiLocked || replayManager.isPlaying;
     input.controlsLocked = locked;
+    input.trackHeldWhileLocked = !uiLocked;
     if (locked) {
       sound.setBoosting(false);
-    } else {
+    }
+    // Only flush on a real UI-lock -> unlocked transition (closing a menu/chat). Previously this flushed on
+    // EVERY room-state change (e.g. countdown -> GO!), wiping held keys & mouse buttons so players holding
+    // boost/throttle through the kickoff countdown didn't move at GO.
+    if (prevUiLocked && !uiLocked) {
       input.flushInputs();
     }
+    prevUiLocked = uiLocked;
   };
 
   const setDebugOverlay = (val: boolean) => {
@@ -1153,6 +1166,11 @@ async function bootstrap(): Promise<void> {
     onSoundChange: (val) => {
       sound.enabled = val;
       if (!val) sound.setBoosting(false);
+      persistNow();
+    },
+    onLockToWindowChange: (val) => {
+      labState.lockToWindow = val;
+      windowLock.setEnabled(val);
       persistNow();
     },
     onCameraChange: (cam) => {
