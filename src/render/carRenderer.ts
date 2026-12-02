@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CAR_BODIES, CAR_PAINT_PRESETS, CarBodySpec, CarPaintPreset } from '../physics/constants';
 import { MultiCarState, SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
+import { FennecTemplate, getFennecTemplateSync, loadFennecTemplate } from './fennecAsset';
 
 function mergeCarGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
   if (geos.length === 0) return null;
@@ -81,6 +82,10 @@ export class CarRenderer {
   private boostAnimTime = 0;
   private frontVisualRadius = 15.8;
   private backVisualRadius = 18.4;
+  private frontVisualTrackX = 25.9;
+  private backVisualTrackX = 29.5;
+  private fennecAssetPending = false;
+  private fennecLoadedMeshActive = false;
   private brakeLightMat!: THREE.MeshBasicMaterial;
   private ballArrowGroup = new THREE.Group();
   private contactShadow!: THREE.Mesh;
@@ -313,10 +318,11 @@ export class CarRenderer {
     if (bodyIndex === this.currentBodyIndex) return;
     this.currentBodyIndex = bodyIndex;
 
-    // Dispose previous body geometries cleanly
+    // Dispose previous body geometries cleanly (never dispose shared cached GLB buffers!)
     this.bodyMeshGroup.traverse((obj) => {
-      if ((obj as THREE.Mesh).geometry) {
-        (obj as THREE.Mesh).geometry.dispose();
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry && !mesh.userData.sharedGeo) {
+        mesh.geometry.dispose();
       }
     });
     while (this.bodyMeshGroup.children.length > 0) {
@@ -326,9 +332,31 @@ export class CarRenderer {
     this.wheelSpins = [];
     this.suspensionArms = [];
     this.envMaterials = [];
+    this.fennecLoadedMeshActive = false;
 
     const spec: CarBodySpec = CAR_BODIES[bodyIndex] ?? CAR_BODIES[0];
     const paint: CarPaintPreset = CAR_PAINT_PRESETS[this.currentPaintIndex] ?? CAR_PAINT_PRESETS[0];
+    this.frontVisualTrackX = spec.frontWheelOffset[1];
+    this.backVisualTrackX = spec.backWheelOffset[1];
+
+    // Use the authentic 3D Fennec model (converted from USDZ -> optimized GLB) under the Fennec section!
+    if (bodyIndex === 6) {
+      const tpl = getFennecTemplateSync();
+      if (tpl) {
+        this.buildGlbFennec(tpl, spec, paint);
+        return;
+      }
+      if (!this.fennecAssetPending) {
+        this.fennecAssetPending = true;
+        void loadFennecTemplate().then((loaded) => {
+          this.fennecAssetPending = false;
+          if (loaded && this.currentBodyIndex === 6 && !this.fennecLoadedMeshActive) {
+            this.currentBodyIndex = -1;
+            this.rebuildBody(6);
+          }
+        });
+      }
+    }
 
     const [len, wid, hgt] = spec.hitboxSize;
     const [ox, oy, oz] = spec.hitboxOffset;
@@ -1043,6 +1071,146 @@ export class CarRenderer {
     }
   }
 
+  private buildGlbFennec(tpl: FennecTemplate, spec: CarBodySpec, paint: CarPaintPreset): void {
+    this.fennecLoadedMeshActive = true;
+
+    const [len, wid, hgt] = spec.hitboxSize;
+    const [ox, oy, oz] = spec.hitboxOffset;
+    const c = new THREE.Vector3(oy, oz, -ox);
+
+    // Authentic Fennec PBR materials: team-recolorable primary body & painted trim + full textured chassis & Alpha Goldstones!
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: paint.primary,
+      roughness: 0.24,
+      metalness: 0.48,
+      envMap: this.envMap,
+      envMapIntensity: 0.96,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: paint.secondary,
+      roughness: 0.46,
+      metalness: 0.42,
+      envMap: this.envMap,
+      envMapIntensity: 0.72,
+    });
+    const chassisMat = new THREE.MeshStandardMaterial({
+      map: tpl.chassisMap,
+      color: 0xffffff,
+      roughness: 0.44,
+      metalness: 0.36,
+      envMap: this.envMap,
+      envMapIntensity: 0.85,
+    });
+    const windowMat = new THREE.MeshStandardMaterial({
+      color: 0x101c2e,
+      emissive: 0x081322,
+      emissiveIntensity: 0.35,
+      roughness: 0.12,
+      metalness: 0.40,
+      envMap: this.envMap,
+      envMapIntensity: 1.15,
+    });
+    const headlightsMat = new THREE.MeshBasicMaterial({ color: 0xf4faff });
+    const rimMat = new THREE.MeshStandardMaterial({
+      map: tpl.rimMap,
+      normalMap: tpl.rimNormalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      color: 0xffffff,
+      emissive: 0x3b2602,
+      emissiveIntensity: 0.26,
+      roughness: 0.26,
+      metalness: 0.66,
+      envMap: this.envMap,
+      envMapIntensity: 1.35,
+    });
+    const treadMat = new THREE.MeshStandardMaterial({
+      color: 0x222730,
+      normalMap: tpl.treadNormalMap,
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      roughness: 0.82,
+      metalness: 0.08,
+      envMap: this.envMap,
+      envMapIntensity: 0.28,
+    });
+    this.envMaterials.push(bodyMat, trimMat, chassisMat, windowMat, rimMat, treadMat);
+    this.brakeLightMat = new THREE.MeshBasicMaterial({ color: this.brakeIdleColor.clone() });
+
+    const makeSharedMesh = (geo: THREE.BufferGeometry, mat: THREE.Material, castShadow: boolean): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = castShadow;
+      m.userData.sharedGeo = true;
+      return m;
+    };
+
+    // 5 baked chassis meshes aligned 1:1 with RocketSim local car coordinates
+    this.bodyMeshGroup.add(
+      makeSharedMesh(tpl.bodyGeo, bodyMat, true),
+      makeSharedMesh(tpl.trimGeo, trimMat, true),
+      makeSharedMesh(tpl.chassisGeo, chassisMat, false),
+      makeSharedMesh(tpl.windowGeo, windowMat, false),
+      makeSharedMesh(tpl.headlightsGeo, headlightsMat, false)
+    );
+
+    // Exhaust anchors aligned dead-center to the Fennec's dual mid-rear rocket booster thrusters
+    this.exhaustLocalLeft.set(-11.6, 6.1, 57.5);
+    this.exhaustLocalRight.set(11.6, 6.1, 57.5);
+    this.boostFlameL.position.copy(this.exhaustLocalLeft);
+    this.boostFlameR.position.copy(this.exhaustLocalRight);
+
+    // Exact Bullet Hitbox Wireframe (1:1 Octane/Fennec btBoxShape)
+    const boxGeo = new THREE.BoxGeometry(wid, hgt, len);
+    const edges = new THREE.EdgesGeometry(boxGeo);
+    boxGeo.dispose();
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: false,
+    });
+    this.hitboxWireframe = new THREE.LineSegments(edges, wireMat);
+    this.hitboxWireframe.position.copy(c);
+    this.hitboxWireframe.visible = this.debugGroup.visible;
+    this.hitboxWireframe.renderOrder = 997;
+    this.bodyMeshGroup.add(this.hitboxWireframe);
+
+    // 4 Live Spinning, Steering, Suspension-Tracked Alpha Goldstone + Dieci Wheels!
+    this.frontVisualRadius = 12.41;
+    this.backVisualRadius = 13.38;
+    this.frontVisualTrackX = 29.4;
+    this.backVisualTrackX = 30.2;
+    const rearScale = this.backVisualRadius / this.frontVisualRadius;
+
+    for (let i = 0; i < 4; i++) {
+      const isFront = i < 2;
+      const isLeft = i % 2 === 1;
+      const wPart = isLeft ? tpl.wheelLeft : tpl.wheelRight;
+
+      const steerGroup = new THREE.Group();
+      const spinGroup = new THREE.Group();
+      spinGroup.add(
+        makeSharedMesh(wPart.rimGeo, rimMat, false),
+        makeSharedMesh(wPart.treadGeo, treadMat, true)
+      );
+      if (!isFront) {
+        spinGroup.scale.setScalar(rearScale);
+      }
+      steerGroup.add(spinGroup);
+
+      const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
+      const visOffset = isFront
+        ? this.frontVisualRadius - spec.frontWheelRadius
+        : this.backVisualRadius - spec.backWheelRadius;
+      const trackX = isFront ? this.frontVisualTrackX : this.backVisualTrackX;
+      const localX = isLeft ? -trackX : trackX;
+      const localY = offset[2] - 8 + visOffset;
+      const localZ = -offset[0];
+      steerGroup.position.set(localX, localY, localZ);
+      this.bodyMeshGroup.add(steerGroup);
+      this.wheelMeshes.push(steerGroup);
+      this.wheelSpins.push(spinGroup);
+    }
+  }
+
   public setDebugVisible(visible: boolean): void {
     this.debugGroup.visible = visible;
     if (this.hitboxWireframe) {
@@ -1087,7 +1255,8 @@ export class CarRenderer {
         ? this.frontVisualRadius - spec.frontWheelRadius
         : this.backVisualRadius - spec.backWheelRadius;
 
-      const localX = isLeft ? -offset[1] : offset[1];
+      const trackX = isFront ? this.frontVisualTrackX : this.backVisualTrackX;
+      const localX = isLeft ? -trackX : trackX;
       const localY = offset[2] - wState.suspensionLength + visRadiusLift;
       const localZ = -offset[0];
       wMesh.position.set(localX, localY, localZ);
@@ -1229,7 +1398,8 @@ export class CarRenderer {
       const visRadiusLift = isFront
         ? this.frontVisualRadius - spec.frontWheelRadius
         : this.backVisualRadius - spec.backWheelRadius;
-      const localX = isLeft ? -offset[1] : offset[1];
+      const trackX = isFront ? this.frontVisualTrackX : this.backVisualTrackX;
+      const localX = isLeft ? -trackX : trackX;
       const localY = offset[2] - car.wheelSusp[i] + visRadiusLift;
       const localZ = -offset[0];
       wMesh.position.set(localX, localY, localZ);

@@ -216,7 +216,7 @@ export const CAR_BODIES: CarBodySpec[] = [
   {
     id: 6,
     name: 'Fennec',
-    tagline: 'Boxy rally hatch · Exact Octane hitbox',
+    tagline: '3D Rally Hatch + Alpha Wheels · Octane hitbox',
     hitboxSize: [120.50738, 86.69941, 38.659073],
     hitboxOffset: [13.87566, 0, 20.754988],
     frontWheelRadius: 12.5,
