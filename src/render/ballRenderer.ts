@@ -3,90 +3,136 @@ import { RL_CONST } from '../physics/constants';
 import { SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 
 /**
- * Original geodesic "panel ball" look, drawn procedurally in the fragment shader (no UV seams, crisp at any
- * distance): 12 dark pentagon panels + 20 satin-silver hexagon panels (the Voronoi cells of an icosahedron's
- * 12 vertices + 20 face centres), separated by recessed seams that glow. The glow colour/intensity is driven
- * by the material's emissive (white in Soccar, heat colours in Heatseeker, team colours in Dropshot).
+ * Original "Orbital" ball (modelled geometry, no textures):
+ * a cube-sphere split into six rounded panels separated by deep grooves. Each panel has a sculpted
+ * bevel down into the groove, an inset ring and a raised centre hub, so spin reads clearly.
+ * Light strips sit in the grooves and in each hub; their colour/intensity follows the material's
+ * emissive (cool white in Soccar, goal colour in Heatseeker, team colour in Dropshot).
+ *
+ * The geometry carries each vertex's panel-local coordinates (`aFace` = u, v, light/dark flag);
+ * the grooves' light strips, inset rings and hub lenses are drawn per pixel from those, so they stay crisp.
  */
-function geodesicSites(): THREE.Vector3[] {
-  const ico = new THREE.IcosahedronGeometry(1, 0);
-  const pos = ico.getAttribute('position');
-  const verts: THREE.Vector3[] = [];
-  const key = (v: THREE.Vector3) => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
-  const seen = new Set<string>();
-  const faces: THREE.Vector3[] = [];
-  for (let i = 0; i < pos.count; i += 3) {
-    const a = new THREE.Vector3().fromBufferAttribute(pos, i);
-    const b = new THREE.Vector3().fromBufferAttribute(pos, i + 1);
-    const c = new THREE.Vector3().fromBufferAttribute(pos, i + 2);
-    for (const v of [a, b, c]) {
-      const k = key(v);
-      if (!seen.has(k)) {
-        seen.add(k);
-        verts.push(v.clone().normalize());
+const BALL_R = 92.75; // visual shell over the 91.25 UU collision sphere
+const GROOVE_DEPTH = 5.2;
+
+function buildOrbitalBallGeometry(segments = 44): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const faceCoords: number[] = [];
+  const indices: number[] = [];
+  // Cube face frames: normal, u axis, v axis
+  const faces: Array<[THREE.Vector3, THREE.Vector3, THREE.Vector3]> = [
+    [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 1, 0)],
+    [new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0)],
+    [new THREE.Vector3(0, 1, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, -1)],
+    [new THREE.Vector3(0, -1, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)],
+    [new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)],
+    [new THREE.Vector3(0, 0, -1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 1, 0)],
+  ];
+  const smooth = (e0: number, e1: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const p = new THREE.Vector3();
+  faces.forEach(([n, u, v], fi) => {
+    const base = positions.length / 3;
+    for (let j = 0; j <= segments; j++) {
+      for (let i = 0; i <= segments; i++) {
+        // Bias samples toward the edges so the grooves get extra resolution
+        const lin = (k: number) => (k / segments) * 2 - 1;
+        const bias = (t: number) => Math.sign(t) * (1 - Math.pow(1 - Math.abs(t), 1.35));
+        const fu = bias(lin(i));
+        const fv = bias(lin(j));
+        p.copy(n).addScaledVector(u, fu).addScaledVector(v, fv).normalize();
+        // Distance toward the panel border (rounded-square metric)
+        const edge = Math.pow(Math.pow(Math.abs(fu), 6) + Math.pow(Math.abs(fv), 6), 1 / 6);
+        const radial = Math.hypot(fu, fv);
+        // Groove: bevel from 0.86 down to the floor at the border
+        const groove = smooth(0.84, 0.985, edge);
+        // Soft dish around the hub and a gently raised hub boss (crisp details are drawn in the shader)
+        const dish = smooth(0.38, 0.52, radial) * (1 - smooth(0.58, 0.74, radial));
+        const hub = 1 - smooth(0.12, 0.3, radial);
+        const r = BALL_R - groove * GROOVE_DEPTH - dish * 0.9 + hub * 1.0;
+        positions.push(p.x * r, p.y * r, p.z * r);
+        faceCoords.push(fu, fv, fi % 2);
       }
     }
-    faces.push(a.add(b).add(c).normalize());
-  }
-  ico.dispose();
-  // First 12 = pentagon centres, next 20 = hexagon centres
-  return [...verts.slice(0, 12), ...faces.slice(0, 20)];
+    for (let j = 0; j < segments; j++) {
+      for (let i = 0; i < segments; i++) {
+        const a = base + j * (segments + 1) + i;
+        const b = a + 1;
+        const c = a + segments + 1;
+        const d = c + 1;
+        indices.push(a, b, d, a, d, c);
+      }
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('aFace', new THREE.Float32BufferAttribute(faceCoords, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
-function applyGeodesicPanels(mat: THREE.MeshStandardMaterial): void {
-  const sites = geodesicSites();
+function applyOrbitalBallShading(mat: THREE.MeshPhysicalMaterial): void {
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uSites = { value: sites };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vBallObj;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBallObj = position;');
+      .replace('#include <common>', '#include <common>\nattribute vec3 aFace;\nvarying vec3 vFace;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFace = aFace;');
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-varying vec3 vBallObj;
-uniform vec3 uSites[32];
-float gbSeam;
-float gbPent;
-float gbCore;`
+varying vec3 vFace;
+float obGroove;
+float obRing;
+float obHub;
+float obDark;
+float obBand(float x, float a, float b) {
+  float w = fwidth(x) * 1.2 + 1e-4;
+  return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x));
+}`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
 {
-  vec3 n = normalize(vBallObj);
-  float best = -2.0; float second = -2.0; int bestI = 0;
-  for (int i = 0; i < 32; i++) {
-    float d = dot(n, uSites[i]);
-    if (d > best) { second = best; best = d; bestI = i; }
-    else if (d > second) { second = d; }
-  }
-  float edge = best - second;                       // 0 on a seam, grows toward the panel centre
-  float aa = fwidth(edge) * 1.2 + 1e-4;
-  gbSeam = 1.0 - smoothstep(0.006, 0.006 + aa, edge);
-  float bevel = 1.0 - smoothstep(0.012, 0.05, edge);
-  gbPent = bestI < 12 ? 1.0 : 0.0;
-  gbCore = gbPent * smoothstep(0.985, 0.992, best); // small glowing hub at each pentagon centre
-  vec3 hexCol = vec3(0.80, 0.83, 0.87);
-  vec3 pentCol = vec3(0.10, 0.12, 0.16);
-  vec3 panel = mix(hexCol, pentCol, gbPent);
-  panel *= 1.0 - bevel * 0.22;                      // soft inner bevel toward each seam
-  panel = mix(panel, vec3(0.03, 0.035, 0.045), gbSeam);
-  diffuseColor.rgb *= panel;
+  vec2 uv = vFace.xy;
+  float edge = pow(pow(abs(uv.x), 6.0) + pow(abs(uv.y), 6.0), 1.0 / 6.0);
+  float radial = length(uv);
+  float we = fwidth(edge) * 1.2 + 1e-4;
+  obGroove = smoothstep(0.935 - we, 0.95 + we, edge);
+  float bevel = smoothstep(0.82, 0.93, edge) * (1.0 - obGroove);
+  obRing = obBand(radial, 0.5, 0.55);
+  float wr = fwidth(radial) * 1.2 + 1e-4;
+  obHub = 1.0 - smoothstep(0.15 - wr, 0.15 + wr, radial);
+  float hubRim = obBand(radial, 0.15, 0.2);
+  obDark = step(0.5, vFace.z);
+  vec3 lightPanel = vec3(0.9, 0.91, 0.94);
+  vec3 darkPanel = vec3(0.08, 0.09, 0.12);
+  vec3 col = mix(lightPanel, darkPanel, obDark);
+  col *= 1.0 - bevel * 0.35;                                         // shading down into the groove
+  col = mix(col, mix(vec3(0.18, 0.2, 0.26), vec3(0.7, 0.73, 0.78), obDark), obRing);
+  col = mix(col, vec3(0.3, 0.32, 0.36), hubRim);
+  col = mix(col, vec3(0.04, 0.045, 0.06), obGroove);                 // groove floor under the light
+  col = mix(col, vec3(0.95), obHub * 0.5);                           // hub lens
+  diffuseColor.rgb *= col;
 }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-roughnessFactor = mix(roughnessFactor, 0.32, gbPent * (1.0 - gbSeam));`
+roughnessFactor = mix(roughnessFactor, 0.6, obDark * (1.0 - obGroove));
+roughnessFactor = mix(roughnessFactor, 0.15, obHub);`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-totalEmissiveRadiance *= clamp(gbSeam + gbCore * 1.4, 0.0, 1.6);`
+totalEmissiveRadiance *= clamp(obGroove * 1.15 + obHub * 0.85, 0.0, 1.4);`
       );
   };
-  mat.customProgramCacheKey = () => 'geodesic-ball-v1';
+  mat.customProgramCacheKey = () => 'orbital-ball-v2';
 }
 
 function createSoftShadowTex(): THREE.CanvasTexture {
@@ -111,7 +157,7 @@ const HS_HOT_BLUE = new THREE.Color(0xe0f2ff);
 export class BallRenderer {
   public readonly ballMesh: THREE.Mesh;
   public readonly groundIndicator = new THREE.Group();
-  private ballMat: THREE.MeshStandardMaterial;
+  private ballMat: THREE.MeshPhysicalMaterial;
   private energyShell: THREE.Mesh;
   private energyShellMat: THREE.MeshBasicMaterial;
   private outerHalo: THREE.Mesh;
@@ -129,21 +175,24 @@ export class BallRenderer {
   private animTime = 0;
 
   constructor(scene: THREE.Scene, envMap: THREE.Texture | null = null) {
-    // Visual radius = 92.75 UU (visual shell over the 91.25 UU collision sphere + margin)
-    const geo = new THREE.SphereGeometry(92.75, 48, 32);
-    // Satin composite panels with glowing seams (geodesic pattern drawn in-shader, see applyGeodesicPanels)
-    this.ballMat = new THREE.MeshStandardMaterial({
+    // Original "Orbital" ball: six sculpted panels, glowing grooves and hubs (see buildOrbitalBallGeometry)
+    const geo = buildOrbitalBallGeometry();
+    // Opaque by default so it never gets depth-sorted with the translucent arena glass;
+    // it only switches to transparent for the goal-explosion dissolve.
+    this.ballMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       emissive: 0xffffff,
       emissiveIntensity: 1.2,
-      roughness: 0.46,
-      metalness: 0.35,
+      roughness: 0.38,
+      metalness: 0.3,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.18,
       envMap,
-      envMapIntensity: 0.55,
-      transparent: true,
+      envMapIntensity: 0.6,
+      transparent: false,
       opacity: 1.0,
     });
-    applyGeodesicPanels(this.ballMat);
+    applyOrbitalBallShading(this.ballMat);
     this.ballMesh = new THREE.Mesh(geo, this.ballMat);
     this.ballMesh.castShadow = true;
     this.ballMesh.receiveShadow = false;
@@ -255,6 +304,10 @@ export class BallRenderer {
         this.ballMesh.castShadow = false;
       } else {
         this.ballMesh.visible = true;
+        if (!this.ballMat.transparent) {
+          this.ballMat.transparent = true;
+          this.ballMat.needsUpdate = true;
+        }
         this.ballMat.opacity = alpha;
         this.ballMat.emissiveIntensity = 1.4 + (1 - alpha) * 4.5;
       }
@@ -265,6 +318,10 @@ export class BallRenderer {
     if (this.dissolve < 1.0 || !this.ballMesh.visible) {
       this.dissolve = 1.0;
       this.ballMat.opacity = 1.0;
+      if (this.ballMat.transparent) {
+        this.ballMat.transparent = false;
+        this.ballMat.needsUpdate = true;
+      }
       this.ballMesh.visible = true;
       this.ballMesh.castShadow = true;
       this.groundIndicator.visible = true;
