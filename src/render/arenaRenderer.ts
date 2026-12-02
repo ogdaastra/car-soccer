@@ -539,19 +539,19 @@ function createCeilingHexTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createGoalNetTexture(tintHex: string): THREE.CanvasTexture {
+/** Real netting: thin knotted cords on a fully transparent background (alpha-cutout, see-through). */
+function createGoalNetTexture(cordColor: string): THREE.CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = tintHex;
-  ctx.fillRect(0, 0, size, size);
-
-  ctx.strokeStyle = 'rgba(244, 248, 252, 0.62)';
-  ctx.lineWidth = 3;
-  const step = 32;
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = cordColor;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 5;
+  // Square mesh rotated 45deg (diamond), the classic goal-net weave
+  const step = 64;
   for (let i = -size; i <= size * 2; i += step) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
@@ -562,11 +562,19 @@ function createGoalNetTexture(tintHex: string): THREE.CanvasTexture {
     ctx.lineTo(i + size, 0);
     ctx.stroke();
   }
-
+  // Knots where the cords cross
+  ctx.fillStyle = cordColor;
+  for (let x = 0; x <= size; x += step / 2) {
+    for (let y = (x / (step / 2)) % 2 === 0 ? 0 : step / 2; y <= size; y += step) {
+      ctx.beginPath();
+      ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 2;
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -1245,19 +1253,16 @@ export class ArenaRenderer {
       depthWrite: false,
     });
 
-    const blueGoalMat = new THREE.MeshBasicMaterial({
-      map: createGoalNetTexture('rgba(12, 74, 128, 0.84)'),
-      color: 0x7dd3fc,
-      transparent: true,
-      opacity: 0.92,
-    });
-
-    const orangeGoalMat = new THREE.MeshBasicMaterial({
-      map: createGoalNetTexture('rgba(134, 52, 12, 0.84)'),
-      color: 0xfdba74,
-      transparent: true,
-      opacity: 0.92,
-    });
+    // See-through netting: alpha-cutout cords (no sorting with the glass), faint team tint
+    const makeNetMat = (tint: number) =>
+      new THREE.MeshLambertMaterial({
+        map: createGoalNetTexture('#f4f7fb'),
+        color: tint,
+        alphaTest: 0.45,
+        side: THREE.DoubleSide,
+      });
+    const blueGoalMat = makeNetMat(0xd6ecff);
+    const orangeGoalMat = makeNetMat(0xffe4cc);
 
     const pitchMesh = makeMesh(0, this.pitchMat, floorUvs, true);
     if (pitchMesh) pitchMesh.renderOrder = -4;
@@ -1909,43 +1914,76 @@ export class ArenaRenderer {
   }
 
   private buildGoalFrames(): void {
-    const chromeGeos: THREE.BufferGeometry[] = [];
+    const metalGeos: THREE.BufferGeometry[] = [];
     const blueGlowGeos: THREE.BufferGeometry[] = [];
     const orangeGlowGeos: THREE.BufferGeometry[] = [];
+    const lineGeos: THREE.BufferGeometry[] = [];
 
-    const pushBox = (bucket: THREE.BufferGeometry[], w: number, h: number, d: number, x: number, y: number, z: number) => {
-      const g = new THREE.BoxGeometry(w, h, d);
-      g.translate(x, y, z);
+    // Round tube between two points (posts, crossbar, stanchions)
+    const tube = (bucket: THREE.BufferGeometry[], r: number, a: THREE.Vector3, b: THREE.Vector3) => {
+      const len = a.distanceTo(b);
+      const g = new THREE.CylinderGeometry(r, r, len, 16);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+      g.applyQuaternion(q);
+      g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
       bucket.push(g);
     };
+    const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-    const addGoalFrame = (zThree: number, glowBucket: THREE.BufferGeometry[], inwardDirZ: number) => {
-      const postThick = 28;
-      const halfW = RL_CONST.GOAL_HALF_WIDTH;
-      const h = RL_CONST.GOAL_HEIGHT;
-
-      pushBox(chromeGeos, postThick, h + postThick * 0.5, postThick, -halfW - postThick * 0.35, h / 2, zThree);
-      pushBox(chromeGeos, postThick, h + postThick * 0.5, postThick, halfW + postThick * 0.35, h / 2, zThree);
-      pushBox(chromeGeos, halfW * 2 + postThick * 1.7, postThick, postThick, 0, h + postThick * 0.35, zThree);
-
-      const stripThick = 11;
-      pushBox(glowBucket, stripThick, h, stripThick, -halfW, h / 2, zThree + inwardDirZ * 10);
-      pushBox(glowBucket, stripThick, h, stripThick, halfW, h / 2, zThree + inwardDirZ * 10);
-      pushBox(glowBucket, halfW * 2, stripThick, stripThick, 0, h, zThree + inwardDirZ * 10);
-
-      const backDepthZ = zThree + inwardDirZ * (RL_CONST.GOAL_DEPTH - 24);
-      pushBox(glowBucket, halfW * 1.85, 16, 16, 0, 12, backDepthZ);
+    const addGoalFrame = (zMouth: number, glowBucket: THREE.BufferGeometry[], dir: number) => {
+      const r = 14; // post radius
+      const halfW = RL_CONST.GOAL_HALF_WIDTH + r;
+      const h = RL_CONST.GOAL_HEIGHT + r;
+      const backZ = zMouth + dir * (RL_CONST.GOAL_DEPTH - 30);
+      // Posts and crossbar, joined by spheres at the corners
+      tube(metalGeos, r, V(-halfW, 0, zMouth), V(-halfW, h, zMouth));
+      tube(metalGeos, r, V(halfW, 0, zMouth), V(halfW, h, zMouth));
+      tube(metalGeos, r, V(-halfW, h, zMouth), V(halfW, h, zMouth));
+      for (const x of [-halfW, halfW]) {
+        const j = new THREE.SphereGeometry(r, 16, 10);
+        j.translate(x, h, zMouth);
+        metalGeos.push(j);
+        // Rear stanchions: thin tubes running back from the crossbar to the back of the net
+        tube(metalGeos, 5, V(x, h - 4, zMouth + dir * 8), V(x * 0.98, h * 0.82, backZ));
+        tube(metalGeos, 5, V(x * 0.98, h * 0.82, backZ), V(x * 0.98, 0, backZ));
+        // Ground bar along each side
+        tube(metalGeos, 5, V(x, 4, zMouth), V(x * 0.98, 4, backZ));
+      }
+      tube(metalGeos, 5, V(-halfW * 0.98, 4, backZ), V(halfW * 0.98, 4, backZ));
+      tube(metalGeos, 5, V(-halfW * 0.98, h * 0.82, backZ), V(halfW * 0.98, h * 0.82, backZ));
+      // Slim team-colour accent along the inside of the frame
+      const s = 4;
+      const az = zMouth + dir * (r + 2);
+      const box = (w: number, hh: number, d: number, x: number, y: number, z: number) => {
+        const g = new THREE.BoxGeometry(w, hh, d);
+        g.translate(x, y, z);
+        glowBucket.push(g);
+      };
+      box(s, h - r, s, -halfW + r * 0.6, (h - r) / 2, az);
+      box(s, h - r, s, halfW - r * 0.6, (h - r) / 2, az);
+      box(halfW * 2 - r, s, s, 0, h - r * 0.6, az);
+      // Painted goal line across the mouth
+      const line = new THREE.PlaneGeometry(halfW * 2, 14);
+      line.rotateX(-Math.PI / 2);
+      line.translate(0, 1.2, zMouth - dir * 7);
+      lineGeos.push(line);
     };
 
     addGoalFrame(RL_CONST.ARENA_EXTENT_Y, blueGlowGeos, 1);
     addGoalFrame(-RL_CONST.ARENA_EXTENT_Y, orangeGlowGeos, -1);
 
-    const cMerged = mergeStaticGeos(chromeGeos);
-    if (cMerged) this.soccarGroup.add(new THREE.Mesh(cMerged, new THREE.MeshLambertMaterial({ color: 0xe2e8f0 })));
+    const mMerged = mergeStaticGeos(metalGeos);
+    if (mMerged) {
+      const frame = new THREE.Mesh(mMerged, new THREE.MeshStandardMaterial({ color: 0xf5f7fa, metalness: 0.55, roughness: 0.28 }));
+      frame.castShadow = true;
+      this.soccarGroup.add(frame);
+    }
     const bMerged = mergeStaticGeos(blueGlowGeos);
     if (bMerged) this.soccarGroup.add(new THREE.Mesh(bMerged, new THREE.MeshBasicMaterial({ color: 0x38bdf8 })));
     const oMerged = mergeStaticGeos(orangeGlowGeos);
     if (oMerged) this.soccarGroup.add(new THREE.Mesh(oMerged, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
+    const lMerged = mergeStaticGeos(lineGeos);
+    if (lMerged) this.soccarGroup.add(new THREE.Mesh(lMerged, new THREE.MeshBasicMaterial({ color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2 })));
   }
 
   private buildBoostPads(): void {
