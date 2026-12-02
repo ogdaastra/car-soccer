@@ -331,6 +331,19 @@ export class OnlineManager {
     }
   }
 
+  /**
+   * True when /api/signal isn't usable on this host: missing (404/405), unreachable (0), or the Azure
+   * managed Functions backend is down / not deployed (5xx "Backend call failure").
+   */
+  private static signalBackendMissing(resp: { status: number; data: unknown }): boolean {
+    if (resp.status === 0 || resp.status === 404 || resp.status === 405) return true;
+    if (resp.status >= 500) {
+      const d = resp.data as { ok?: boolean } | null;
+      return !d || d.ok === undefined;
+    }
+    return false;
+  }
+
   private async postAzureSignal<T = Record<string, unknown>>(
     payload: Record<string, unknown>,
     keepalive = false
@@ -391,9 +404,14 @@ export class OnlineManager {
     if (gen !== this.sessionGen) return;
 
     if (!resp.httpOk || !resp.data?.ok || !resp.data.roomCode || !resp.data.peerId || !resp.data.hostToken) {
-      if (!forceRelay && (resp.status === 404 || resp.status === 405 || resp.status === 0)) {
-        this.setStatus('Azure /api/signal not found on this host — falling back to PeerJS...');
-        this.createP2PRoom(format, profile, undefined, gameMode);
+      if (OnlineManager.signalBackendMissing(resp)) {
+        if (!forceRelay) {
+          this.setStatus('Azure room service unavailable — creating a direct peer-to-peer room instead...');
+          this.createP2PRoom(format, profile, undefined, gameMode);
+          return;
+        }
+        this.mode = 'offline';
+        this.setStatus('Azure HTTPS relay is unavailable right now. Switch the connection setting to Auto to play peer-to-peer.', true);
         return;
       }
       this.mode = 'offline';
@@ -487,9 +505,14 @@ export class OnlineManager {
     if (gen !== this.sessionGen) return;
 
     if (!resp.httpOk || !resp.data?.ok || !resp.data.peerId || !resp.data.hostId) {
-      if (!forceRelay && resp.data === null && (resp.status === 404 || resp.status === 405 || resp.status === 0)) {
-        this.setStatus('Azure /api/signal not found on this host — falling back to PeerJS...');
-        this.joinP2PRoom(code, profile);
+      if (OnlineManager.signalBackendMissing(resp)) {
+        if (!forceRelay) {
+          this.setStatus('Azure room service unavailable — joining the room peer-to-peer instead...');
+          this.joinP2PRoom(code, profile);
+          return;
+        }
+        this.mode = 'offline';
+        this.setStatus('Azure HTTPS relay is unavailable right now. Switch the connection setting to Auto to play peer-to-peer.', true);
         return;
       }
       this.mode = 'offline';
