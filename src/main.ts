@@ -22,184 +22,25 @@ import { OnlineModal } from './ui/onlineModal';
 import { OnlineManager, LocalPlayerProfile } from './net/onlineManager';
 import { GoalEventPayload } from './net/protocol';
 import { ReplayCameraMode, ReplayManager, SerializedReplayFile } from './replay/replayManager';
-
-// Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare, countdown, demo boom)
-class SoundEngine {
-  private ctx: AudioContext | null = null;
-  private boostGain: GainNode | null = null;
-  private boostActive = false;
-  public enabled = true;
-
-  private ensureCtx(): AudioContext | null {
-    if (!this.enabled) return null;
-    if (!this.ctx && typeof AudioContext !== 'undefined') {
-      this.ctx = new AudioContext();
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
-  }
-
-  private ensureBoostLoop(ctx: AudioContext): void {
-    if (this.boostGain) return;
-    const bufferSize = ctx.sampleRate * 2;
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let last = 0;
-    for (let i = 0; i < bufferSize; i++) {
-      const white = Math.random() * 2 - 1;
-      last = (last + 0.08 * white) / 1.08;
-      data[i] = last * 2.8;
-    }
-
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-    noise.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 520;
-    filter.Q.value = 0.85;
-
-    const gain = ctx.createGain();
-    gain.gain.value = 0.0001;
-
-    noise.connect(filter).connect(gain).connect(ctx.destination);
-    noise.start();
-    this.boostGain = gain;
-  }
-
-  setBoosting(boosting: boolean): void {
-    if (!this.enabled) boosting = false;
-    if (boosting === this.boostActive) return;
-    this.boostActive = boosting;
-
-    if (!this.ctx && !boosting) return;
-    const ctx = boosting ? this.ensureCtx() : this.ctx;
-    if (!ctx) return;
-    this.ensureBoostLoop(ctx);
-    if (!this.boostGain) return;
-
-    const now = ctx.currentTime;
-    this.boostGain.gain.cancelScheduledValues(now);
-    this.boostGain.gain.setTargetAtTime(boosting ? 0.095 : 0.0001, now, boosting ? 0.03 : 0.05);
-  }
-
-  playBallHit(intensity01: number): void {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    const baseFreq = 88 + intensity01 * 155;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.13);
-    gain.gain.setValueAtTime(0.05 + intensity01 * 0.24, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.15);
-  }
-
-  playJump(isSecond: boolean): void {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(isSecond ? 245 : 168, now);
-    osc.frequency.exponentialRampToValueAtTime(isSecond ? 450 : 285, now + 0.08);
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.1);
-  }
-
-  playSupersonicBoom(): void {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.22);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.25);
-  }
-
-  playCountdown(isGo: boolean): void {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const freqs = isGo ? [523.25, 659.25, 783.99] : [440];
-    for (const f of freqs) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = isGo ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f, now);
-      gain.gain.setValueAtTime(isGo ? 0.09 : 0.11, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + (isGo ? 0.34 : 0.16));
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + (isGo ? 0.36 : 0.18));
-    }
-  }
-
-  playDemoBoom(): void {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(128, now);
-    osc.frequency.exponentialRampToValueAtTime(24, now + 0.38);
-    gain.gain.setValueAtTime(0.24, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.44);
-  }
-
-  playGoal(): void {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const sub = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(115, now);
-    sub.frequency.exponentialRampToValueAtTime(28, now + 0.55);
-    subGain.gain.setValueAtTime(0.22, now);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
-    sub.connect(subGain).connect(ctx.destination);
-    sub.start(now);
-    sub.stop(now + 0.62);
-
-    [220, 277.18, 329.63, 440].forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 1400;
-      osc.frequency.setValueAtTime(freq, now + idx * 0.035);
-      gain.gain.setValueAtTime(0.055, now + idx * 0.035);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
-      osc.connect(filter).connect(gain).connect(ctx.destination);
-      osc.start(now + idx * 0.035);
-      osc.stop(now + 0.8);
-    });
-  }
-}
+import { WindowLock } from './input/windowLock';
+import { SoundEngine } from './audio/soundEngine';
+import { Garage } from './ui/garage';
+import { PlayMenu } from './ui/playMenu';
+import { TrainingController } from './training/trainingController';
+import { AccountPanel } from './ui/accountPanel';
+import { fetchAccount } from './account/account';
+import { claimBeta } from './account/beta';
+import {
+  ENGINES,
+  enforceUnlocks,
+  GOAL_EXPLOSIONS,
+  GOAL_HORNS,
+  Loadout,
+  decodeLoadout,
+  encodeLoadout,
+  loadLoadout,
+  saveLoadout,
+} from './cosmetics/catalog';
 
 async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -310,6 +151,7 @@ async function bootstrap(): Promise<void> {
       infiniteBoost: true,
       soundEnabled: true,
       showTelemetry: false,
+      lockToWindow: true,
     },
   };
   const persisted = loadPersistedSettings(defaultPersisted);
@@ -327,10 +169,13 @@ async function bootstrap(): Promise<void> {
     debugArenaWireframe: false,
     showTelemetry: persisted.practice.showTelemetry,
     soundEnabled: persisted.practice.soundEnabled,
+    lockToWindow: persisted.practice.lockToWindow,
     camera: { ...persisted.camera },
     input: { ...persisted.input },
     keybinds: cloneKeybinds(persisted.keybinds),
   };
+
+  const windowLock = new WindowLock(canvas, labState.lockToWindow);
 
   // Scoped PMREM stadium reflections — applied ONLY to Car & Ball (NOT globally to scene!)
   let cachedEnvMap: THREE.Texture | null = isSoftwareGL ? null : buildStadiumEnvironmentMap(renderer, labState.mapTheme);
@@ -345,6 +190,19 @@ async function bootstrap(): Promise<void> {
   const remoteCarRenderers: CarRenderer[] = [];
   const ballRenderer = new BallRenderer(scene, activeEnvMap);
   const vfxManager = new VFXManager(scene);
+  let loadout: Loadout = loadLoadout();
+  let localTeam: 0 | 1 = 0;
+  carRenderer.setLoadout(loadout, 0);
+  let garage: Garage | null = null;
+  let playMenu: PlayMenu | null = null;
+  let training: TrainingController | null = null;
+  let accountPanel: AccountPanel | null = null;
+  let hasBeta = false;
+  // Beta items stay locked until an account check proves the player earned them
+  loadout = enforceUnlocks(loadout, false);
+  let garageOrbit = 0;
+  let prevLocalBoost = -1;
+  let lastCrowdOohAt = 0;
 
   const ensureRemoteCarRenderer = (idx: number): CarRenderer => {
     while (remoteCarRenderers.length <= idx) {
@@ -595,6 +453,7 @@ async function bootstrap(): Promise<void> {
         infiniteBoost: labState.infiniteBoost,
         soundEnabled: labState.soundEnabled,
         showTelemetry: labState.showTelemetry,
+        lockToWindow: labState.lockToWindow,
       },
     });
   };
@@ -633,6 +492,16 @@ async function bootstrap(): Promise<void> {
       sunLight.intensity = 2.15;
       sunLight.position.set(-2800, 4400, -2400);
       renderer.toneMappingExposure = 1.06;
+    } else if (theme === 'neon') {
+      scene.background = new THREE.Color(0x0a0420);
+      scene.fog = new THREE.FogExp2(0x1a0b33, 0.000022);
+      hemiLight.color.setHex(0xc58bff);
+      hemiLight.groundColor.setHex(0x1b2d4a);
+      hemiLight.intensity = 1.2;
+      sunLight.color.setHex(0xffd6f5);
+      sunLight.intensity = 1.6;
+      sunLight.position.set(-2600, 3900, -2400);
+      renderer.toneMappingExposure = 1.16;
     } else {
       scene.background = new THREE.Color(0x0b1629);
       scene.fog = new THREE.FogExp2(0x0f203b, 0.000028);
@@ -701,18 +570,32 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  let prevUiLocked = false;
   const syncControlsLock = () => {
-    const locked =
+    // "UI lock" = a menu, modal or chat input has focus: keys pressed there must not leak into driving.
+    const uiLocked =
       drawer.isOpen ||
       onlineModal.isOpen ||
       hud.isChatInputFocused() ||
-      replayManager.isPlaying;
+      !!garage?.isOpen ||
+      !!playMenu?.isOpen ||
+      !!accountPanel?.isOpen ||
+      !!training?.showingSummary;
+    // Replays also lock driving, but (like RL) keep tracking held keys/buttons so a player can hold
+    // boost/throttle through the replay + kickoff countdown and launch instantly at GO.
+    const locked = uiLocked || replayManager.isPlaying;
     input.controlsLocked = locked;
+    input.trackHeldWhileLocked = !uiLocked;
     if (locked) {
       sound.setBoosting(false);
-    } else {
+    }
+    // Only flush on a real UI-lock -> unlocked transition (closing a menu/chat). Previously this flushed on
+    // EVERY room-state change (e.g. countdown -> GO!), wiping held keys & mouse buttons so players holding
+    // boost/throttle through the kickoff countdown didn't move at GO.
+    if (prevUiLocked && !uiLocked) {
       input.flushInputs();
     }
+    prevUiLocked = uiLocked;
   };
 
   const setDebugOverlay = (val: boolean) => {
@@ -761,6 +644,7 @@ async function bootstrap(): Promise<void> {
       return;
     }
     labState.gameMode = mode;
+    training?.stop();
     sim.setGameMode(mode);
     sim.setInfiniteBoost(mode === 'heatseeker' ? true : labState.infiniteBoost);
     ensureArenaMode(mode);
@@ -785,6 +669,10 @@ async function bootstrap(): Promise<void> {
 
   const restoreOfflineFreePlay = () => {
     replayManager.stop();
+    if (localTeam !== 0) {
+      localTeam = 0;
+      carRenderer.setLoadout(loadout, 0);
+    }
     hud.updateReplayUI({
       kind: 'none',
       paused: false,
@@ -938,6 +826,19 @@ async function bootstrap(): Promise<void> {
   };
 
   const toggleDrawer = () => {
+    // Esc closes the Garage / Play menu first instead of opening the Lab drawer
+    if (garage?.isOpen) {
+      garage.setOpen(false);
+      return;
+    }
+    if (playMenu?.isOpen) {
+      playMenu.setOpen(false);
+      return;
+    }
+    if (accountPanel?.isOpen) {
+      accountPanel.setOpen(false);
+      return;
+    }
     if (hud.isChatInputFocused()) {
       hud.closeChatInput();
       return;
@@ -968,22 +869,27 @@ async function bootstrap(): Promise<void> {
     dodgeDeadzone: labState.input.dodgeDeadzone,
     steerSens: labState.input.steerSensitivity,
     aerialSens: labState.input.aerialSensitivity,
+    cosmetics: encodeLoadout(loadout),
   });
 
   hud = new HudController(hudRoot, {
     onFreeplayAction: triggerFreeplayAction,
-    onReset: () => resetFreePlay(5),
+    onReset: () => (training?.isActive ? training.restartShot() : resetFreePlay(5)),
     onToggleBallCam: () => cameraController.toggleBallCam(),
     onToggleInfiniteBoost: () => setInfiniteBoostMode(!labState.infiniteBoost),
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
-    onToggleTheme: () => applyMapTheme(labState.mapTheme === 'day' ? 'night' : 'day'),
+    onToggleTheme: () =>
+      applyMapTheme(labState.mapTheme === 'day' ? 'night' : labState.mapTheme === 'night' ? 'neon' : 'day'),
     onOpenReplayTheater: openReplayTheater,
     onToggleDrawer: toggleDrawer,
     onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
+    onOpenGarage: () => garage?.toggle(),
+    onOpenPlay: () => playMenu?.setOpen(!playMenu.isOpen),
+    onOpenAccount: () => accountPanel?.setOpen(!accountPanel.isOpen),
     onRematch: () => online.rematch(),
     onReturnLobby: () => {
       online.returnToLobby();
-      setOnlineModalOpen(true);
+      if (!online.isBotMatch) setOnlineModalOpen(true);
     },
     onLeaveOnline: () => {
       online.disconnect();
@@ -1021,6 +927,16 @@ async function bootstrap(): Promise<void> {
         const myP = state.players.find((p) => p.id === state.yourId);
         if (myP && (state.phase === 'countdown' || state.phase === 'playing')) {
           carRenderer.setPaintPreset(myP.paintIndex);
+        }
+        if (training?.isActive) training.stop();
+        if (myP) {
+          if (myP.team !== localTeam) {
+            localTeam = myP.team;
+            carRenderer.setLoadout(loadout, localTeam);
+          }
+          // Share our cosmetics with the room (host, guests & dedicated server all accept it)
+          const code = encodeLoadout(loadout);
+          if (myP.cosmetics !== code) online.updateLocalProfile({ cosmetics: code });
         }
         if (state.phase === 'goal_replay' && prevMatchPhase !== 'goal_replay') {
           const ev = lastOnlineGoalEvent;
@@ -1071,6 +987,8 @@ async function bootstrap(): Promise<void> {
       hud.showDemoEvent(ev);
       vfxManager.triggerDemoExplosion(ev.posRL, ev.victimTeam);
       sound.playDemoBoom();
+      sound.playCrowd('gasp', 0.8);
+      input.rumble(0.9, 0.6, 260);
       cameraController.triggerShake(5.5);
     },
     onChatMessage: (msg) => {
@@ -1108,12 +1026,154 @@ async function bootstrap(): Promise<void> {
   input = new InputManager(canvas, {
     onToggleBallCam: () => cameraController.toggleBallCam(),
     onSetBallCam: (active) => cameraController.setBallCam(active),
-    onReset: () => resetFreePlay(5),
+    onReset: () => (training?.isActive ? training.restartShot() : resetFreePlay(5)),
     onFreeplayAction: triggerFreeplayAction,
     onToggleDrawer: toggleDrawer,
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
   });
   input.settings = { ...labState.input };
+
+  // ---------- Garage, Play menu (bots + training) ----------
+  const applyLoadout = (next: Loadout) => {
+    loadout = next;
+    saveLoadout(loadout);
+    carRenderer.setLoadout(loadout, localTeam);
+    sound.setEngineVoice(ENGINES[loadout.engine]?.voice ?? 'v8');
+    if (online.isOnline) online.updateLocalProfile({ cosmetics: encodeLoadout(loadout) });
+  };
+  sound.setEngineVoice(ENGINES[loadout.engine]?.voice ?? 'v8');
+
+  /** Cosmetics of whoever just scored (yours in free play / training; the scorer's online or vs bots). */
+  const scorerLoadout = (): Loadout => {
+    const room = online.roomState;
+    const slot = lastOnlineGoalEvent?.scorerSlot ?? -1;
+    if (room && slot >= 0 && slot !== room.yourSlot) {
+      const p = room.players.find((x) => x.slot === slot);
+      if (p) return decodeLoadout(p.cosmetics);
+    }
+    return loadout;
+  };
+  const celebrateGoal = (snap: typeof sim.state) => {
+    const l = scorerLoadout();
+    vfxManager.triggerGoalExplosion(snap, GOAL_EXPLOSIONS[l.goalExplosion]?.kind ?? 'classic');
+    sound.playGoal();
+    sound.playGoalHorn(GOAL_HORNS[l.goalHorn]?.voice ?? 'stadium');
+    sound.playCrowd('cheer', 1);
+    input.rumble(1, 0.8, 420);
+  };
+
+  const goalPreviewState = () => {
+    // Fire the preview explosion a little in front of the car
+    const st = sim.state;
+    const f = st.carFwdRL;
+    return {
+      ...st,
+      goalScoredTeam: 1,
+      goalExplosionRadius: 0,
+      goalExplosionActive: false,
+      goalExplosionOriginRL: [st.carPosRL[0] + f[0] * 700, st.carPosRL[1] + f[1] * 700, 260] as [number, number, number],
+    };
+  };
+
+  garage = new Garage(document.body, loadout, {
+    onLoadoutChange: applyLoadout,
+    onPreviewGoalExplosion: (kind) => {
+      vfxManager.triggerGoalExplosion(goalPreviewState(), kind);
+    },
+    onPreviewHorn: (voice) => sound.playGoalHorn(voice),
+    onPreviewEngine: () => sound.playJump(false),
+    isUnlocked: (item) => item.exclusive !== 'beta' || hasBeta,
+    onLockedClick: () => accountPanel?.setOpen(true),
+    onOpenChange: (open) => {
+      carRenderer.forceBoostVisual = false;
+      vfxManager.previewBoost = false;
+      if (!open) cameraController.snapToState(sim.state, camera);
+      syncControlsLock();
+    },
+  });
+
+  const startTraining = (packId: string) => {
+    if (online.isOnline) online.disconnect();
+    if (replayManager.isPlaying) replayManager.stop();
+    sim.setGameMode('soccar');
+    ensureArenaMode('soccar');
+    training?.start(packId);
+    syncControlsLock();
+  };
+
+  training = new TrainingController(hudRoot, sim, {
+    onShotLoaded: () => {
+      prevGoalTeam = -1;
+      prevPose.valid = false;
+      vfxManager.clearTrails();
+      ballRenderer.update(sim.state, 0);
+      carRenderer.update(sim.state, cameraController.ballCam, 0, false);
+      cameraController.snapToState(sim.state, camera);
+      syncControlsLock();
+    },
+    onResult: (ok) => {
+      if (ok) sound.playCrowd('cheer', 0.6);
+      else sound.playCrowd('ooh', 0.7);
+      syncControlsLock();
+    },
+    onExit: () => {
+      training?.stop();
+      sim.setInfiniteBoost(labState.gameMode === 'heatseeker' ? true : labState.infiniteBoost);
+      sim.setGameMode(labState.gameMode);
+      ensureArenaMode(labState.gameMode);
+      resetFreePlay(5);
+      syncControlsLock();
+    },
+  });
+
+  playMenu = new PlayMenu(document.body, {
+    onStartBotMatch: (format, mode, difficulty) => {
+      training?.stop();
+      if (replayManager.isPlaying) replayManager.stop();
+      online.startBotMatch(format, mode, getLocalProfile(onlineModal.playerName || 'You'), difficulty, encodeLoadout(loadout));
+      syncControlsLock();
+    },
+    onStartTraining: startTraining,
+    onOpenChange: () => syncControlsLock(),
+  });
+
+  // ---------- Accounts (Azure Static Web Apps sign-in) + beta rewards ----------
+  accountPanel = new AccountPanel(document.body, {
+    onOpenChange: () => syncControlsLock(),
+    onOpenGarage: () => garage?.setOpen(true),
+  });
+  // Equipped beta items saved before the account check finishes
+  const savedLoadout = loadLoadout();
+  void fetchAccount().then((status) => {
+    hasBeta = claimBeta(status.account);
+    accountPanel?.setStatus(status, hasBeta);
+    if (status.account) {
+      hud.setAccountLabel(status.account.name, hasBeta);
+      onlineModal.adoptAccountName(status.account.name);
+    } else {
+      hud.setAccountLabel('Sign in', false);
+    }
+    // Restore beta items the player had equipped, if they own them
+    const restored = enforceUnlocks(savedLoadout, hasBeta);
+    if (JSON.stringify(restored) !== JSON.stringify(loadout)) {
+      applyLoadout(restored);
+      garage?.setLoadout(restored);
+    }
+    garage?.refresh();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+    if (drawer.isOpen || onlineModal.isOpen || hud.isChatInputFocused() || input.isCapturing) return;
+    if (e.code === 'KeyG' && !playMenu?.isOpen) {
+      garage?.toggle();
+      e.preventDefault();
+    } else if (e.code === 'KeyP' && !garage?.isOpen) {
+      playMenu?.setOpen(!playMenu.isOpen);
+      e.preventDefault();
+    }
+  });
   input.ballCamMode = labState.camera.ballCamMode;
   input.setKeybinds(cloneKeybinds(labState.keybinds));
 
@@ -1153,6 +1213,11 @@ async function bootstrap(): Promise<void> {
     onSoundChange: (val) => {
       sound.enabled = val;
       if (!val) sound.setBoosting(false);
+      persistNow();
+    },
+    onLockToWindowChange: (val) => {
+      labState.lockToWindow = val;
+      windowLock.setEnabled(val);
       persistNow();
     },
     onCameraChange: (cam) => {
@@ -1480,7 +1545,8 @@ async function bootstrap(): Promise<void> {
     const isReplayActive = replayManager.isPlaying;
     const effectiveTimeScale = isOnlineMatch ? 1.0 : timeScale;
     const slomo = sim.state.goalScoredTeam !== -1 ? sim.state.postGoalTimeDilation : 1.0;
-    const simPaused = !isOnlineMatch && (drawer.isOpen || onlineModal.isOpen || isReplayActive);
+    const simPaused =
+      !isOnlineMatch && (drawer.isOpen || onlineModal.isOpen || isReplayActive || !!garage?.isOpen || !!playMenu?.isOpen || !!training?.showingSummary);
     const worldDt = simPaused ? 0 : rawDt * effectiveTimeScale * slomo;
 
     let usedLocalSim = false;
@@ -1624,6 +1690,7 @@ async function bootstrap(): Promise<void> {
           sound.playBallHit(0.05);
         }
         vfxManager.triggerBallHit(st, intensity);
+        if (intensity > 0.15) input.rumble(intensity * 0.8, intensity, 90 + intensity * 120);
         if (intensity > 0.55) {
           cameraController.triggerShake(intensity * 6.5);
         }
@@ -1641,6 +1708,7 @@ async function bootstrap(): Promise<void> {
         const impactSpd = -(prevCarVelRL[0] * gn[0] + prevCarVelRL[1] * gn[1] + prevCarVelRL[2] * gn[2]);
         if (impactSpd > 165) {
           vfxManager.triggerLandingDust(st, impactSpd);
+          input.rumble(0.25, Math.min(1, impactSpd / 900), 70);
         }
       }
       if (st.isSupersonic && !prevSupersonic) {
@@ -1648,6 +1716,31 @@ async function bootstrap(): Promise<void> {
         vfxManager.triggerSupersonicBurst(st);
       }
       sound.setBoosting(st.isBoosting && !st.isDemoed);
+      sound.updateEngine(st.forwardSpeedUU, controls.throttle, !st.isDemoed);
+      sound.setTireSqueal(
+        st.isOnGround && controls.handbrake && Math.abs(st.forwardSpeedUU) > 450 && !st.isDemoed
+          ? Math.min(1, (Math.abs(st.forwardSpeedUU) - 450) / 1200)
+          : 0
+      );
+      // "+12" / "+100" boost pickup popups (pads only: skip infinite boost & the Dropshot trickle)
+      if (prevLocalBoost >= 0 && !st.infiniteBoost && st.carBoost - prevLocalBoost >= 8 && !st.isDemoed) {
+        hud.showBoostPickup(st.carBoost - prevLocalBoost >= 40 ? 100 : 12);
+      }
+      prevLocalBoost = st.carBoost;
+      // Crowd "ooh" on a near miss: fast ball skimming past either goal mouth
+      if (
+        st.goalScoredTeam === -1 &&
+        Math.abs(st.ballPosRL[1]) > 4700 &&
+        Math.abs(st.ballPosRL[0]) < 1500 &&
+        Math.abs(st.ballPosRL[0]) > 850 &&
+        st.ballPosRL[2] < 1000 &&
+        Math.hypot(st.ballVelRL[0], st.ballVelRL[1]) > 1200 &&
+        now - lastCrowdOohAt > 4000
+      ) {
+        lastCrowdOohAt = now;
+        sound.playCrowd('ooh', 0.9);
+      }
+      if (usedLocalSim && training?.isActive) training.update(st, worldDt);
       prevSupersonic = st.isSupersonic;
       prevOnGround = st.isOnGround;
       prevCarVelRL[0] = st.carVelRL[0];
@@ -1672,14 +1765,13 @@ async function bootstrap(): Promise<void> {
       // Exact RL PostGoalScored flow: 3.0 game s (360 ticks) with ScoreSlomoCurve & Explosion_Large shake
       if (st.goalScoredTeam !== -1 && prevGoalTeam === -1) {
         prevGoalTeam = st.goalScoredTeam;
-        sound.playGoal();
-        vfxManager.triggerGoalExplosion(st);
+        celebrateGoal(st);
         cameraController.triggerGoalExplosionShake(st.goalExplosionOriginRL);
       }
       if (st.goalScoredTeam === -1 && prevGoalTeam !== -1) {
         prevGoalTeam = -1;
       }
-      if (!isOnlineMatch && st.goalScoredTeam !== -1 && st.postGoalTicks >= 360) {
+      if (!isOnlineMatch && !training?.isActive && st.goalScoredTeam !== -1 && st.postGoalTicks >= 360) {
         if (
           labState.autoGoalReplay &&
           replayManager.captureGoalClip({
@@ -1731,7 +1823,7 @@ async function bootstrap(): Promise<void> {
       ensureArenaMode(repSt.gameMode);
 
       if (replayManager.justTriggeredGoalExplosionInReplay) {
-        vfxManager.triggerGoalExplosion(repSt);
+        vfxManager.triggerGoalExplosion(repSt, GOAL_EXPLOSIONS[scorerLoadout().goalExplosion]?.kind ?? 'classic');
         sound.playGoal();
       }
 
@@ -1750,6 +1842,7 @@ async function bootstrap(): Promise<void> {
         r.setPaintPreset(c.paintIndex);
         r.setVisible(true);
         const player = online.roomState?.players.find((p) => p.slot === c.slot);
+        r.setLoadout(player ? decodeLoadout(player.cosmetics) : loadout, c.team);
         r.setNameplate(player?.name ?? null, c.team);
         r.updateFromMultiCar(c, repDt);
         vfxManager.emitRemoteBoost(r, c.isBoosting && !c.isDemoed, repDt);
@@ -1825,6 +1918,7 @@ async function bootstrap(): Promise<void> {
           const player = online.roomState.players.find((p) => p.slot === c.slot);
           const paint = player?.paintIndex ?? (c.team === 0 ? 0 : 1);
           r.setPaintPreset(paint);
+          r.setLoadout(decodeLoadout(player?.cosmetics), c.team);
           r.setVisible(true);
           r.setNameplate(player?.name ?? `P${c.slot + 1}`, c.team);
           r.updateFromMultiCar(c, worldDt);
@@ -1841,6 +1935,7 @@ async function bootstrap(): Promise<void> {
       } else {
         arenaRenderer.updateBoostPads(st.boostPads, worldDt);
       }
+      arenaRenderer.neonSkyline.update(rawDt);
       vfxManager.update(renderSt, carRenderer, worldDt);
 
       // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)
@@ -1876,6 +1971,19 @@ async function bootstrap(): Promise<void> {
         input.rearView,
         simPaused ? 0 : rawDt
       );
+
+      // Garage: slow showcase orbit around your car, with the boost trail running
+      if (garage?.isOpen) {
+        garageOrbit += rawDt * 0.35;
+        const cp = carRenderer.group.position;
+        const r = 360;
+        camera.position.set(cp.x + Math.sin(garageOrbit) * r, cp.y + 120, cp.z + Math.cos(garageOrbit) * r);
+        camera.lookAt(cp.x, cp.y + 25, cp.z);
+        const preview = garage.previewBoost && !isOnlineMatch;
+        carRenderer.forceBoostVisual = preview;
+        vfxManager.previewBoost = preview;
+        if (preview) vfxManager.update(renderSt, carRenderer, rawDt);
+      }
 
       hud.updateReplayUI({
         kind: 'none',

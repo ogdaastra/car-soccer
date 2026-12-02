@@ -81,6 +81,8 @@ export class InputManager {
   public swivelY = 0;
   public rearView = false;
   public controlsLocked = false;
+  /** While locked by a non-UI reason (replay), keep recording held keys/buttons so they're live on unlock. */
+  public trackHeldWhileLocked = false;
   public ballCamMode: 'toggle' | 'hold' = 'toggle';
   public isCapturing = false;
   public airPitchSafetyActive = false;
@@ -339,7 +341,13 @@ export class InputManager {
         return;
       }
 
-      if (this.controlsLocked) return;
+      if (this.controlsLocked) {
+        if (this.trackHeldWhileLocked) {
+          if (this.boundKeyCodes.has(e.code)) e.preventDefault();
+          this.keys.add(e.code);
+        }
+        return;
+      }
 
       if (this.boundKeyCodes.has(e.code)) {
         e.preventDefault();
@@ -374,7 +382,14 @@ export class InputManager {
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
-      if (this.isCapturing || this.controlsLocked || !this.settings.mouseButtonsEnabled) return;
+      if (this.isCapturing || !this.settings.mouseButtonsEnabled) return;
+      if (this.controlsLocked) {
+        if (this.trackHeldWhileLocked) {
+          if (this.boundMouseButtons.has(e.button)) e.preventDefault();
+          this.mouseButtons.add(e.button);
+        }
+        return;
+      }
       if (this.boundMouseButtons.has(e.button)) {
         e.preventDefault();
       }
@@ -424,6 +439,22 @@ export class InputManager {
         this.gamepadName = '';
       }
     });
+  }
+
+  /** Controller rumble (dual-rumble where supported; silently ignored elsewhere). */
+  rumble(strong: number, weak: number, durationMs: number): void {
+    if (!this.lastDeviceWasGamepad) return;
+    const gp = this.getActiveGamepad() as (Gamepad & { vibrationActuator?: { playEffect?: (t: string, p: object) => Promise<unknown> } }) | null;
+    const act = gp?.vibrationActuator;
+    if (!act?.playEffect) return;
+    act
+      .playEffect('dual-rumble', {
+        startDelay: 0,
+        duration: Math.max(10, Math.min(1000, durationMs)),
+        strongMagnitude: Math.max(0, Math.min(1, strong)),
+        weakMagnitude: Math.max(0, Math.min(1, weak)),
+      })
+      .catch(() => {});
   }
 
   private getActiveGamepad(): Gamepad | null {

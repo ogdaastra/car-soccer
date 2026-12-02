@@ -129,6 +129,10 @@ export class MatchHostEngine {
       isHost,
       goals: 0,
       demos: 0,
+      shots: 0,
+      saves: 0,
+      touches: 0,
+      score: 0,
       pingMs: 0,
       dodgeDeadzone,
       steerSens,
@@ -171,7 +175,7 @@ export class MatchHostEngine {
 
   updatePlayerProfile(
     id: string,
-    patch: { name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number }
+    patch: { name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number; cosmetics?: string }
   ): void {
     const p = this.players.find((x) => x.id === id);
     if (!p) return;
@@ -181,6 +185,7 @@ export class MatchHostEngine {
     if (patch.dodgeDeadzone !== undefined) p.dodgeDeadzone = patch.dodgeDeadzone;
     if (patch.steerSens !== undefined) p.steerSens = patch.steerSens;
     if (patch.aerialSens !== undefined) p.aerialSens = patch.aerialSens;
+    if (typeof patch.cosmetics === 'string') p.cosmetics = patch.cosmetics.slice(0, 200);
     if (p.slot >= 0) {
       this.sim.setCarConfig(p.slot, p.bodyIndex, p.dodgeDeadzone, p.steerSens, p.aerialSens);
     }
@@ -280,6 +285,10 @@ export class MatchHostEngine {
     this.replaySkipVotes.clear();
     for (const p of this.players) {
       p.goals = 0;
+      p.shots = 0;
+      p.saves = 0;
+      p.touches = 0;
+      p.score = 0;
       p.demos = 0;
     }
     this.rebuildSimRosterAndKickoff();
@@ -328,6 +337,50 @@ export class MatchHostEngine {
     this.replaySkipVotes.clear();
     for (let i = 0; i < 6; i++) this.prevDemoed[i] = false;
     this.cb.onRoomStateChanged();
+  }
+
+  private prevCarHitTick: number[] = [0, 0, 0, 0, 0, 0];
+  private prevBallPos: [number, number, number] = [0, 0, 93];
+  private prevBallVel: [number, number, number] = [0, 0, 0];
+
+  /** Where (x) and when a ball would cross a goal line y = goalY, ignoring bounces; null if not heading there. */
+  private static crossing(pos: [number, number, number], vel: [number, number, number], goalY: number): { x: number; t: number } | null {
+    const dy = goalY - pos[1];
+    if (Math.abs(vel[1]) < 1 || Math.sign(dy) !== Math.sign(vel[1])) return null;
+    const t = dy / vel[1];
+    return { x: pos[0] + vel[0] * t, t };
+  }
+
+  /** Detect new touches each step and credit touches, shots on goal and saves (+ RL-style points). */
+  private trackTouchStats(): void {
+    const st = this.sim.state;
+    for (let i = 0; i < st.carCount; i++) {
+      const car = st.cars[i];
+      const prevTick = this.prevCarHitTick[car.slot] ?? 0;
+      if (car.lastBallHitTick > prevTick) {
+        const p = this.players.find((x) => x.slot === car.slot);
+        if (p) {
+          p.touches = (p.touches ?? 0) + 1;
+          p.score = (p.score ?? 0) + 2;
+          const enemyGoalY = p.team === 0 ? 5120 : -5120;
+          const ownGoalY = -enemyGoalY;
+          const after = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, enemyGoalY);
+          if (after && after.t < 2.5 && Math.abs(after.x) < 1000) {
+            p.shots = (p.shots ?? 0) + 1;
+            p.score = (p.score ?? 0) + 20;
+          }
+          const before = MatchHostEngine.crossing(this.prevBallPos, this.prevBallVel, ownGoalY);
+          const stillIn = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, ownGoalY);
+          if (before && before.t < 1.6 && Math.abs(before.x) < 950 && !(stillIn && stillIn.t < 2 && Math.abs(stillIn.x) < 950)) {
+            p.saves = (p.saves ?? 0) + 1;
+            p.score = (p.score ?? 0) + 50;
+          }
+        }
+      }
+      this.prevCarHitTick[car.slot] = car.lastBallHitTick;
+    }
+    this.prevBallPos = [st.ballPosRL[0], st.ballPosRL[1], st.ballPosRL[2]];
+    this.prevBallVel = [st.ballVelRL[0], st.ballVelRL[1], st.ballVelRL[2]];
   }
 
   private isMatchDecidedAfterGoal(): boolean {
@@ -392,6 +445,7 @@ export class MatchHostEngine {
     this.sim.step(ticks);
     const st = this.sim.state;
     const stepGameSec = ticks / 120;
+    this.trackTouchStats();
 
     // 1. Detect supersonic demolitions across all car slots
     for (let i = 0; i < st.carCount; i++) {
@@ -414,7 +468,10 @@ export class MatchHostEngine {
             bestAttacker = this.players.find((p) => p.slot === other.slot);
           }
         }
-        if (bestAttacker) bestAttacker.demos++;
+        if (bestAttacker) {
+          bestAttacker.demos++;
+          bestAttacker.score = (bestAttacker.score ?? 0) + 25;
+        }
         this.cb.onDemoEvent({
           type: 'demo_event',
           victimSlot: car.slot,
@@ -445,6 +502,7 @@ export class MatchHostEngine {
         const isOwnGoal = toucher ? toucher.team !== scoringTeam : false;
         if (toucher && !isOwnGoal) {
           toucher.goals++;
+          toucher.score = (toucher.score ?? 0) + 100;
         }
         this.lastScorerName = toucher ? toucher.name : scoringTeam === 0 ? 'BLUE' : 'ORANGE';
         this.lastScorerTeam = scoringTeam;
@@ -523,6 +581,11 @@ export class MatchHostEngine {
         slot: p.slot,
         bodyIndex: p.bodyIndex,
         paintIndex: p.paintIndex,
+        cosmetics: p.cosmetics,
+        shots: p.shots ?? 0,
+        saves: p.saves ?? 0,
+        touches: p.touches ?? 0,
+        score: p.score ?? 0,
         isHost: p.id === this.hostId,
         goals: p.goals,
         demos: p.demos,

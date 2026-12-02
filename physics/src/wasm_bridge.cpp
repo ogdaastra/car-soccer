@@ -913,6 +913,43 @@ EXPORT_FN void sim_clear_goal() {
     SyncStateBuffer();
 }
 
+
+// --- Training packs: place the ball and the local car exactly ---
+EXPORT_FN void sim_set_ball_state(float px, float py, float pz, float vx, float vy, float vz, float ax, float ay, float az) {
+    if (!g_arena) return;
+    BallState bs = g_arena->ball->GetState();
+    bs.isExploded = false;
+    bs.pos = Vec(px, py, pz);
+    bs.vel = Vec(vx, vy, vz);
+    bs.angVel = Vec(ax, ay, az);
+    g_arena->ball->SetState(bs);
+    g_goalScoredTeam = -1;
+    g_goalSpeedKmh = 0.0f;
+    g_postGoalTicks = 0;
+    g_arena->goalExplosion = Arena::GoalExplosion();
+    g_arena->goalBallSpeed = 0.0f;
+    SyncStateBuffer();
+}
+
+EXPORT_FN void sim_set_car_state(float px, float py, float pz, float yaw, float pitch, float roll,
+                                 float vx, float vy, float vz, float boost) {
+    if (!g_car) return;
+    CarState cs = g_car->GetState();
+    cs.pos = Vec(px, py, pz);
+    cs.rotMat = Angle(yaw, pitch, roll).ToRotMat();
+    cs.vel = Vec(vx, vy, vz);
+    cs.angVel = Vec(0, 0, 0);
+    cs.boost = std::clamp(boost, 0.0f, 100.0f);
+    cs.isOnGround = pz < 40.0f;
+    cs.hasJumped = false;
+    cs.hasDoubleJumped = false;
+    cs.hasFlipped = false;
+    cs.isDemoed = false;
+    g_car->SetState(cs);
+    g_car->controls = CarControls();
+    SyncStateBuffer();
+}
+
 EXPORT_FN void sim_freeplay_action(int actionId) {
     if (!g_arena || !g_car) return;
 

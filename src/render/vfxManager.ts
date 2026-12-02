@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SimSnapshot, rlPosToThree } from '../physics/simClient';
 import { CarRenderer } from './carRenderer';
+import { GoalExplosionKind } from '../cosmetics/catalog';
 
 interface Particle {
   active: boolean;
@@ -224,8 +225,11 @@ function createSoftParticleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Boost trail particles live this much longer than other sparks, for a longer visible trail */
+const BOOST_LIFE = 1.6;
+
 export class VFXManager {
-  private readonly maxParticles = 420;
+  private readonly maxParticles = 900;
   private particles: Particle[] = [];
   private cursor = 0;
   private activeParticleCount = 0;
@@ -256,6 +260,16 @@ export class VFXManager {
   private lastBallRingTime = -10;
   private lastBallSparkTime = -10;
   private boostSpawnAccum = 0;
+  /** Garage preview: emit the local boost trail while parked */
+  public previewBoost = false;
+  private boostRingAccum = new WeakMap<CarRenderer, number>();
+  private boostRibbons = new Map<CarRenderer, RibbonTrail>();
+  private tmpMidNozzle = new THREE.Vector3();
+  private tmpColA = new THREE.Color();
+  private tmpColB = new THREE.Color();
+  /** Delayed bursts for multi-stage goal explosions (fireworks, singularity) */
+  private pendingBursts: Array<{ t: number; pos: THREE.Vector3; kind: 'firework' | 'implodePop'; color: number }> = [];
+  private bolts: Array<{ mesh: THREE.Line; age: number; life: number }> = [];
   private driftSpawnAccum = 0;
   private scrapeSpawnAccum = 0;
 
@@ -374,6 +388,8 @@ export class VFXManager {
     this.goalSphereAge = -1;
     this.goalSphere.visible = false;
     this.goalFlashIntensity = 0;
+    for (const r of this.boostRibbons.values()) r.clear();
+    this.pendingBursts.length = 0;
   }
 
   private spawnParticle(
@@ -645,7 +661,11 @@ export class VFXManager {
     return spawnedRing;
   }
 
-  public triggerGoalExplosion(state: SimSnapshot): void {
+  public triggerGoalExplosion(state: SimSnapshot, kind: GoalExplosionKind = 'classic'): void {
+    if (kind !== 'classic') {
+      this.triggerStyledGoalExplosion(state, kind);
+      return;
+    }
     this.ballTrail.clear();
     const ox = state.goalExplosionOriginRL[0] || state.ballPosRL[0];
     const oy = state.goalExplosionOriginRL[1] || state.ballPosRL[1];
@@ -693,6 +713,171 @@ export class VFXManager {
     }
   }
 
+
+  private goalOrigin(state: SimSnapshot): THREE.Vector3 {
+    const ox = state.goalExplosionOriginRL[0] || state.ballPosRL[0];
+    const oy = state.goalExplosionOriginRL[1] || state.ballPosRL[1];
+    const oz = state.goalExplosionOriginRL[2] || state.ballPosRL[2];
+    return rlPosToThree(ox, oy, oz, new THREE.Vector3());
+  }
+
+  private triggerStyledGoalExplosion(state: SimSnapshot, kind: GoalExplosionKind): void {
+    this.ballTrail.clear();
+    const origin = this.goalOrigin(state);
+    const isOrangeNet = state.goalScoredTeam === 1;
+    const teamHex = isOrangeNet ? 0xf97316 : 0x38bdf8;
+    // Push effects slightly out of the net toward the field so they're visible
+    const towardField = isOrangeNet ? 1 : -1; // RL +Y (orange net) maps to three -Z, so the field is +Z from it
+    const fieldDir = new THREE.Vector3(0, 0, towardField);
+    this.goalFlashPos.copy(origin);
+
+    const burst = (pos: THREE.Vector3, count: number, speed: number, colors: number[], life: number, size: number, gravity: number, drag: number) => {
+      for (let i = 0; i < count; i++) {
+        this.tmpEmitVel.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(speed * (0.55 + Math.random() * 0.45));
+        this.tmpColA.setHex(colors[i % colors.length]);
+        this.spawnParticle(pos, this.tmpEmitVel, life * (0.7 + Math.random() * 0.5), size, size * 0.15, this.tmpColA.r, this.tmpColA.g, this.tmpColA.b, gravity, drag);
+      }
+    };
+
+    switch (kind) {
+      case 'fireworks': {
+        this.goalFlashColor = 0xfff1c1;
+        this.goalFlashIntensity = 12;
+        const palette = [0xf472b6, 0xfacc15, 0x60a5fa, 0x34d399, 0xf97316, 0xc084fc];
+        for (let k = 0; k < 7; k++) {
+          const pos = origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1400, 500 + Math.random() * 700, fieldDir.z * (300 + Math.random() * 700)));
+          // rising streak
+          this.tmpEmitVel.copy(pos).sub(origin).multiplyScalar(1.6);
+          this.spawnParticle(origin, this.tmpEmitVel, 0.6, 14, 4, 1, 0.9, 0.6, 0, 0.4);
+          this.pendingBursts.push({ t: 0.45 + k * 0.12, pos, kind: 'firework', color: palette[k % palette.length] });
+        }
+        break;
+      }
+      case 'dome': {
+        this.goalFlashColor = 0x7dd3fc;
+        this.goalFlashIntensity = 18;
+        this.goalSphere.position.copy(origin);
+        this.goalSphere.visible = true;
+        (this.goalSphere.material as THREE.MeshBasicMaterial).color.setHex(0x7dd3fc);
+        this.goalSphereAge = 0;
+        for (let r = 0; r < 4; r++) {
+          const n = new THREE.Vector3(Math.random() - 0.5, Math.random(), Math.random() - 0.5).normalize();
+          this.spawnShockwave(origin, n, 0xe0f2fe, 55 + r * 10, 0.7 + r * 0.15, 0.85);
+        }
+        burst(origin, 120, 1800, [0xe0f2fe, 0x38bdf8, 0xffffff], 0.8, 9, -60, 2.2);
+        break;
+      }
+      case 'confetti': {
+        this.goalFlashColor = 0xffffff;
+        this.goalFlashIntensity = 10;
+        const palette = [0xf43f5e, 0x22c55e, 0xeab308, 0x3b82f6, 0xa855f7, 0xf97316, 0xffffff];
+        for (let i = 0; i < 380; i++) {
+          this.tmpEmitVel.set((Math.random() - 0.5) * 1.4, 0.6 + Math.random() * 0.9, (Math.random() - 0.2) * 1.2 * towardField)
+            .normalize()
+            .multiplyScalar(900 + Math.random() * 1600);
+          this.tmpColA.setHex(palette[i % palette.length]);
+          this.spawnParticle(origin, this.tmpEmitVel, 2.2 + Math.random() * 1.6, 9, 7, this.tmpColA.r, this.tmpColA.g, this.tmpColA.b, -220, 2.6);
+        }
+        this.tmpNormal.set(0, 1, 0);
+        this.spawnShockwave(origin, this.tmpNormal, 0xffffff, 30, 0.5);
+        break;
+      }
+      case 'lightning': {
+        this.goalFlashColor = 0xc4b5fd;
+        this.goalFlashIntensity = 26;
+        for (let b = 0; b < 6; b++) {
+          const end = origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 500, -origin.y + 10, fieldDir.z * Math.random() * 400));
+          const start = end.clone().add(new THREE.Vector3((Math.random() - 0.5) * 900, 1900, (Math.random() - 0.5) * 600));
+          const pts: THREE.Vector3[] = [];
+          const segs = 14;
+          for (let i = 0; i <= segs; i++) {
+            const t = i / segs;
+            const p = start.clone().lerp(end, t);
+            if (i > 0 && i < segs) p.add(new THREE.Vector3((Math.random() - 0.5) * 160, 0, (Math.random() - 0.5) * 160));
+            pts.push(p);
+          }
+          const geo = new THREE.BufferGeometry().setFromPoints(pts);
+          const mat = new THREE.LineBasicMaterial({ color: b % 2 ? 0xffffff : 0xc4b5fd, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false });
+          const line = new THREE.Line(geo, mat);
+          line.renderOrder = 8;
+          this.scene.add(line);
+          this.bolts.push({ mesh: line, age: -b * 0.07, life: 0.55 });
+          burst(end, 26, 900, [0xffffff, 0xc4b5fd], 0.45, 8, -500, 2.0);
+        }
+        this.tmpNormal.set(0, 1, 0);
+        this.spawnShockwave(origin, this.tmpNormal, 0xc4b5fd, 44, 0.6);
+        break;
+      }
+      case 'implode': {
+        this.goalFlashColor = 0x7c3aed;
+        this.goalFlashIntensity = 8;
+        // Particles start on a shell and rush inward...
+        for (let i = 0; i < 220; i++) {
+          const dir = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+          const start = origin.clone().addScaledVector(dir, 700 + Math.random() * 400);
+          this.tmpEmitVel.copy(dir).multiplyScalar(-(1500 + Math.random() * 600));
+          this.tmpColA.setHex(i % 3 === 0 ? 0xc4b5fd : 0x7c3aed);
+          this.spawnParticle(start, this.tmpEmitVel, 0.5, 10, 3, this.tmpColA.r, this.tmpColA.g, this.tmpColA.b, 0, 0.2);
+        }
+        // ...then everything pops outward
+        this.pendingBursts.push({ t: 0.55, pos: origin.clone(), kind: 'implodePop', color: 0xc4b5fd });
+        break;
+      }
+      default:
+        break;
+    }
+    void teamHex;
+  }
+
+  private updateStyledGoalEffects(dt: number): void {
+    for (let i = this.pendingBursts.length - 1; i >= 0; i--) {
+      const b = this.pendingBursts[i];
+      b.t -= dt;
+      if (b.t > 0) continue;
+      this.pendingBursts.splice(i, 1);
+      if (b.kind === 'firework') {
+        this.tmpColB.setHex(b.color);
+        for (let k = 0; k < 70; k++) {
+          this.tmpEmitVel.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(520 + Math.random() * 260);
+          this.spawnParticle(b.pos, this.tmpEmitVel, 1.1 + Math.random() * 0.6, 11, 2, this.tmpColB.r, this.tmpColB.g, this.tmpColB.b, -260, 1.4);
+        }
+        this.goalFlashPos.copy(b.pos);
+        this.goalFlashColor = b.color;
+        this.goalFlashIntensity = Math.max(this.goalFlashIntensity, 9);
+      } else {
+        this.goalFlashIntensity = 24;
+        this.goalFlashColor = 0xe9d5ff;
+        this.tmpNormal.set(0, 1, 0);
+        this.spawnShockwave(b.pos, this.tmpNormal, 0xe9d5ff, 60, 0.7);
+        this.tmpNormal.set(0, 0, 1);
+        this.spawnShockwave(b.pos, this.tmpNormal, 0x7c3aed, 50, 0.8);
+        for (let k = 0; k < 200; k++) {
+          this.tmpEmitVel.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(1200 + Math.random() * 2200);
+          this.tmpColB.setHex(k % 2 ? 0xffffff : 0xa78bfa);
+          this.spawnParticle(b.pos, this.tmpEmitVel, 0.7 + Math.random() * 0.6, 14, 2, this.tmpColB.r, this.tmpColB.g, this.tmpColB.b, -300, 1.5);
+        }
+      }
+    }
+    for (let i = this.bolts.length - 1; i >= 0; i--) {
+      const bolt = this.bolts[i];
+      bolt.age += dt;
+      const mat = bolt.mesh.material as THREE.LineBasicMaterial;
+      if (bolt.age >= bolt.life) {
+        this.scene.remove(bolt.mesh);
+        bolt.mesh.geometry.dispose();
+        mat.dispose();
+        this.bolts.splice(i, 1);
+        continue;
+      }
+      bolt.mesh.visible = bolt.age >= 0;
+      // flicker
+      mat.opacity = bolt.age < 0 ? 0 : (1 - bolt.age / bolt.life) * (0.6 + 0.4 * Math.sin(bolt.age * 90));
+    }
+    if (this.goalFlashIntensity > 0 && this.goalSphereAge < 0) {
+      this.goalFlashIntensity = Math.max(0, this.goalFlashIntensity - dt * 30);
+    }
+  }
+
   public triggerDemoExplosion(posRL: [number, number, number], victimTeam: 0 | 1): void {
     rlPosToThree(posRL[0], posRL[1], posRL[2], this.tmpHitPos);
     const primaryHex = victimTeam === 0 ? 0xff6a00 : 0xff4500;
@@ -721,83 +906,133 @@ export class VFXManager {
   }
 
   public emitRemoteBoost(carRenderer: CarRenderer, isBoosting: boolean, dt: number): void {
-    if (!isBoosting || dt <= 0) return;
-    const count = Math.min(3, Math.max(1, Math.round(dt * 42)));
-    for (let i = 0; i < count; i++) {
-      const nozzle = i % 2 === 0 ? carRenderer.exhaustWorldLeft : carRenderer.exhaustWorldRight;
-      this.tmpEmitVel.set((Math.random() - 0.5) * 75, (Math.random() - 0.5) * 50, (Math.random() - 0.5) * 75);
-      this.spawnParticle(
-        nozzle,
-        this.tmpEmitVel,
-        0.13 + Math.random() * 0.11,
-        16 + Math.random() * 7,
-        2.5,
-        1.0,
-        0.62 + Math.random() * 0.28,
-        0.14,
-        18,
-        3.8
-      );
+    // Remote cars: derive forward from the exhaust anchors' motion-free layout (nozzles sit behind the car)
+    carRenderer.group.getWorldDirection(this.tmpCarFwd).negate(); // Object3D faces +Z; car front is -Z
+    this.tmpCarVel.set(0, 0, 0);
+    this.emitBoostTrail(carRenderer, isBoosting, dt, this.tmpCarVel, this.tmpCarFwd, 0.55);
+  }
+
+  /** Emits the equipped boost trail's particles behind a car. `density` scales spawn rate (remote cars use less). */
+  private emitBoostTrail(
+    car: CarRenderer,
+    boosting: boolean,
+    dt: number,
+    carVel: THREE.Vector3,
+    carFwd: THREE.Vector3,
+    density = 1
+  ): void {
+    const trail = car.boostTrail;
+    const ribbon = trail.particles === 'ribbon' ? this.ensureBoostRibbon(car) : this.boostRibbons.get(car);
+    this.tmpMidNozzle.copy(car.exhaustWorldLeft).add(car.exhaustWorldRight).multiplyScalar(0.5);
+    if (ribbon) {
+      if (trail.particles === 'ribbon') {
+        ribbon.setColor(car.teamIndex === 0 ? 0x5aa8ff : 0xff8a3a);
+        ribbon.push(this.tmpMidNozzle, boosting && dt > 0);
+      } else {
+        ribbon.clear();
+      }
     }
+    if (!boosting || dt <= 0) {
+      if (density >= 1) this.boostSpawnAccum = 0;
+      return;
+    }
+    const mid = trail.mid;
+    const tail = trail.tail;
+    const team = car.teamIndex === 0 ? [0.3, 0.6, 1.0] : [1.0, 0.55, 0.15];
+    const cA = trail.teamTinted ? team : mid;
+    const cB = trail.teamTinted ? team : tail;
+
+    if (trail.particles === 'rings') {
+      const acc = (this.boostRingAccum.get(car) ?? 0) + dt;
+      if (acc >= 0.075) {
+        this.spawnShockwave(this.tmpMidNozzle, carFwd, new THREE.Color(cA[0], cA[1], cA[2]).getHex(), 1.2, 0.32, 0.7);
+        this.boostRingAccum.set(car, 0);
+      } else {
+        this.boostRingAccum.set(car, acc);
+      }
+    }
+
+    const rate = { embers: 96, smoke: 70, pixels: 60, rings: 40, ribbon: 26, sparks: 120, bubbles: 55 }[trail.particles] * density;
+    let accum = density >= 1 ? this.boostSpawnAccum : 0;
+    accum += dt * rate;
+    let n = Math.floor(accum);
+    accum -= n;
+    if (density >= 1) this.boostSpawnAccum = accum;
+    else if (n === 0 && Math.random() < dt * rate) n = 1;
+    n = Math.min(n, 14);
+
+    for (let i = 0; i < n; i++) {
+      const nozzle = Math.random() > 0.5 ? car.exhaustWorldLeft : car.exhaustWorldRight;
+      const back = (min: number, span: number) =>
+        this.tmpEmitVel.copy(carVel).multiplyScalar(0.32).addScaledVector(carFwd, -(min + Math.random() * span));
+      const jitter = (amt: number) => {
+        this.tmpEmitVel.x += (Math.random() - 0.5) * amt;
+        this.tmpEmitVel.y += (Math.random() - 0.5) * amt;
+        this.tmpEmitVel.z += (Math.random() - 0.5) * amt;
+      };
+      switch (trail.particles) {
+        case 'smoke': {
+          const isEmber = Math.random() < 0.3;
+          back(isEmber ? 420 : 160, isEmber ? 380 : 140);
+          jitter(isEmber ? 140 : 60);
+          if (isEmber) this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.35 + Math.random() * 0.3, 4.5, 0.8, 1.0, 0.6, 0.15, -320, 2.2);
+          else this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.45 + Math.random() * 0.3, 14, 34, 0.32, 0.3, 0.3, 90, 2.6);
+          break;
+        }
+        case 'pixels':
+          back(300, 220);
+          jitter(90);
+          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.22 + Math.random() * 0.12, 15, 15, cA[0], cA[1], cA[2], -120, 3.0);
+          break;
+        case 'sparks':
+          back(620, 520);
+          jitter(150);
+          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.14 + Math.random() * 0.14, 5 + Math.random() * 2, 0.6, cA[0], cA[1], cA[2], -200, 3.2);
+          break;
+        case 'bubbles':
+          back(140, 160);
+          jitter(70);
+          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.5 + Math.random() * 0.4, 6, 13, cA[0], cA[1], cA[2], 140, 3.5);
+          break;
+        case 'ribbon':
+        case 'rings':
+        case 'embers':
+        default: {
+          const fine = Math.random() < 0.28;
+          back(fine ? 540 : 390, fine ? 420 : 280);
+          jitter(fine ? 130 : 62);
+          const c = Math.random() > 0.42 ? cA : cB;
+          if (fine) this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.14 + Math.random() * 0.14, 4.2 + Math.random() * 2.2, 0.7, 1.0, 0.86, 0.42, -260, 3.6);
+          else this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.12 + Math.random() * 0.1, 16, 3.2, c[0], c[1], c[2], 35, 5.0);
+          break;
+        }
+      }
+    }
+  }
+
+  private ensureBoostRibbon(car: CarRenderer): RibbonTrail {
+    let r = this.boostRibbons.get(car);
+    if (!r) {
+      r = new RibbonTrail(this.scene, 64, 7.5, 0x5aa8ff, 0.8, true);
+      this.boostRibbons.set(car, r);
+    }
+    return r;
   }
 
   public update(state: SimSnapshot, carRenderer: CarRenderer, dt: number): void {
     if (dt <= 0) return;
     this.elapsedTime += dt;
+    this.updateStyledGoalEffects(dt);
 
     rlPosToThree(state.carPosRL[0], state.carPosRL[1], state.carPosRL[2], this.tmpCarPos);
     this.tmpCarVel.set(-state.carVelRL[0], state.carVelRL[2], -state.carVelRL[1]);
     this.tmpCarFwd.set(-state.carFwdRL[0], state.carFwdRL[2], -state.carFwdRL[1]).normalize();
     rlPosToThree(state.ballPosRL[0], state.ballPosRL[1], state.ballPosRL[2], this.tmpBallPos);
 
-    // 1. Sleek Boost Jet Plumes + fine ember sparks from twin rear exhausts
-    if (state.isBoosting && !state.isDemoed) {
-      this.boostSpawnAccum += dt * 96;
-      while (this.boostSpawnAccum >= 1) {
-        this.boostSpawnAccum -= 1;
-        const nozzle = Math.random() > 0.5 ? carRenderer.exhaustWorldLeft : carRenderer.exhaustWorldRight;
-        const isFineSpark = Math.random() < 0.28;
-        this.tmpEmitVel
-          .copy(this.tmpCarVel)
-          .multiplyScalar(0.32)
-          .addScaledVector(this.tmpCarFwd, -(isFineSpark ? 540 + Math.random() * 420 : 390 + Math.random() * 280));
-        const spread = isFineSpark ? 130 : 62;
-        this.tmpEmitVel.x += (Math.random() - 0.5) * spread;
-        this.tmpEmitVel.y += (Math.random() - 0.5) * spread;
-        this.tmpEmitVel.z += (Math.random() - 0.5) * spread;
+    // 1. Boost trail particles (style comes from the equipped boost trail)
+    const localBoosting = (state.isBoosting || this.previewBoost) && !state.isDemoed;
+    this.emitBoostTrail(carRenderer, localBoosting, dt, this.tmpCarVel, this.tmpCarFwd);
 
-        if (isFineSpark) {
-          this.spawnParticle(
-            nozzle,
-            this.tmpEmitVel,
-            0.14 + Math.random() * 0.14,
-            4.2 + Math.random() * 2.2,
-            0.7,
-            1.0,
-            0.86,
-            0.42,
-            -260,
-            3.6
-          );
-        } else {
-          const hotCore = Math.random() > 0.42;
-          this.spawnParticle(
-            nozzle,
-            this.tmpEmitVel,
-            0.12 + Math.random() * 0.10,
-            hotCore ? 14.5 : 19.5,
-            3.2,
-            1.0,
-            hotCore ? 0.85 : 0.48 + Math.random() * 0.18,
-            hotCore ? 0.42 : 0.08,
-            35,
-            5.0
-          );
-        }
-      }
-    } else {
-      this.boostSpawnAccum = 0;
-    }
 
     // 2. Powerslide tire drift smoke + tiny crisp drift sparks when sliding fast on ground
     const speed = this.tmpCarVel.length();
@@ -857,7 +1092,9 @@ export class VFXManager {
       const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
       if (state.gameMode === 'heatseeker' && state.hsTargetDir !== 0) {
         const heatNorm = Math.max(0, Math.min(1, (state.hsTargetSpeed - 2900) / 1700));
-        this.ballTrail.setColor(heatNorm > 0.6 ? 0xf5d0fe : heatNorm > 0.2 ? 0xec4899 : 0xa855f7);
+        // Trail matches the goal the ball is seeking: orange net (+Y) vs blue net (-Y)
+        const toOrange = state.hsTargetDir > 0;
+        this.ballTrail.setColor(toOrange ? (heatNorm > 0.6 ? 0xffe2b8 : 0xff7a1a) : heatNorm > 0.6 ? 0xd6ecff : 0x2f8bff);
         this.ballTrail.setOpacity(0.76 + heatNorm * 0.18);
         this.ballTrail.push(this.tmpBallPos, ballSpeed > 320);
         // Crisp trailing plasma ember sparks along the curved Heatseeker homing arc
@@ -873,9 +1110,9 @@ export class VFXManager {
             0.16 + Math.random() * 0.12,
             6.0 + heatNorm * 4.5,
             0.9,
-            heatNorm > 0.5 ? 1.0 : 0.78,
-            heatNorm > 0.5 ? 0.55 : 0.30,
-            1.0,
+            state.hsTargetDir > 0 ? 1.0 : 0.35 + heatNorm * 0.4,
+            state.hsTargetDir > 0 ? 0.5 + heatNorm * 0.3 : 0.6 + heatNorm * 0.3,
+            state.hsTargetDir > 0 ? 0.15 + heatNorm * 0.5 : 1.0,
             0,
             3.5
           );

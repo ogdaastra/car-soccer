@@ -52,8 +52,15 @@ export interface PlayerInfo {
   slot: number; // -1 if unassigned, 0..5 during match
   bodyIndex: number;
   paintIndex: number;
+  /** Encoded cosmetic loadout (see cosmetics/catalog encodeLoadout); optional for older clients */
+  cosmetics?: string;
   isHost: boolean;
   goals: number;
+  /** Match stats (optional: older hosts don't send them) */
+  shots?: number;
+  saves?: number;
+  touches?: number;
+  score?: number;
   demos: number;
   pingMs: number;
 }
@@ -132,7 +139,7 @@ export type ClientControlMsg =
       steerSens: number;
       aerialSens: number;
     }
-  | { type: 'update_profile'; name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number }
+  | { type: 'update_profile'; name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number; cosmetics?: string }
   | { type: 'switch_team'; team: 0 | 1 }
   | { type: 'set_format'; format: MatchFormat }
   | { type: 'set_mode'; gameMode: GameModeId }

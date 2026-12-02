@@ -281,6 +281,8 @@ interface EmscriptenModule {
   _sim_get_multi_car_ptr?: () => number;
   _sim_get_multi_car_stride?: () => number;
   _sim_get_last_touch_slot?: () => number;
+  _sim_set_ball_state?: (px: number, py: number, pz: number, vx: number, vy: number, vz: number, ax: number, ay: number, az: number) => void;
+  _sim_set_car_state?: (px: number, py: number, pz: number, yaw: number, pitch: number, roll: number, vx: number, vy: number, vz: number, boost: number) => void;
 }
 
 export class RocketSimClient {
@@ -522,6 +524,22 @@ export class RocketSimClient {
   ): void {
     this.mod._sim_set_car_config?.(slot, bodyIndex, dodgeDeadzone, steerSens, aerialSens);
     this.readState();
+  }
+
+  /** Training packs: place the ball (RL units). Returns false on an outdated WASM build. */
+  setBallState(pos: [number, number, number], vel: [number, number, number], angVel: [number, number, number] = [0, 0, 0]): boolean {
+    if (!this.mod._sim_set_ball_state) return false;
+    this.mod._sim_set_ball_state(pos[0], pos[1], pos[2], vel[0], vel[1], vel[2], angVel[0], angVel[1], angVel[2]);
+    this.readState();
+    return true;
+  }
+
+  /** Training packs: place the local car. yaw 0 faces +X, pi/2 faces +Y (toward the orange net). */
+  setCarState(pos: [number, number, number], yaw: number, vel: [number, number, number] = [0, 0, 0], boost = 100, pitch = 0, roll = 0): boolean {
+    if (!this.mod._sim_set_car_state) return false;
+    this.mod._sim_set_car_state(pos[0], pos[1], pos[2], yaw, pitch, roll, vel[0], vel[1], vel[2], boost);
+    this.readState();
+    return true;
   }
 
   setCarsFrozen(frozen: boolean): void {

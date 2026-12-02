@@ -25,6 +25,9 @@ export interface HudCallbacks {
   onOpenReplayTheater: () => void;
   onToggleDrawer: () => void;
   onOpenOnline: () => void;
+  onOpenGarage: () => void;
+  onOpenPlay: () => void;
+  onOpenAccount: () => void;
   onRematch: () => void;
   onReturnLobby: () => void;
   onLeaveOnline: () => void;
@@ -225,6 +228,9 @@ export class HudController {
             <button class="hud-chip" id="btn-fp-replay" title="Open Replay Theater">Replay</button>
           </span>
           <button class="hud-chip" id="btn-fp-theme" title="Toggle Daytime / Nighttime Stadium">Day</button>
+          <button class="hud-chip" id="btn-fp-play" title="Matches vs bots & training packs (P)">Play</button>
+          <button class="hud-chip" id="btn-fp-garage" title="Garage: boosts, decals, wheels & more (G)">Garage</button>
+          <button class="hud-chip" id="btn-fp-account" title="Account & beta rewards">Sign in</button>
           <button class="hud-chip hud-chip-online" id="btn-fp-online" title="Play Online 1v1 / 2v2 / 3v3">Online</button>
           <button class="hud-chip hud-chip-primary" id="btn-fp-settings" title="Physics Lab & Settings (Esc)"><kbd>Esc</kbd> Lab</button>
         </div>
@@ -394,6 +400,9 @@ export class HudController {
     this.replayBtnEl.addEventListener('click', () => cb.onOpenReplayTheater());
     this.themeBtnEl.addEventListener('click', () => cb.onToggleTheme());
     this.onlineBtnEl.addEventListener('click', () => cb.onOpenOnline());
+    this.root.querySelector('#btn-fp-garage')!.addEventListener('click', () => cb.onOpenGarage());
+    this.root.querySelector('#btn-fp-play')!.addEventListener('click', () => cb.onOpenPlay());
+    this.root.querySelector('#btn-fp-account')!.addEventListener('click', () => cb.onOpenAccount());
     this.root.querySelector('#btn-fp-settings')!.addEventListener('click', () => cb.onToggleDrawer());
     this.camBadgeEl.addEventListener('click', () => cb.onToggleBallCam());
     this.boostModeBtnEl.addEventListener('click', () => cb.onToggleInfiniteBoost());
@@ -489,9 +498,25 @@ export class HudController {
     });
   }
 
+  setAccountLabel(label: string, isBeta: boolean): void {
+    const el = this.root.querySelector<HTMLButtonElement>('#btn-fp-account');
+    if (!el) return;
+    el.textContent = label;
+    el.classList.toggle('hud-chip-beta', isBeta);
+  }
+
+  /** Floating "+12" / "+100" boost pickup indicator near the boost meter. */
+  showBoostPickup(amount: number): void {
+    const el = document.createElement('div');
+    el.className = `boost-popup ${amount >= 100 ? 'big' : ''}`;
+    el.textContent = `+${Math.round(amount)}`;
+    this.root.appendChild(el);
+    window.setTimeout(() => el.remove(), 950);
+  }
+
   syncThemeButton(theme: MapLightingTheme): void {
-    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : 'Night';
-    this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : 'Nighttime'} (click to toggle)`;
+    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : theme === 'neon' ? 'Neon' : 'Night';
+    this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : theme === 'neon' ? 'Neon City' : 'Nighttime'} (click to cycle)`;
   }
 
   isChatInputFocused(): boolean {
@@ -808,9 +833,22 @@ export class HudController {
               : room.winnerTeam === 1
               ? 'ORANGE TEAM WINS!'
               : 'MATCH COMPLETE';
-          const rows = room.players
-            .map(
-              (p) => `
+          const ranked = [...room.players].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+          const mvpPool = room.winnerTeam === -1 ? ranked : ranked.filter((p) => p.team === room.winnerTeam);
+          const mvp = mvpPool[0];
+          const hasStats = room.players.some((p) => p.score !== undefined);
+          const rows = hasStats
+            ? `<table class="stats-table">
+                <thead><tr><th>Player</th><th>Score</th><th>Goals</th><th>Shots</th><th>Saves</th><th>Demos</th><th>Touches</th></tr></thead>
+                <tbody>${ranked
+                  .map(
+                    (p) => `<tr class="${p.team === 0 ? 'blue' : 'orange'}"><td>${escapeHtml(p.name)}${p === mvp ? ' ★' : ''}</td><td>${p.score ?? 0}</td><td>${p.goals}</td><td>${p.shots ?? 0}</td><td>${p.saves ?? 0}</td><td>${p.demos}</td><td>${p.touches ?? 0}</td></tr>`
+                  )
+                  .join('')}</tbody>
+              </table>`
+            : room.players
+                .map(
+                  (p) => `
               <div class="pm-row ${p.team === 0 ? 'blue' : 'orange'}">
                 <span>${escapeHtml(p.name)}</span>
                 <span>${p.team === 0 ? 'BLUE' : 'ORANGE'}</span>
@@ -818,8 +856,12 @@ export class HudController {
                 <span>${p.demos} DEMO</span>
               </div>
             `
-            )
-            .join('');
+                )
+                .join('');
+          const mvpCard =
+            hasStats && mvp
+              ? `<div class="mvp-card"><div class="mvp-kicker">MVP</div><div class="mvp-name">${escapeHtml(mvp.name)}</div><div class="mvp-line">${mvp.score ?? 0} pts · ${mvp.goals} goals · ${mvp.saves ?? 0} saves</div></div>`
+              : '';
           this.postMatchEl.innerHTML = `
             <div class="pm-card">
               <div class="pm-kicker">${room.overtime ? 'OVERTIME FINAL' : 'FULL TIME'}</div>
@@ -829,6 +871,7 @@ export class HudController {
                 <span class="sep">-</span>
                 <span class="orange">${room.orangeScore}</span>
               </div>
+              ${mvpCard}
               <div class="pm-table">${rows}</div>
               <div class="pm-actions">
                 ${match.isHost ? '<button class="online-btn primary" id="btn-pm-rematch">Rematch</button>' : '<span class="wait-note">Waiting for Host rematch...</span>'}

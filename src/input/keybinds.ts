@@ -80,12 +80,13 @@ export interface PersistedLabSettingsV1 {
     carBodyIndex: number;
     carPaintIndex: number;
     graphicsQuality: GraphicsQuality;
-    mapTheme: 'day' | 'night';
+    mapTheme: 'day' | 'night' | 'neon';
     gameMode: 'soccar' | 'heatseeker' | 'dropshot';
     autoGoalReplay: boolean;
     infiniteBoost: boolean;
     soundEnabled: boolean;
     showTelemetry: boolean;
+    lockToWindow: boolean;
   };
 }
 
@@ -455,7 +456,7 @@ export function loadPersistedSettings(defaults: PersistedLabSettingsV1): Persist
       if (p.graphicsQuality === 'performance' || p.graphicsQuality === 'balanced' || p.graphicsQuality === 'high') {
         result.practice.graphicsQuality = p.graphicsQuality;
       }
-      if (p.mapTheme === 'day' || p.mapTheme === 'night') {
+      if (p.mapTheme === 'day' || p.mapTheme === 'night' || p.mapTheme === 'neon') {
         result.practice.mapTheme = p.mapTheme;
       }
       if (p.gameMode === 'soccar' || p.gameMode === 'heatseeker' || p.gameMode === 'dropshot') {
@@ -465,6 +466,7 @@ export function loadPersistedSettings(defaults: PersistedLabSettingsV1): Persist
       if (typeof p.infiniteBoost === 'boolean') result.practice.infiniteBoost = p.infiniteBoost;
       if (typeof p.soundEnabled === 'boolean') result.practice.soundEnabled = p.soundEnabled;
       if (typeof p.showTelemetry === 'boolean') result.practice.showTelemetry = p.showTelemetry;
+      if (typeof p.lockToWindow === 'boolean') result.practice.lockToWindow = p.lockToWindow;
     }
   } catch {
     // Ignore corrupt or unavailable localStorage

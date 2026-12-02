@@ -113,6 +113,13 @@ export class OnlineModal {
     return this.prefs.name;
   }
 
+  /** Use the signed-in account name if the player still has the random default name */
+  adoptAccountName(name: string): void {
+    if (/^Player\d{3}$/.test(this.prefs.name) && name.trim()) {
+      this.prefs.name = name.trim().slice(0, 16);
+    }
+  }
+
   get wsUrl(): string {
     return this.prefs.wsUrl;
   }

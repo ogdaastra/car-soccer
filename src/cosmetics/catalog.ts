@@ -1,0 +1,279 @@
+/**
+ * Cosmetics catalog: every item is an original design for this game.
+ * A loadout is one item id per slot; it's saved locally and (online) shared with other players.
+ */
+
+export type CosmeticSlot =
+  | 'boostTrail'
+  | 'goalExplosion'
+  | 'decal'
+  | 'finish'
+  | 'wheels'
+  | 'topper'
+  | 'engine'
+  | 'goalHorn';
+
+export interface CosmeticItem {
+  id: string;
+  name: string;
+  /** Short flavour line shown in the Garage */
+  blurb: string;
+  /** Swatch colour(s) for the Garage tile (CSS colours) */
+  swatch: string[];
+  /** Only unlocked for certain players (e.g. 'beta' = signed in during the beta) */
+  exclusive?: 'beta';
+}
+
+export interface SlotDef {
+  id: CosmeticSlot;
+  label: string;
+  items: CosmeticItem[];
+}
+
+// ---------- Boost trails ----------
+export interface BoostTrailStyle {
+  /** Flame shader colours: nozzle core -> mid body -> tail tip (0..1 rgb) */
+  core: [number, number, number];
+  mid: [number, number, number];
+  tail: [number, number, number];
+  /** Use the car's team colour for mid/tail instead */
+  teamTinted: boolean;
+  /** Particle style emitted behind the car */
+  particles: 'embers' | 'smoke' | 'pixels' | 'rings' | 'ribbon' | 'sparks' | 'bubbles';
+  /** Flame length multiplier */
+  length: number;
+}
+
+export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
+  standard: {
+    id: 'standard', name: 'Afterburner', blurb: 'Classic white-hot to amber rocket flame.',
+    swatch: ['#fff3c4', '#ff8a1e', '#c81e06'],
+    core: [1, 0.98, 0.9], mid: [1, 0.55, 0.1], tail: [0.85, 0.12, 0.03], teamTinted: false, particles: 'embers', length: 1,
+  },
+  plasma: {
+    id: 'plasma', name: 'Plasma Jet', blurb: 'Clean blue-white ion stream.',
+    swatch: ['#ffffff', '#7dd3fc', '#1d4ed8'],
+    core: [0.95, 0.98, 1], mid: [0.45, 0.8, 1], tail: [0.12, 0.25, 0.95], teamTinted: false, particles: 'sparks', length: 1.15,
+  },
+  ember: {
+    id: 'ember', name: 'Coal Burner', blurb: 'Smoky flame that sheds glowing embers.',
+    swatch: ['#ffd27a', '#f97316', '#3f3f46'],
+    core: [1, 0.85, 0.5], mid: [0.95, 0.4, 0.05], tail: [0.35, 0.08, 0.02], teamTinted: false, particles: 'smoke', length: 0.9,
+  },
+  pixel: {
+    id: 'pixel', name: '8-Bit Thrust', blurb: 'Chunky retro squares spill out the back.',
+    swatch: ['#a7f3d0', '#22c55e', '#065f46'],
+    core: [0.85, 1, 0.9], mid: [0.25, 0.9, 0.45], tail: [0.05, 0.45, 0.25], teamTinted: false, particles: 'pixels', length: 0.85,
+  },
+  ribbon: {
+    id: 'ribbon', name: 'Light Ribbon', blurb: 'A long glowing streak in your team colour.',
+    swatch: ['#ffffff', '#38bdf8', '#f97316'],
+    core: [1, 1, 1], mid: [1, 1, 1], tail: [1, 1, 1], teamTinted: true, particles: 'ribbon', length: 1.3,
+  },
+  shockwave: {
+    id: 'shockwave', name: 'Pulse Drive', blurb: 'Rings pulse out of the exhaust.',
+    swatch: ['#f5d0fe', '#c026d3', '#4c1d95'],
+    core: [1, 0.9, 1], mid: [0.85, 0.3, 0.95], tail: [0.35, 0.1, 0.6], teamTinted: false, particles: 'rings', length: 0.95,
+  },
+  toxic: {
+    id: 'toxic', name: 'Fizz', blurb: 'Bubbly lime-green chemical burn.',
+    swatch: ['#ecfccb', '#a3e635', '#3f6212'],
+    core: [0.95, 1, 0.8], mid: [0.65, 0.95, 0.2], tail: [0.25, 0.4, 0.05], teamTinted: false, particles: 'bubbles', length: 1,
+  },
+  prototype: {
+    id: 'prototype', name: 'Prototype', blurb: 'Beta exclusive. Cyan-to-magenta test-bench flame.', exclusive: 'beta',
+    swatch: ['#ffffff', '#22d3ee', '#d946ef'],
+    core: [1, 1, 1], mid: [0.2, 0.9, 1.0], tail: [0.85, 0.15, 0.95], teamTinted: false, particles: 'sparks', length: 1.25,
+  },
+  team: {
+    id: 'team', name: 'Team Spirit', blurb: 'Hot core fading into your team colour.',
+    swatch: ['#fff7ed', '#60a5fa', '#fb923c'],
+    core: [1, 0.97, 0.9], mid: [1, 1, 1], tail: [1, 1, 1], teamTinted: true, particles: 'embers', length: 1,
+  },
+};
+
+// ---------- Goal explosions ----------
+export type GoalExplosionKind = 'classic' | 'fireworks' | 'dome' | 'confetti' | 'lightning' | 'implode';
+export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosionKind }> = {
+  classic: { id: 'classic', kind: 'classic', name: 'Standard Blast', blurb: 'Team-coloured flash and sparks.', swatch: ['#fde68a', '#f97316'] },
+  fireworks: { id: 'fireworks', kind: 'fireworks', name: 'Finale', blurb: 'Rockets burst into a fireworks show.', swatch: ['#f472b6', '#facc15', '#60a5fa'] },
+  dome: { id: 'dome', kind: 'dome', name: 'Shock Dome', blurb: 'A crackling energy dome expands from the net.', swatch: ['#e0f2fe', '#38bdf8'] },
+  confetti: { id: 'confetti', kind: 'confetti', name: 'Party Cannon', blurb: 'Confetti everywhere.', swatch: ['#f43f5e', '#22c55e', '#eab308'] },
+  lightning: { id: 'lightning', kind: 'lightning', name: 'Thunderclap', blurb: 'Lightning bolts strike the goal.', swatch: ['#f8fafc', '#a78bfa'] },
+  implode: { id: 'implode', kind: 'implode', name: 'Singularity', blurb: 'Everything collapses into a black hole, then pops.', swatch: ['#0f172a', '#7c3aed'] },
+};
+
+// ---------- Decals ----------
+export type DecalPattern = 'none' | 'stripes' | 'flames' | 'number' | 'camo' | 'tiger' | 'checker' | 'circuit' | 'beta';
+export const DECALS: Record<string, CosmeticItem & { pattern: DecalPattern }> = {
+  none: { id: 'none', pattern: 'none', name: 'None', blurb: 'Clean paint.', swatch: ['#64748b'] },
+  stripes: { id: 'stripes', pattern: 'stripes', name: 'Racing Stripes', blurb: 'Twin stripes nose to tail.', swatch: ['#f8fafc', '#1e293b'] },
+  flames: { id: 'flames', pattern: 'flames', name: 'Hot Rod', blurb: 'Flames licking back from the nose.', swatch: ['#facc15', '#ef4444'] },
+  number: { id: 'number', pattern: 'number', name: 'Race Number', blurb: 'A big number roundel on each side.', swatch: ['#ffffff', '#111827'] },
+  camo: { id: 'camo', pattern: 'camo', name: 'Woodland', blurb: 'Splotchy camouflage.', swatch: ['#3f6212', '#78350f', '#1c1917'] },
+  tiger: { id: 'tiger', pattern: 'tiger', name: 'Prowler', blurb: 'Jagged tiger stripes.', swatch: ['#f59e0b', '#111827'] },
+  checker: { id: 'checker', pattern: 'checker', name: 'Finish Line', blurb: 'Checkered flag fade.', swatch: ['#ffffff', '#000000'] },
+  circuit: { id: 'circuit', pattern: 'circuit', name: 'Circuitry', blurb: 'Glowing circuit traces.', swatch: ['#0ea5e9', '#0f172a'] },
+  beta: { id: 'beta', pattern: 'beta', name: "Founder's Mark", blurb: 'Beta exclusive. Glowing gold chevrons and a beta badge.', swatch: ['#fde047', '#0f172a'], exclusive: 'beta' },
+};
+
+// ---------- Paint finishes ----------
+export type FinishKind = 'gloss' | 'matte' | 'pearl' | 'chrome' | 'carbon' | 'shift' | 'glow' | 'satin';
+export const FINISHES: Record<string, CosmeticItem & { kind: FinishKind }> = {
+  gloss: { id: 'gloss', kind: 'gloss', name: 'Clear Coat', blurb: 'Deep glossy metallic.', swatch: ['#3b82f6', '#dbeafe'] },
+  matte: { id: 'matte', kind: 'matte', name: 'Matte', blurb: 'Flat, no reflections.', swatch: ['#334155'] },
+  satin: { id: 'satin', kind: 'satin', name: 'Satin', blurb: 'Soft low-sheen.', swatch: ['#475569', '#94a3b8'] },
+  pearl: { id: 'pearl', kind: 'pearl', name: 'Pearlescent', blurb: 'Iridescent sheen at glancing angles.', swatch: ['#f5f3ff', '#c4b5fd', '#a5f3fc'] },
+  chrome: { id: 'chrome', kind: 'chrome', name: 'Mirror Chrome', blurb: 'Tinted liquid metal.', swatch: ['#e2e8f0', '#64748b'] },
+  carbon: { id: 'carbon', kind: 'carbon', name: 'Carbon Weave', blurb: 'Woven carbon fibre under clear coat.', swatch: ['#1f2937', '#4b5563'] },
+  shift: { id: 'shift', kind: 'shift', name: 'Colour Shift', blurb: 'Changes hue as you turn.', swatch: ['#22d3ee', '#a855f7', '#f43f5e'] },
+  glow: { id: 'glow', kind: 'glow', name: 'Neon Edge', blurb: 'Glowing edges in your accent colour.', swatch: ['#0f172a', '#22d3ee'] },
+};
+
+// ---------- Wheels ----------
+export type WheelStyle = 'star5' | 'mesh' | 'turbine' | 'dish' | 'tri' | 'neon' | 'offroad';
+export const WHEELS: Record<string, CosmeticItem & { style: WheelStyle }> = {
+  star5: { id: 'star5', style: 'star5', name: 'Five Star', blurb: 'Classic five-spoke alloy.', swatch: ['#cbd5e1'] },
+  mesh: { id: 'mesh', style: 'mesh', name: 'Lattice', blurb: 'Fine cross-spoke mesh.', swatch: ['#e5e7eb', '#9ca3af'] },
+  turbine: { id: 'turbine', style: 'turbine', name: 'Turbofan', blurb: 'Curved fan blades.', swatch: ['#fbbf24', '#78350f'] },
+  dish: { id: 'dish', style: 'dish', name: 'Moon Disc', blurb: 'Smooth solid disc.', swatch: ['#f8fafc'] },
+  tri: { id: 'tri', style: 'tri', name: 'Tri-Blade', blurb: 'Three chunky blades.', swatch: ['#ef4444', '#111827'] },
+  neon: { id: 'neon', style: 'neon', name: 'Neon Rim', blurb: 'Glowing ring around the tyre.', swatch: ['#22d3ee', '#0f172a'] },
+  offroad: { id: 'offroad', style: 'offroad', name: 'Mud Plugger', blurb: 'Fat knobbly tyres, steel rims.', swatch: ['#57534e', '#a8a29e'] },
+};
+
+// ---------- Toppers / antennas ----------
+export type TopperKind = 'none' | 'antennaFlag' | 'antennaBall' | 'cone' | 'halo' | 'crown' | 'shark' | 'propeller';
+export const TOPPERS: Record<string, CosmeticItem & { kind: TopperKind }> = {
+  none: { id: 'none', kind: 'none', name: 'None', blurb: 'Nothing on top.', swatch: ['#64748b'] },
+  antennaFlag: { id: 'antennaFlag', kind: 'antennaFlag', name: 'Team Pennant', blurb: 'Whip antenna with a team flag.', swatch: ['#38bdf8', '#f97316'] },
+  antennaBall: { id: 'antennaBall', kind: 'antennaBall', name: 'Bobble Ball', blurb: 'Antenna with a bouncy ball on top.', swatch: ['#facc15'] },
+  cone: { id: 'cone', kind: 'cone', name: 'Traffic Cone', blurb: 'Safety first.', swatch: ['#f97316', '#ffffff'] },
+  halo: { id: 'halo', kind: 'halo', name: 'Halo', blurb: 'A floating golden ring.', swatch: ['#fde047'] },
+  crown: { id: 'crown', kind: 'crown', name: 'Crown', blurb: 'For the MVP.', swatch: ['#facc15', '#b45309'] },
+  shark: { id: 'shark', kind: 'shark', name: 'Shark Fin', blurb: 'Circling the pitch.', swatch: ['#64748b', '#cbd5e1'] },
+  propeller: { id: 'propeller', kind: 'propeller', name: 'Beanie Prop', blurb: 'Spins faster the faster you go.', swatch: ['#ef4444', '#3b82f6', '#facc15'] },
+};
+
+// ---------- Engine sounds ----------
+export type EngineVoice = 'v8' | 'electric' | 'turbo' | 'buzz' | 'jet' | 'silent';
+export const ENGINES: Record<string, CosmeticItem & { voice: EngineVoice }> = {
+  v8: { id: 'v8', voice: 'v8', name: 'Muscle', blurb: 'Deep rumbling growl.', swatch: ['#7f1d1d'] },
+  turbo: { id: 'turbo', voice: 'turbo', name: 'Turbo Four', blurb: 'Raspy with a turbo whistle.', swatch: ['#1d4ed8'] },
+  electric: { id: 'electric', voice: 'electric', name: 'Volt', blurb: 'Futuristic electric whine.', swatch: ['#22d3ee'] },
+  buzz: { id: 'buzz', voice: 'buzz', name: 'Kart', blurb: 'Buzzy little two-stroke.', swatch: ['#facc15'] },
+  jet: { id: 'jet', voice: 'jet', name: 'Jet Turbine', blurb: 'Spooling turbine roar.', swatch: ['#94a3b8'] },
+  silent: { id: 'silent', voice: 'silent', name: 'Stealth', blurb: 'No engine sound.', swatch: ['#0f172a'] },
+};
+
+// ---------- Goal horns ----------
+export type HornVoice = 'stadium' | 'airhorn' | 'synth' | 'bell' | 'choir' | 'retro';
+export const GOAL_HORNS: Record<string, CosmeticItem & { voice: HornVoice }> = {
+  stadium: { id: 'stadium', voice: 'stadium', name: 'Stadium Siren', blurb: 'Big arena horn.', swatch: ['#f97316'] },
+  airhorn: { id: 'airhorn', voice: 'airhorn', name: 'Air Horn', blurb: 'BWAAAP.', swatch: ['#ef4444'] },
+  synth: { id: 'synth', voice: 'synth', name: 'Synthwave', blurb: 'Rising synth arpeggio.', swatch: ['#a855f7'] },
+  bell: { id: 'bell', voice: 'bell', name: 'Victory Bells', blurb: 'Ringing chimes.', swatch: ['#facc15'] },
+  choir: { id: 'choir', voice: 'choir', name: 'Hallelujah', blurb: 'Angelic chord swell.', swatch: ['#f8fafc'] },
+  retro: { id: 'retro', voice: 'retro', name: 'Arcade', blurb: 'Chiptune fanfare.', swatch: ['#22c55e'] },
+};
+
+export const SLOTS: SlotDef[] = [
+  { id: 'boostTrail', label: 'Boost', items: Object.values(BOOST_TRAILS) },
+  { id: 'goalExplosion', label: 'Goal Explosion', items: Object.values(GOAL_EXPLOSIONS) },
+  { id: 'decal', label: 'Decal', items: Object.values(DECALS) },
+  { id: 'finish', label: 'Paint Finish', items: Object.values(FINISHES) },
+  { id: 'wheels', label: 'Wheels', items: Object.values(WHEELS) },
+  { id: 'topper', label: 'Topper', items: Object.values(TOPPERS) },
+  { id: 'engine', label: 'Engine Audio', items: Object.values(ENGINES) },
+  { id: 'goalHorn', label: 'Goal Horn', items: Object.values(GOAL_HORNS) },
+];
+
+export type Loadout = Record<CosmeticSlot, string>;
+
+export const DEFAULT_LOADOUT: Loadout = {
+  boostTrail: 'standard',
+  goalExplosion: 'classic',
+  decal: 'none',
+  finish: 'gloss',
+  wheels: 'star5',
+  topper: 'none',
+  engine: 'v8',
+  goalHorn: 'stadium',
+};
+
+const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
+  boostTrail: BOOST_TRAILS,
+  goalExplosion: GOAL_EXPLOSIONS,
+  decal: DECALS,
+  finish: FINISHES,
+  wheels: WHEELS,
+  topper: TOPPERS,
+  engine: ENGINES,
+  goalHorn: GOAL_HORNS,
+};
+
+/** Look up any item by slot + id */
+export function findItem(slot: CosmeticSlot, id: string): CosmeticItem | undefined {
+  return (SLOT_TABLES[slot] as Record<string, CosmeticItem>)[id];
+}
+
+/** Swap any exclusive items the player hasn't unlocked back to the defaults. */
+export function enforceUnlocks(l: Loadout, hasBeta: boolean): Loadout {
+  const out = { ...l };
+  for (const slot of Object.keys(DEFAULT_LOADOUT) as CosmeticSlot[]) {
+    const item = findItem(slot, out[slot]);
+    if (item?.exclusive === 'beta' && !hasBeta) out[slot] = DEFAULT_LOADOUT[slot];
+  }
+  return out;
+}
+
+/** Returns a loadout where every slot holds a known item id (unknown/missing -> default). */
+export function sanitizeLoadout(raw: unknown): Loadout {
+  const out: Loadout = { ...DEFAULT_LOADOUT };
+  if (!raw || typeof raw !== 'object') return out;
+  const r = raw as Record<string, unknown>;
+  for (const slot of Object.keys(DEFAULT_LOADOUT) as CosmeticSlot[]) {
+    const v = r[slot];
+    if (typeof v === 'string' && Object.prototype.hasOwnProperty.call(SLOT_TABLES[slot], v)) out[slot] = v;
+  }
+  return out;
+}
+
+const LOADOUT_KEY = 'rl_physics_lab_loadout_v1';
+
+export function loadLoadout(): Loadout {
+  try {
+    const raw = window.localStorage.getItem(LOADOUT_KEY);
+    return sanitizeLoadout(raw ? JSON.parse(raw) : null);
+  } catch {
+    return { ...DEFAULT_LOADOUT };
+  }
+}
+
+export function saveLoadout(l: Loadout): void {
+  try {
+    window.localStorage.setItem(LOADOUT_KEY, JSON.stringify(l));
+  } catch {
+    /* storage blocked: loadout just won't persist */
+  }
+}
+
+/** Compact wire form for online play: 8 slot ids joined, e.g. "plasma|fireworks|...". */
+export function encodeLoadout(l: Loadout): string {
+  return (Object.keys(DEFAULT_LOADOUT) as CosmeticSlot[]).map((s) => l[s]).join('|');
+}
+
+export function decodeLoadout(s: unknown): Loadout {
+  if (typeof s !== 'string') return { ...DEFAULT_LOADOUT };
+  const parts = s.split('|');
+  const obj: Record<string, string> = {};
+  (Object.keys(DEFAULT_LOADOUT) as CosmeticSlot[]).forEach((slot, i) => {
+    obj[slot] = parts[i] ?? '';
+  });
+  return sanitizeLoadout(obj);
+}
+
+export const TEAM_RGB: Record<0 | 1, [number, number, number]> = {
+  0: [0.22, 0.55, 1.0],
+  1: [1.0, 0.5, 0.12],
+};

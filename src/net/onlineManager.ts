@@ -3,6 +3,7 @@ import type { DataConnection, PeerOptions } from 'peerjs';
 import { GameModeId } from '../physics/constants';
 import { CarControlsInput, RocketSimClient, SimSnapshot } from '../physics/simClient';
 import { MatchHostEngine } from './matchHost';
+import { BOT_NAMES, BotBrain, BotDifficulty, BotWorldView } from '../bots/botBrain';
 import {
   AzurePublicRoom,
   ChatMessagePayload,
@@ -37,6 +38,7 @@ export interface LocalPlayerProfile {
   dodgeDeadzone: number;
   steerSens: number;
   aerialSens: number;
+  cosmetics?: string;
 }
 
 export interface BackendCapabilities {
@@ -105,6 +107,12 @@ function toUint8Array(data: unknown): Uint8Array | null {
 
 export class OnlineManager {
   public mode: OnlineMode = 'offline';
+  /** Offline match against AI bots (runs the normal match host with no networking) */
+  public isBotMatch = false;
+  private botBrains: BotBrain[] = [];
+  private botKickoffT = 0;
+  private botPrevPhase = '';
+  private readonly botWorld: BotWorldView = { ballPosRL: [0, 0, 0], ballVelRL: [0, 0, 0], cars: [], isKickoff: true };
   public roomState: RoomStatePayload | null = null;
   public queueStatus: QueueStatusPayload | null = null;
   public pingMs = 0;
@@ -323,6 +331,19 @@ export class OnlineManager {
     }
   }
 
+  /**
+   * True when /api/signal isn't usable on this host: missing (404/405), unreachable (0), or the Azure
+   * managed Functions backend is down / not deployed (5xx "Backend call failure").
+   */
+  private static signalBackendMissing(resp: { status: number; data: unknown }): boolean {
+    if (resp.status === 0 || resp.status === 404 || resp.status === 405) return true;
+    if (resp.status >= 500) {
+      const d = resp.data as { ok?: boolean } | null;
+      return !d || d.ok === undefined;
+    }
+    return false;
+  }
+
   private async postAzureSignal<T = Record<string, unknown>>(
     payload: Record<string, unknown>,
     keepalive = false
@@ -383,9 +404,14 @@ export class OnlineManager {
     if (gen !== this.sessionGen) return;
 
     if (!resp.httpOk || !resp.data?.ok || !resp.data.roomCode || !resp.data.peerId || !resp.data.hostToken) {
-      if (!forceRelay && (resp.status === 404 || resp.status === 405 || resp.status === 0)) {
-        this.setStatus('Azure /api/signal not found on this host — falling back to PeerJS...');
-        this.createP2PRoom(format, profile, undefined, gameMode);
+      if (OnlineManager.signalBackendMissing(resp)) {
+        if (!forceRelay) {
+          this.setStatus('Azure room service unavailable — creating a direct peer-to-peer room instead...');
+          this.createP2PRoom(format, profile, undefined, gameMode);
+          return;
+        }
+        this.mode = 'offline';
+        this.setStatus('Azure HTTPS relay is unavailable right now. Switch the connection setting to Auto to play peer-to-peer.', true);
         return;
       }
       this.mode = 'offline';
@@ -479,9 +505,14 @@ export class OnlineManager {
     if (gen !== this.sessionGen) return;
 
     if (!resp.httpOk || !resp.data?.ok || !resp.data.peerId || !resp.data.hostId) {
-      if (!forceRelay && resp.data === null && (resp.status === 404 || resp.status === 405 || resp.status === 0)) {
-        this.setStatus('Azure /api/signal not found on this host — falling back to PeerJS...');
-        this.joinP2PRoom(code, profile);
+      if (OnlineManager.signalBackendMissing(resp)) {
+        if (!forceRelay) {
+          this.setStatus('Azure room service unavailable — joining the room peer-to-peer instead...');
+          this.joinP2PRoom(code, profile);
+          return;
+        }
+        this.mode = 'offline';
+        this.setStatus('Azure HTTPS relay is unavailable right now. Switch the connection setting to Auto to play peer-to-peer.', true);
         return;
       }
       this.mode = 'offline';
@@ -1972,6 +2003,87 @@ export class OnlineManager {
     }
   }
 
+  /**
+   * Starts an offline match against bots. Reuses the authoritative match host (kickoff countdown,
+   * scoring, goal replays, overtime, post-match) with no network transport.
+   */
+  startBotMatch(
+    format: MatchFormat,
+    gameMode: GameModeId,
+    profile: LocalPlayerProfile,
+    difficulty: BotDifficulty,
+    loadoutCode?: string
+  ): void {
+    this.teardownConnections();
+    this.mode = 'p2p_host';
+    this.isBotMatch = true;
+    const localId = 'local-player';
+    const engine = new MatchHostEngine(this.sim, 'BOTS', 'p2p', localId, {
+      onRoomStateChanged: () => this.broadcastP2PRoomState(),
+      onGoalEvent: (ev) => this.cb.onGoalEvent(ev),
+      onDemoEvent: (ev) => this.cb.onDemoEvent(ev),
+      onChatMessage: (msg) => this.cb.onChatMessage?.(msg),
+    });
+    engine.setFormat(format);
+    engine.setGameMode(gameMode);
+    engine.addPlayer(localId, sanitizePlayerName(profile.name), profile.bodyIndex, profile.paintIndex,
+      profile.dodgeDeadzone, profile.steerSens, profile.aerialSens, true);
+    if (loadoutCode) engine.updatePlayerProfile(localId, { cosmetics: loadoutCode });
+    const perTeam = format === '3v3' ? 3 : format === '2v2' ? 2 : 1;
+    const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
+    for (let i = 0; i < perTeam * 2 - 1; i++) {
+      engine.addPlayer(`bot-${i}`, names[i % names.length], [0, 1, 2, 3, 4, 5, 6][Math.floor(Math.random() * 7)], 1);
+    }
+    this.hostEngine = engine;
+    engine.startMatch();
+    this.botBrains = engine.players
+      .filter((p) => p.id.startsWith('bot-') && p.slot >= 0)
+      .map((p) => new BotBrain(p.slot, p.team, difficulty));
+    this.botKickoffT = 0;
+    this.broadcastP2PRoomState();
+    this.setStatus(`Offline ${format} vs bots (${difficulty})`);
+  }
+
+  /** Feed every bot a fresh view of the world and apply its controls (called before each host step). */
+  private driveBots(realDt: number): void {
+    const engine = this.hostEngine;
+    if (!engine || !this.isBotMatch || this.botBrains.length === 0) return;
+    const phase = engine.phase;
+    if (phase === 'countdown' && this.botPrevPhase !== 'countdown') {
+      this.botKickoffT = 0;
+      for (const b of this.botBrains) b.reset();
+    }
+    this.botPrevPhase = phase;
+    if (phase === 'playing') this.botKickoffT += realDt;
+    const st = this.sim.state;
+    const w = this.botWorld;
+    w.ballPosRL = st.ballPosRL;
+    w.ballVelRL = st.ballVelRL;
+    w.cars = st.cars.slice(0, st.carCount);
+    w.isKickoff = phase === 'countdown' || this.botKickoffT < 2.2;
+    for (const brain of this.botBrains) {
+      const c = brain.update(w, Math.max(realDt, 1 / 240));
+      const p = engine.players.find((x) => x.slot === brain.slot);
+      if (!p) continue;
+      engine.applyPlayerInput(p.id, {
+        seq: 0,
+        throttle: c.throttle,
+        steer: c.steer,
+        pitch: c.pitch,
+        yaw: c.yaw,
+        roll: c.roll,
+        jump: c.jump,
+        boost: c.boost,
+        handbrake: c.handbrake,
+        airPitchSafety: false,
+      });
+    }
+  }
+
+  setBotDifficulty(d: BotDifficulty): void {
+    for (const b of this.botBrains) b.setDifficulty(d);
+  }
+
   rematch(): void {
     if (this.mode === 'p2p_host' && this.hostEngine) {
       this.hostEngine.startMatch();
@@ -2020,6 +2132,7 @@ export class OnlineManager {
       handbrake: localControls.handbrake,
       airPitchSafety,
     });
+    if (this.isBotMatch) this.driveBots(realDt > 0 ? realDt : steps / 120);
     this.hostEngine.stepFixedTicks(steps, realDt);
 
     const hasGuests = this.azureGuests.size > 0 || this.guestChannels.size > 0;
@@ -2110,6 +2223,8 @@ export class OnlineManager {
 
   private teardownConnections(): void {
     this.sessionGen++;
+    this.isBotMatch = false;
+    this.botBrains = [];
     this.stopPingLoop();
 
     // Notify Azure signaling server cleanly so room/peer disappears immediately

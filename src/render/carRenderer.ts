@@ -3,6 +3,15 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CAR_BODIES, CAR_PAINT_PRESETS, CarBodySpec, CarPaintPreset } from '../physics/constants';
 import { MultiCarState, SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 import { FennecTemplate, getFennecTemplateSync, loadFennecTemplate } from './fennecAsset';
+import { BOOST_TRAILS, BoostTrailStyle, DEFAULT_LOADOUT, Loadout, TEAM_RGB } from '../cosmetics/catalog';
+import {
+  TopperRig,
+  buildTopper,
+  buildWheelLook,
+  createPaintMaterial,
+  disposeTopper,
+  fitPaintMaterialToGeometry,
+} from '../cosmetics/carCosmetics';
 
 function mergeCarGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
   if (geos.length === 0) return null;
@@ -68,6 +77,41 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(canvas);
 }
 
+let tireTreadTex: THREE.CanvasTexture | null = null;
+/** Shared procedural rubber tread texture (chevron blocks around the barrel, smooth sidewalls). */
+function getTireTreadTexture(): THREE.CanvasTexture {
+  if (tireTreadTex) return tireTreadTex;
+  const w = 256;
+  const h = 64;
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#9aa0a8';
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = '#5b6068';
+  const blocks = 24;
+  for (let i = 0; i < blocks; i++) {
+    const x = (i / blocks) * w;
+    const bw = w / blocks;
+    // Offset chevron tread blocks, separated by dark grooves
+    g.beginPath();
+    g.moveTo(x + bw * 0.15, h * 0.12);
+    g.lineTo(x + bw * 0.55, h * 0.5);
+    g.lineTo(x + bw * 0.15, h * 0.88);
+    g.lineTo(x + bw * 0.42, h * 0.88);
+    g.lineTo(x + bw * 0.82, h * 0.5);
+    g.lineTo(x + bw * 0.42, h * 0.12);
+    g.closePath();
+    g.fill();
+  }
+  tireTreadTex = new THREE.CanvasTexture(cv);
+  tireTreadTex.colorSpace = THREE.SRGBColorSpace;
+  tireTreadTex.wrapS = THREE.RepeatWrapping;
+  tireTreadTex.wrapT = THREE.ClampToEdgeWrapping;
+  return tireTreadTex;
+}
+
 export class CarRenderer {
   public readonly group = new THREE.Group();
   public readonly debugGroup = new THREE.Group();
@@ -80,6 +124,27 @@ export class CarRenderer {
   private boostFlameL!: THREE.Mesh;
   private boostFlameR!: THREE.Mesh;
   private boostAnimTime = 0;
+  private readonly flameUniforms = {
+    uTime: { value: 0 },
+    uCore: { value: new THREE.Vector3(1, 0.98, 0.9) },
+    uMid: { value: new THREE.Vector3(1, 0.55, 0.1) },
+    uTail: { value: new THREE.Vector3(0.85, 0.12, 0.03) },
+  };
+  private loadout: Loadout = { ...DEFAULT_LOADOUT };
+  private team: 0 | 1 = 0;
+  private topperRig: TopperRig | null = null;
+  private topperAnchor = new THREE.Vector3(0, 40, 0);
+  private topperSway = 0;
+  private topperSwayVel = 0;
+  private prevFwdSpeed = 0;
+  private animClock = 0;
+  /** Active boost trail look (read by VFXManager for particle style) */
+  public boostTrail: BoostTrailStyle = BOOST_TRAILS.standard;
+  /** Garage preview: show the boost flame even when not boosting */
+  public forceBoostVisual = false;
+  public get teamIndex(): 0 | 1 {
+    return this.team;
+  }
   private frontVisualRadius = 15.8;
   private backVisualRadius = 18.4;
   private frontVisualTrackX = 25.9;
@@ -211,35 +276,86 @@ export class CarRenderer {
   }
 
   private buildBoostFlames(): void {
-    // Sleek tapered RL rocket-jet plume: orange outer sheath + hot golden-white inner diamond core
-    const outerGeo = new THREE.ConeGeometry(7.2, 54, 10);
+    // Layered rocket plume (original design): white-hot nozzle core -> amber body -> red tapering tail,
+    // with scrolling shader turbulence so the flame flickers instead of reading as a solid cone, plus an
+    // additive nozzle glow disc.
+    const makeFlameMat = (inner: boolean) =>
+      new THREE.ShaderMaterial({
+        uniforms: this.flameUniforms,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }`,
+        fragmentShader: `
+          uniform float uTime;
+          uniform vec3 uCore;
+          uniform vec3 uMid;
+          uniform vec3 uTail;
+          varying vec2 vUv;
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float noise(vec2 p) {
+            vec2 i = floor(p); vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+                       mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+          }
+          void main() {
+            float t = vUv.y;                       // 0 at nozzle, 1 at tail tip
+            float n = noise(vec2(vUv.x * 9.0, t * 6.0 - uTime * ${inner ? '38.0' : '26.0'}));
+            n = 0.55 + 0.45 * n;
+            float body = pow(1.0 - t, ${inner ? '2.2' : '1.35'});
+            float alpha = body * n;
+            ${
+              inner
+                ? 'vec3 col = mix(uCore, mix(uCore, uMid, 0.5), t);'
+                : 'vec3 col = mix(mix(uCore, uMid, 0.55), uMid, smoothstep(0.0, 0.45, t));\n            col = mix(col, uTail, smoothstep(0.5, 1.0, t));'
+            }
+            gl_FragColor = vec4(col * ${inner ? '1.35' : '1.1'}, clamp(alpha, 0.0, 1.0));
+          }`,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+
+    // Long plume: ~1.6x the earlier flame so the trail reads clearly from the chase camera
+    const outerGeo = new THREE.ConeGeometry(8.8, 120, 14, 8, true);
     outerGeo.rotateX(Math.PI / 2);
-    outerGeo.translate(0, 0, 27);
-
-    const innerGeo = new THREE.ConeGeometry(3.8, 34, 8);
+    outerGeo.translate(0, 0, 60);
+    const innerGeo = new THREE.ConeGeometry(4.6, 64, 10, 6, true);
     innerGeo.rotateX(Math.PI / 2);
-    innerGeo.translate(0, 0, 17);
+    innerGeo.translate(0, 0, 32);
+    const outerMat = makeFlameMat(false);
+    const innerMat = makeFlameMat(true);
 
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: 0xff6d00,
-      transparent: true,
-      opacity: 0.78,
+    // Nozzle glow disc
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = glowCanvas.height = 64;
+    const g = glowCanvas.getContext('2d')!;
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, 'rgba(255,250,235,1)');
+    grad.addColorStop(0.35, 'rgba(255,190,90,0.75)');
+    grad.addColorStop(1, 'rgba(255,90,10,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    const glowMat = new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(glowCanvas),
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-    });
-    const innerMat = new THREE.MeshBasicMaterial({
-      color: 0xfff8d6,
       transparent: true,
-      opacity: 0.94,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
     });
 
     const makeFlame = () => {
       const m = new THREE.Mesh(outerGeo, outerMat);
       const core = new THREE.Mesh(innerGeo, innerMat);
-      m.add(core);
+      const glow = new THREE.Sprite(glowMat);
+      glow.scale.set(26, 26, 1);
+      glow.position.z = 2;
+      m.add(core, glow);
       m.visible = false;
+      m.renderOrder = 3;
       return m;
     };
 
@@ -306,6 +422,49 @@ export class CarRenderer {
     }
   }
 
+  /** Apply a cosmetic loadout (rebuilds the body only when a visual slot actually changed). */
+  public setLoadout(loadout: Loadout, team: 0 | 1): void {
+    const prev = this.loadout;
+    const visualChanged =
+      team !== this.team ||
+      prev.decal !== loadout.decal ||
+      prev.finish !== loadout.finish ||
+      prev.wheels !== loadout.wheels ||
+      prev.topper !== loadout.topper;
+    this.loadout = { ...loadout };
+    this.team = team;
+    this.applyBoostTrail();
+    if (visualChanged && this.currentBodyIndex >= 0) {
+      const body = this.currentBodyIndex;
+      this.currentBodyIndex = -1;
+      this.rebuildBody(body);
+    }
+  }
+
+  public getLoadout(): Loadout {
+    return this.loadout;
+  }
+
+  private applyBoostTrail(): void {
+    const t = BOOST_TRAILS[this.loadout.boostTrail] ?? BOOST_TRAILS.standard;
+    this.boostTrail = t;
+    const tc = TEAM_RGB[this.team];
+    const u = this.flameUniforms;
+    u.uCore.value.set(...t.core);
+    if (t.teamTinted) {
+      u.uMid.value.set(tc[0] * 0.6 + 0.4, tc[1] * 0.6 + 0.4, tc[2] * 0.6 + 0.4);
+      u.uTail.value.set(tc[0] * 0.8, tc[1] * 0.8, tc[2] * 0.8);
+    } else {
+      u.uMid.value.set(...t.mid);
+      u.uTail.value.set(...t.tail);
+    }
+    const len = t.length;
+    if (this.boostFlameL) {
+      this.boostFlameL.userData.trailLen = len;
+      this.boostFlameR.userData.trailLen = len;
+    }
+  }
+
   public setPaintPreset(paintIndex: number): void {
     if (paintIndex === this.currentPaintIndex) return;
     this.currentPaintIndex = paintIndex;
@@ -318,6 +477,8 @@ export class CarRenderer {
     if (bodyIndex === this.currentBodyIndex) return;
     this.currentBodyIndex = bodyIndex;
 
+    disposeTopper(this.topperRig);
+    this.topperRig = null;
     // Dispose previous body geometries cleanly (never dispose shared cached GLB buffers!)
     this.bodyMeshGroup.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -365,12 +526,17 @@ export class CarRenderer {
     const halfH = hgt * 0.5;
 
     // Balanced glossy automotive PBR materials (crisp specular highlights without plastic/chrome blowout in Day or Night)
-    const paintMat = new THREE.MeshStandardMaterial({
-      color: paint.primary,
-      roughness: 0.22,
-      metalness: 0.44,
+    // Cosmetic paint: finish (gloss/matte/pearl/chrome/carbon/shift/neon) + projected decal
+    const paintMat = createPaintMaterial({
+      primary: paint.primary,
+      secondary: paint.secondary,
+      accent: paint.accent,
+      finishId: this.loadout.finish,
+      decalId: this.loadout.decal,
       envMap: this.envMap,
-      envMapIntensity: 0.92,
+      boundsMin: new THREE.Vector3(-42, 0, -65),
+      boundsSize: new THREE.Vector3(84, 50, 130),
+      objOffset: new THREE.Vector3(),
     });
     const secondaryMat = new THREE.MeshStandardMaterial({
       color: paint.secondary,
@@ -406,7 +572,12 @@ export class CarRenderer {
 
     // Lightweight non-IBL materials for matte trim & self-lit accents
     const carbonMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-    const tireMat = new THREE.MeshLambertMaterial({ color: 0x242c36 });
+    const tireMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2f36,
+      map: getTireTreadTexture(),
+      roughness: 0.92,
+      metalness: 0.0,
+    });
     const armMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
     const accentGlowMat = new THREE.MeshBasicMaterial({ color: paint.accent });
     const headlightMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
@@ -954,6 +1125,9 @@ export class CarRenderer {
       chassisGroup.add(m);
     };
     addChassisBatch(paintGeos, paintMat, true);
+    const paintMesh = chassisGroup.children[chassisGroup.children.length - 1] as THREE.Mesh | undefined;
+    if (paintMesh) fitPaintMaterialToGeometry(paintMat, paintMesh.geometry, c);
+    this.topperAnchor.set(c.x, c.y + cabin.roofY + 0.8, c.z + (cabin.roofFrontZ + cabin.roofRearZ) * 0.5);
     addChassisBatch(secondaryGeos, secondaryMat, true);
     addChassisBatch(carbonGeos, carbonMat, false);
     addChassisBatch(chromeGeos, chromeMat, false);
@@ -964,6 +1138,7 @@ export class CarRenderer {
     addChassisBatch(pilotGeos, pilotMat, false);
 
     this.bodyMeshGroup.add(chassisGroup);
+    this.attachTopper();
 
     // Exhaust anchors for boost flames & particles
     this.exhaustLocalLeft.set(c.x - exhaustSpacing, c.y + exhaustY, c.z + exhaustZ + 3.2);
@@ -1013,28 +1188,22 @@ export class CarRenderer {
       dish.rotateZ(Math.PI / 2);
       tireParts.push(dish);
 
-      const rimParts: THREE.BufferGeometry[] = [];
-      // Outer metallic lip + deep concave 5-spoke star alloy + center lug cap
-      const rimBarrel = new THREE.CylinderGeometry(rad * 0.67, rad * 0.67, wheelW + 0.5, 16);
-      rimBarrel.rotateZ(Math.PI / 2);
-      rimParts.push(rimBarrel);
-      for (let s = 0; s < 5; s++) {
-        const spoke = new THREE.BoxGeometry(wheelW + 1.4, rad * 1.18, 2.8);
-        spoke.rotateX((s * Math.PI) / 5);
-        rimParts.push(spoke);
-      }
-      const hub = new THREE.CylinderGeometry(rad * 0.24, rad * 0.24, wheelW + 2.2, 10);
-      hub.rotateZ(Math.PI / 2);
-      rimParts.push(hub);
-
+      const look = buildWheelLook(this.loadout.wheels, rad, wheelW);
+      tireParts.push(...look.tireExtraGeos);
+      const rimParts: THREE.BufferGeometry[] = look.rimGeos;
       return {
         tireGeo: mergeCarGeos(tireParts)!,
         rimGeo: mergeCarGeos(rimParts)!,
+        glowGeo: mergeCarGeos(look.glowGeos),
+        look,
       };
     };
 
     const frontGeos = buildWheelGeos(this.frontVisualRadius, frontWheelW);
     const backGeos = buildWheelGeos(this.backVisualRadius, backWheelW);
+    rimMat.metalness = frontGeos.look.rimMetalness;
+    rimMat.roughness = frontGeos.look.rimRoughness;
+    if (frontGeos.look.rimColorOverride !== null) rimMat.color.setHex(frontGeos.look.rimColorOverride);
 
     for (let i = 0; i < 4; i++) {
       const isFront = i < 2;
@@ -1048,6 +1217,7 @@ export class CarRenderer {
       tireMesh.castShadow = true;
       const rimMesh = new THREE.Mesh(geos.rimGeo, rimMat);
       spinGroup.add(tireMesh, rimMesh);
+      if (geos.glowGeo) spinGroup.add(new THREE.Mesh(geos.glowGeo, accentGlowMat));
       steerGroup.add(spinGroup);
 
       const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
@@ -1079,13 +1249,21 @@ export class CarRenderer {
     const c = new THREE.Vector3(oy, oz, -ox);
 
     // Authentic Fennec PBR materials: team-recolorable primary body & painted trim + full textured chassis & Alpha Goldstones!
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: paint.primary,
-      roughness: 0.24,
-      metalness: 0.48,
+    const bodyMat = createPaintMaterial({
+      primary: paint.primary,
+      secondary: paint.secondary,
+      accent: paint.accent,
+      finishId: this.loadout.finish,
+      decalId: this.loadout.decal,
       envMap: this.envMap,
-      envMapIntensity: 0.96,
+      boundsMin: new THREE.Vector3(-42, 0, -65),
+      boundsSize: new THREE.Vector3(84, 50, 130),
+      objOffset: new THREE.Vector3(),
     });
+    {
+      const box = fitPaintMaterialToGeometry(bodyMat, tpl.bodyGeo, new THREE.Vector3());
+      this.topperAnchor.set((box.min.x + box.max.x) * 0.5, box.max.y - 0.5, (box.min.z + box.max.z) * 0.5 + 6);
+    }
     const trimMat = new THREE.MeshStandardMaterial({
       color: paint.secondary,
       roughness: 0.46,
@@ -1150,6 +1328,7 @@ export class CarRenderer {
       makeSharedMesh(tpl.windowGeo, windowMat, false),
       makeSharedMesh(tpl.headlightsGeo, headlightsMat, false)
     );
+    this.attachTopper();
 
     // Exhaust anchors aligned dead-center to the Fennec's dual mid-rear rocket booster thrusters
     this.exhaustLocalLeft.set(-11.6, 6.1, 57.5);
@@ -1211,6 +1390,40 @@ export class CarRenderer {
     }
   }
 
+  private attachTopper(): void {
+    disposeTopper(this.topperRig);
+    const teamHex = this.team === 0 ? 0x2f80ff : 0xff7a1a;
+    this.topperRig = buildTopper(this.loadout.topper, teamHex);
+    if (!this.topperRig) return;
+    this.topperRig.root.position.copy(this.topperAnchor);
+    this.bodyMeshGroup.add(this.topperRig.root);
+    this.topperSway = 0;
+    this.topperSwayVel = 0;
+  }
+
+  /** Propeller spins with speed, antennas whip with acceleration, halo floats. */
+  private animateTopper(fwdSpeed: number, dt: number): void {
+    const rig = this.topperRig;
+    this.animClock += dt;
+    if (!rig || dt <= 0) {
+      this.prevFwdSpeed = fwdSpeed;
+      return;
+    }
+    if (rig.spinner) rig.spinner.rotation.y += (4 + Math.abs(fwdSpeed) / 60) * dt;
+    if (rig.floater) {
+      rig.floater.position.y = 13 + Math.sin(this.animClock * 2.2) * 1.4;
+      rig.floater.rotation.y += dt * 0.8;
+    }
+    if (rig.swayPivot) {
+      const accel = (fwdSpeed - this.prevFwdSpeed) / Math.max(dt, 1e-3);
+      // Damped spring: acceleration pushes the antenna back, it whips forward and settles
+      this.topperSwayVel += (-accel * 0.00035 - this.topperSway * 60 - this.topperSwayVel * 7) * dt;
+      this.topperSway = Math.max(-0.7, Math.min(0.7, this.topperSway + this.topperSwayVel * dt));
+      rig.swayPivot.rotation.x = this.topperSway + Math.min(Math.abs(fwdSpeed) / 2300, 1) * 0.35;
+    }
+    this.prevFwdSpeed = fwdSpeed;
+  }
+
   public setDebugVisible(visible: boolean): void {
     this.debugGroup.visible = visible;
     if (this.hitboxWireframe) {
@@ -1241,6 +1454,7 @@ export class CarRenderer {
     // Bottom of visual tire stays 1:1 locked to Bullet wheel contact point (no clipping, no floating!)
     const spec = CAR_BODIES[state.carBodyIndex] ?? CAR_BODIES[0];
     this.wheelSpinAngle += (state.forwardSpeedUU / Math.max(this.backVisualRadius, 12)) * dt;
+    this.animateTopper(state.forwardSpeedUU, dt);
 
     for (let i = 0; i < 4; i++) {
       const wMesh = this.wheelMeshes[i];
@@ -1288,18 +1502,21 @@ export class CarRenderer {
     }
 
     // Smooth harmonic dual boost jet flames
-    this.boostFlameL.visible = state.isBoosting;
-    this.boostFlameR.visible = state.isBoosting;
-    if (state.isBoosting) {
+    const flameOn = state.isBoosting || this.forceBoostVisual;
+    this.boostFlameL.visible = flameOn;
+    this.boostFlameR.visible = flameOn;
+    if (flameOn) {
       this.boostAnimTime += dt;
+      this.flameUniforms.uTime.value = this.boostAnimTime;
       const w1 = Math.sin(this.boostAnimTime * 54);
       const w2 = Math.cos(this.boostAnimTime * 89 + 1.1);
       const rL = 0.94 + w1 * 0.08 + w2 * 0.05;
       const rR = 0.94 - w1 * 0.08 + w2 * 0.05;
       const lenL = 1.02 + w1 * 0.16 + w2 * 0.10;
       const lenR = 1.02 - w1 * 0.14 + w2 * 0.12;
-      this.boostFlameL.scale.set(rL, rL, lenL);
-      this.boostFlameR.scale.set(rR, rR, lenR);
+      const tl = this.boostTrail.length;
+      this.boostFlameL.scale.set(rL, rL, lenL * tl);
+      this.boostFlameR.scale.set(rR, rR, lenR * tl);
     }
 
     // Deep, crisp grounded contact shadow directly under car when near turf
@@ -1387,6 +1604,7 @@ export class CarRenderer {
 
     const spec = CAR_BODIES[car.bodyIndex] ?? CAR_BODIES[0];
     this.wheelSpinAngle += (car.forwardSpeedUU / Math.max(this.backVisualRadius, 12)) * dt;
+    this.animateTopper(car.forwardSpeedUU, dt);
     for (let i = 0; i < 4; i++) {
       const wMesh = this.wheelMeshes[i];
       const wSpin = this.wheelSpins[i];
@@ -1416,12 +1634,14 @@ export class CarRenderer {
     this.boostFlameR.visible = car.isBoosting;
     if (car.isBoosting) {
       this.boostAnimTime += dt;
+      this.flameUniforms.uTime.value = this.boostAnimTime;
       const w1 = Math.sin(this.boostAnimTime * 54);
       const w2 = Math.cos(this.boostAnimTime * 89 + 1.1);
       const rL = 0.94 + w1 * 0.08 + w2 * 0.05;
       const rR = 0.94 - w1 * 0.08 + w2 * 0.05;
-      this.boostFlameL.scale.set(rL, rL, 1.02 + w1 * 0.16 + w2 * 0.10);
-      this.boostFlameR.scale.set(rR, rR, 1.02 - w1 * 0.14 + w2 * 0.12);
+      const tl = this.boostTrail.length;
+      this.boostFlameL.scale.set(rL, rL, (1.02 + w1 * 0.16 + w2 * 0.10) * tl);
+      this.boostFlameR.scale.set(rR, rR, (1.02 - w1 * 0.14 + w2 * 0.12) * tl);
     }
 
     const heightAboveFloor = Math.max(0, car.posRL[2] - 17);
