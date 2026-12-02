@@ -12,12 +12,14 @@
       "/*.css",
       "/*.png",
       "/*.svg",
-      "/*.ico"
+      "/*.ico",
+      "/*.glb"
     ]
   },
   "mimeTypes": {
     ".wasm": "application/wasm",
-    ".js": "application/javascript; charset=utf-8"
+    ".js": "application/javascript; charset=utf-8",
+    ".glb": "model/gltf-binary"
   },
   "routes": [
     {
