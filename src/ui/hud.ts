@@ -27,6 +27,7 @@ export interface HudCallbacks {
   onOpenOnline: () => void;
   onOpenGarage: () => void;
   onOpenPlay: () => void;
+  onOpenAccount: () => void;
   onRematch: () => void;
   onReturnLobby: () => void;
   onLeaveOnline: () => void;
@@ -229,6 +230,7 @@ export class HudController {
           <button class="hud-chip" id="btn-fp-theme" title="Toggle Daytime / Nighttime Stadium">Day</button>
           <button class="hud-chip" id="btn-fp-play" title="Matches vs bots & training packs (P)">Play</button>
           <button class="hud-chip" id="btn-fp-garage" title="Garage: boosts, decals, wheels & more (G)">Garage</button>
+          <button class="hud-chip" id="btn-fp-account" title="Account & beta rewards">Sign in</button>
           <button class="hud-chip hud-chip-online" id="btn-fp-online" title="Play Online 1v1 / 2v2 / 3v3">Online</button>
           <button class="hud-chip hud-chip-primary" id="btn-fp-settings" title="Physics Lab & Settings (Esc)"><kbd>Esc</kbd> Lab</button>
         </div>
@@ -400,6 +402,7 @@ export class HudController {
     this.onlineBtnEl.addEventListener('click', () => cb.onOpenOnline());
     this.root.querySelector('#btn-fp-garage')!.addEventListener('click', () => cb.onOpenGarage());
     this.root.querySelector('#btn-fp-play')!.addEventListener('click', () => cb.onOpenPlay());
+    this.root.querySelector('#btn-fp-account')!.addEventListener('click', () => cb.onOpenAccount());
     this.root.querySelector('#btn-fp-settings')!.addEventListener('click', () => cb.onToggleDrawer());
     this.camBadgeEl.addEventListener('click', () => cb.onToggleBallCam());
     this.boostModeBtnEl.addEventListener('click', () => cb.onToggleInfiniteBoost());
@@ -495,6 +498,13 @@ export class HudController {
     });
   }
 
+  setAccountLabel(label: string, isBeta: boolean): void {
+    const el = this.root.querySelector<HTMLButtonElement>('#btn-fp-account');
+    if (!el) return;
+    el.textContent = label;
+    el.classList.toggle('hud-chip-beta', isBeta);
+  }
+
   /** Floating "+12" / "+100" boost pickup indicator near the boost meter. */
   showBoostPickup(amount: number): void {
     const el = document.createElement('div');
@@ -505,8 +515,8 @@ export class HudController {
   }
 
   syncThemeButton(theme: MapLightingTheme): void {
-    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : 'Night';
-    this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : 'Nighttime'} (click to toggle)`;
+    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : theme === 'neon' ? 'Neon' : 'Night';
+    this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : theme === 'neon' ? 'Neon City' : 'Nighttime'} (click to cycle)`;
   }
 
   isChatInputFocused(): boolean {

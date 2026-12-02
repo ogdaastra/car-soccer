@@ -92,7 +92,7 @@ export interface CarBodySpec {
 }
 
 export type GameModeId = 'soccar' | 'heatseeker' | 'dropshot';
-export type MapLightingTheme = 'day' | 'night';
+export type MapLightingTheme = 'day' | 'night' | 'neon';
 
 export const GAME_MODE_LIST: Array<{
   id: GameModeId;

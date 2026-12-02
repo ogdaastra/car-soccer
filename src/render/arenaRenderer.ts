@@ -7,6 +7,7 @@ import {
   rlPosToThree,
 } from '../physics/simClient';
 import { GameModeId, MapLightingTheme, RL_CONST } from '../physics/constants';
+import { NeonSkyline } from './neonSkyline';
 
 /**
  * Normalizes and merges a batch of static geometries into a single draw call,
@@ -47,7 +48,7 @@ export function buildStadiumEnvironmentMap(
     uniforms: {
       topColor: { value: new THREE.Color(isDay ? 0x256be0 : 0x0a1a35) },
       midColor: { value: new THREE.Color(isDay ? 0x7bc2fa : 0x1e3c66) },
-      horizonColor: { value: new THREE.Color(isDay ? 0xeef8ff : 0x86a8cc) },
+      horizonColor: { value: new THREE.Color(isDay ? 0xeef8ff : theme === 'neon' ? 0xd06ad8 : 0x86a8cc) },
       groundColor: { value: new THREE.Color(isDay ? 0x2e7d4b : 0x163526) },
     },
     vertexShader: `
@@ -659,6 +660,8 @@ export class ArenaRenderer {
   private pylonHalos: THREE.Sprite[] = [];
   private pulseTime = 0;
   private currentTheme: MapLightingTheme = 'day';
+  /** Original neon city backdrop shown only in the 'neon' theme */
+  public readonly neonSkyline = new NeonSkyline();
   private currentMode: GameModeId = 'soccar';
 
   // Theme-controlled materials & sky shader uniforms (switched in O(1) without rebuilding!)
@@ -738,6 +741,8 @@ export class ArenaRenderer {
     const isDay = theme === 'day';
 
     this.applySkyTheme();
+    if (!this.neonSkyline.group.parent) this.group.add(this.neonSkyline.group);
+    this.neonSkyline.setVisible(theme === 'neon');
 
     // Pitch & opaque lower wall-pitch lip
     this.pitchMat.color.setHex(isDay ? 0xffffff : 0xddebe4);
@@ -766,6 +771,17 @@ export class ArenaRenderer {
       this.dsWallMat.opacity = isDay ? 0.58 : 0.74;
     }
     this.dsTileDirtyTheme = true;
+
+    if (theme === 'neon') {
+      // Neon city: magenta-tinted glass and cue lines over the night palette
+      this.wallMat.color.setHex(0xf2dcff);
+      this.ceilingMat.color.setHex(0xe9d5ff);
+      if (this.cueMat) this.cueMat.color.setHex(0xffc4ee);
+      this.lipMat.color.setHex(0xb39ad6);
+      this.concreteMat.color.setHex(0x150f26);
+      this.standTierMat.color.setHex(0x22163d);
+      this.steelMat.color.setHex(0x3a2a5c);
+    }
   }
 
   private applySkyTheme(): void {
@@ -779,6 +795,14 @@ export class ArenaRenderer {
       u.groundColor.value.setHex(0x4b6376);
       u.sunDir.value.set(-0.46, 0.54, -0.70).normalize();
       u.isDay.value = 1.0;
+    } else if (this.currentTheme === 'neon') {
+      u.zenithColor.value.setHex(0x07031a);
+      u.midSkyColor.value.setHex(0x2a0b4f);
+      u.horizonColor.value.setHex(0xff3d9a);
+      u.sunGlowColor.value.setHex(0x8b5cf6);
+      u.groundColor.value.setHex(0x0a0618);
+      u.sunDir.value.set(0.3, 0.12, 0.95).normalize();
+      u.isDay.value = 0.0;
     } else {
       u.zenithColor.value.setHex(0x071226);
       u.midSkyColor.value.setHex(0x132b4f);

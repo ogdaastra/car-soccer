@@ -27,8 +27,12 @@ import { SoundEngine } from './audio/soundEngine';
 import { Garage } from './ui/garage';
 import { PlayMenu } from './ui/playMenu';
 import { TrainingController } from './training/trainingController';
+import { AccountPanel } from './ui/accountPanel';
+import { fetchAccount } from './account/account';
+import { claimBeta } from './account/beta';
 import {
   ENGINES,
+  enforceUnlocks,
   GOAL_EXPLOSIONS,
   GOAL_HORNS,
   Loadout,
@@ -192,6 +196,10 @@ async function bootstrap(): Promise<void> {
   let garage: Garage | null = null;
   let playMenu: PlayMenu | null = null;
   let training: TrainingController | null = null;
+  let accountPanel: AccountPanel | null = null;
+  let hasBeta = false;
+  // Beta items stay locked until an account check proves the player earned them
+  loadout = enforceUnlocks(loadout, false);
   let garageOrbit = 0;
   let prevLocalBoost = -1;
   let lastCrowdOohAt = 0;
@@ -484,6 +492,16 @@ async function bootstrap(): Promise<void> {
       sunLight.intensity = 2.15;
       sunLight.position.set(-2800, 4400, -2400);
       renderer.toneMappingExposure = 1.06;
+    } else if (theme === 'neon') {
+      scene.background = new THREE.Color(0x0a0420);
+      scene.fog = new THREE.FogExp2(0x1a0b33, 0.000022);
+      hemiLight.color.setHex(0xc58bff);
+      hemiLight.groundColor.setHex(0x1b2d4a);
+      hemiLight.intensity = 1.2;
+      sunLight.color.setHex(0xffd6f5);
+      sunLight.intensity = 1.6;
+      sunLight.position.set(-2600, 3900, -2400);
+      renderer.toneMappingExposure = 1.16;
     } else {
       scene.background = new THREE.Color(0x0b1629);
       scene.fog = new THREE.FogExp2(0x0f203b, 0.000028);
@@ -561,6 +579,7 @@ async function bootstrap(): Promise<void> {
       hud.isChatInputFocused() ||
       !!garage?.isOpen ||
       !!playMenu?.isOpen ||
+      !!accountPanel?.isOpen ||
       !!training?.showingSummary;
     // Replays also lock driving, but (like RL) keep tracking held keys/buttons so a player can hold
     // boost/throttle through the replay + kickoff countdown and launch instantly at GO.
@@ -816,6 +835,10 @@ async function bootstrap(): Promise<void> {
       playMenu.setOpen(false);
       return;
     }
+    if (accountPanel?.isOpen) {
+      accountPanel.setOpen(false);
+      return;
+    }
     if (hud.isChatInputFocused()) {
       hud.closeChatInput();
       return;
@@ -855,12 +878,14 @@ async function bootstrap(): Promise<void> {
     onToggleBallCam: () => cameraController.toggleBallCam(),
     onToggleInfiniteBoost: () => setInfiniteBoostMode(!labState.infiniteBoost),
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
-    onToggleTheme: () => applyMapTheme(labState.mapTheme === 'day' ? 'night' : 'day'),
+    onToggleTheme: () =>
+      applyMapTheme(labState.mapTheme === 'day' ? 'night' : labState.mapTheme === 'night' ? 'neon' : 'day'),
     onOpenReplayTheater: openReplayTheater,
     onToggleDrawer: toggleDrawer,
     onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
     onOpenGarage: () => garage?.toggle(),
     onOpenPlay: () => playMenu?.setOpen(!playMenu.isOpen),
+    onOpenAccount: () => accountPanel?.setOpen(!accountPanel.isOpen),
     onRematch: () => online.rematch(),
     onReturnLobby: () => {
       online.returnToLobby();
@@ -1057,6 +1082,8 @@ async function bootstrap(): Promise<void> {
     },
     onPreviewHorn: (voice) => sound.playGoalHorn(voice),
     onPreviewEngine: () => sound.playJump(false),
+    isUnlocked: (item) => item.exclusive !== 'beta' || hasBeta,
+    onLockedClick: () => accountPanel?.setOpen(true),
     onOpenChange: (open) => {
       carRenderer.forceBoostVisual = false;
       vfxManager.previewBoost = false;
@@ -1108,6 +1135,31 @@ async function bootstrap(): Promise<void> {
     },
     onStartTraining: startTraining,
     onOpenChange: () => syncControlsLock(),
+  });
+
+  // ---------- Accounts (Azure Static Web Apps sign-in) + beta rewards ----------
+  accountPanel = new AccountPanel(document.body, {
+    onOpenChange: () => syncControlsLock(),
+    onOpenGarage: () => garage?.setOpen(true),
+  });
+  // Equipped beta items saved before the account check finishes
+  const savedLoadout = loadLoadout();
+  void fetchAccount().then((status) => {
+    hasBeta = claimBeta(status.account);
+    accountPanel?.setStatus(status, hasBeta);
+    if (status.account) {
+      hud.setAccountLabel(status.account.name, hasBeta);
+      onlineModal.adoptAccountName(status.account.name);
+    } else {
+      hud.setAccountLabel('Sign in', false);
+    }
+    // Restore beta items the player had equipped, if they own them
+    const restored = enforceUnlocks(savedLoadout, hasBeta);
+    if (JSON.stringify(restored) !== JSON.stringify(loadout)) {
+      applyLoadout(restored);
+      garage?.setLoadout(restored);
+    }
+    garage?.refresh();
   });
 
   window.addEventListener('keydown', (e) => {
@@ -1883,6 +1935,7 @@ async function bootstrap(): Promise<void> {
       } else {
         arenaRenderer.updateBoostPads(st.boostPads, worldDt);
       }
+      arenaRenderer.neonSkyline.update(rawDt);
       vfxManager.update(renderSt, carRenderer, worldDt);
 
       // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)

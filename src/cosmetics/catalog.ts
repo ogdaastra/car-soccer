@@ -20,6 +20,8 @@ export interface CosmeticItem {
   blurb: string;
   /** Swatch colour(s) for the Garage tile (CSS colours) */
   swatch: string[];
+  /** Only unlocked for certain players (e.g. 'beta' = signed in during the beta) */
+  exclusive?: 'beta';
 }
 
 export interface SlotDef {
@@ -78,6 +80,11 @@ export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
     swatch: ['#ecfccb', '#a3e635', '#3f6212'],
     core: [0.95, 1, 0.8], mid: [0.65, 0.95, 0.2], tail: [0.25, 0.4, 0.05], teamTinted: false, particles: 'bubbles', length: 1,
   },
+  prototype: {
+    id: 'prototype', name: 'Prototype', blurb: 'Beta exclusive. Cyan-to-magenta test-bench flame.', exclusive: 'beta',
+    swatch: ['#ffffff', '#22d3ee', '#d946ef'],
+    core: [1, 1, 1], mid: [0.2, 0.9, 1.0], tail: [0.85, 0.15, 0.95], teamTinted: false, particles: 'sparks', length: 1.25,
+  },
   team: {
     id: 'team', name: 'Team Spirit', blurb: 'Hot core fading into your team colour.',
     swatch: ['#fff7ed', '#60a5fa', '#fb923c'],
@@ -97,7 +104,7 @@ export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosio
 };
 
 // ---------- Decals ----------
-export type DecalPattern = 'none' | 'stripes' | 'flames' | 'number' | 'camo' | 'tiger' | 'checker' | 'circuit';
+export type DecalPattern = 'none' | 'stripes' | 'flames' | 'number' | 'camo' | 'tiger' | 'checker' | 'circuit' | 'beta';
 export const DECALS: Record<string, CosmeticItem & { pattern: DecalPattern }> = {
   none: { id: 'none', pattern: 'none', name: 'None', blurb: 'Clean paint.', swatch: ['#64748b'] },
   stripes: { id: 'stripes', pattern: 'stripes', name: 'Racing Stripes', blurb: 'Twin stripes nose to tail.', swatch: ['#f8fafc', '#1e293b'] },
@@ -107,6 +114,7 @@ export const DECALS: Record<string, CosmeticItem & { pattern: DecalPattern }> = 
   tiger: { id: 'tiger', pattern: 'tiger', name: 'Prowler', blurb: 'Jagged tiger stripes.', swatch: ['#f59e0b', '#111827'] },
   checker: { id: 'checker', pattern: 'checker', name: 'Finish Line', blurb: 'Checkered flag fade.', swatch: ['#ffffff', '#000000'] },
   circuit: { id: 'circuit', pattern: 'circuit', name: 'Circuitry', blurb: 'Glowing circuit traces.', swatch: ['#0ea5e9', '#0f172a'] },
+  beta: { id: 'beta', pattern: 'beta', name: "Founder's Mark", blurb: 'Beta exclusive. Glowing gold chevrons and a beta badge.', swatch: ['#fde047', '#0f172a'], exclusive: 'beta' },
 };
 
 // ---------- Paint finishes ----------
@@ -203,6 +211,21 @@ const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
   engine: ENGINES,
   goalHorn: GOAL_HORNS,
 };
+
+/** Look up any item by slot + id */
+export function findItem(slot: CosmeticSlot, id: string): CosmeticItem | undefined {
+  return (SLOT_TABLES[slot] as Record<string, CosmeticItem>)[id];
+}
+
+/** Swap any exclusive items the player hasn't unlocked back to the defaults. */
+export function enforceUnlocks(l: Loadout, hasBeta: boolean): Loadout {
+  const out = { ...l };
+  for (const slot of Object.keys(DEFAULT_LOADOUT) as CosmeticSlot[]) {
+    const item = findItem(slot, out[slot]);
+    if (item?.exclusive === 'beta' && !hasBeta) out[slot] = DEFAULT_LOADOUT[slot];
+  }
+  return out;
+}
 
 /** Returns a loadout where every slot holds a known item id (unknown/missing -> default). */
 export function sanitizeLoadout(raw: unknown): Loadout {

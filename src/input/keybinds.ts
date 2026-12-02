@@ -80,7 +80,7 @@ export interface PersistedLabSettingsV1 {
     carBodyIndex: number;
     carPaintIndex: number;
     graphicsQuality: GraphicsQuality;
-    mapTheme: 'day' | 'night';
+    mapTheme: 'day' | 'night' | 'neon';
     gameMode: 'soccar' | 'heatseeker' | 'dropshot';
     autoGoalReplay: boolean;
     infiniteBoost: boolean;
@@ -456,7 +456,7 @@ export function loadPersistedSettings(defaults: PersistedLabSettingsV1): Persist
       if (p.graphicsQuality === 'performance' || p.graphicsQuality === 'balanced' || p.graphicsQuality === 'high') {
         result.practice.graphicsQuality = p.graphicsQuality;
       }
-      if (p.mapTheme === 'day' || p.mapTheme === 'night') {
+      if (p.mapTheme === 'day' || p.mapTheme === 'night' || p.mapTheme === 'neon') {
         result.practice.mapTheme = p.mapTheme;
       }
       if (p.gameMode === 'soccar' || p.gameMode === 'heatseeker' || p.gameMode === 'dropshot') {

@@ -1,4 +1,4 @@
-import { CosmeticSlot, GOAL_EXPLOSIONS, GOAL_HORNS, Loadout, SLOTS } from '../cosmetics/catalog';
+import { CosmeticItem, CosmeticSlot, GOAL_EXPLOSIONS, GOAL_HORNS, Loadout, SLOTS, findItem } from '../cosmetics/catalog';
 import type { GoalExplosionKind, HornVoice } from '../cosmetics/catalog';
 
 export interface GarageCallbacks {
@@ -7,6 +7,10 @@ export interface GarageCallbacks {
   onPreviewHorn: (voice: HornVoice) => void;
   onPreviewEngine: () => void;
   onOpenChange: (open: boolean) => void;
+  /** Whether the player owns an exclusive item (beta rewards) */
+  isUnlocked: (item: CosmeticItem) => boolean;
+  /** Shown when a locked item is clicked */
+  onLockedClick: (item: CosmeticItem) => void;
 }
 
 /**
@@ -47,7 +51,22 @@ export class Garage {
     return this.loadout;
   }
 
+  /** Replace the loadout from outside (e.g. after unlocks change) and redraw */
+  setLoadout(l: Loadout): void {
+    this.loadout = { ...l };
+    if (this.isOpen) this.render();
+  }
+
+  refresh(): void {
+    if (this.isOpen) this.render();
+  }
+
   private equip(slot: CosmeticSlot, id: string): void {
+    const item = findItem(slot, id);
+    if (item && item.exclusive && !this.cb.isUnlocked(item)) {
+      this.cb.onLockedClick(item);
+      return;
+    }
     this.loadout = { ...this.loadout, [slot]: id };
     this.cb.onLoadoutChange(this.loadout);
     if (slot === 'goalExplosion') this.cb.onPreviewGoalExplosion(GOAL_EXPLOSIONS[id]?.kind ?? 'classic');
@@ -65,14 +84,16 @@ export class Garage {
     const items = slot.items
       .map((it) => {
         const equipped = this.loadout[slot.id] === it.id;
+        const locked = !!it.exclusive && !this.cb.isUnlocked(it);
         const sw = it.swatch.length > 1
           ? `linear-gradient(135deg, ${it.swatch.join(', ')})`
           : it.swatch[0];
-        return `<button class="garage-item ${equipped ? 'equipped' : ''}" data-item="${it.id}" aria-pressed="${equipped}">
+        return `<button class="garage-item ${equipped ? 'equipped' : ''} ${locked ? 'locked' : ''} ${it.exclusive ? 'exclusive' : ''}" data-item="${it.id}" aria-pressed="${equipped}" ${locked ? 'aria-disabled="true"' : ''}>
           <span class="garage-swatch" style="background:${sw}"></span>
           <span class="garage-item-name">${it.name}</span>
           <span class="garage-item-blurb">${it.blurb}</span>
           ${equipped ? '<span class="garage-equipped-tag">Equipped</span>' : ''}
+          ${it.exclusive ? `<span class="garage-beta-tag">${locked ? 'Locked · ' : ''}Beta</span>` : ''}
         </button>`;
       })
       .join('');

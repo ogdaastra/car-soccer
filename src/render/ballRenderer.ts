@@ -105,6 +105,9 @@ function createSoftShadowTex(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(canvas);
 }
 
+const HS_HOT_ORANGE = new THREE.Color(0xfff1d6);
+const HS_HOT_BLUE = new THREE.Color(0xe0f2ff);
+
 export class BallRenderer {
   public readonly ballMesh: THREE.Mesh;
   public readonly groundIndicator = new THREE.Group();
@@ -281,23 +284,29 @@ export class BallRenderer {
     const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
 
     // Mode-specific emissive & energy shell styling
-    if (state.gameMode === 'heatseeker' && state.hsTargetDir !== 0) {
+    if (state.gameMode === 'heatseeker') {
+      // Heatseeker: the ball takes the colour of the goal it is homing in on (orange net = +Y,
+      // blue net = -Y) and burns hotter toward white as its target speed climbs. Neutral white at kickoff.
+      const dir = state.hsTargetDir;
       const heatNorm = Math.max(0, Math.min(1, (state.hsTargetSpeed - 2900) / (4600 - 2900)));
-      // Iconic RL Heatseeker progression: Vivid Electric Purple -> Hot Neon Magenta -> Blazing White-Violet
-      if (heatNorm < 0.5) {
-        this.tmpColor.setHex(0xa855f7).lerp(new THREE.Color(0xec4899), heatNorm * 2);
+      if (dir > 0) {
+        this.tmpColor.setHex(0xff7a1a).lerp(HS_HOT_ORANGE, heatNorm * 0.55);
+      } else if (dir < 0) {
+        this.tmpColor.setHex(0x2f8bff).lerp(HS_HOT_BLUE, heatNorm * 0.55);
       } else {
-        this.tmpColor.setHex(0xec4899).lerp(new THREE.Color(0xfdf4ff), (heatNorm - 0.5) * 2);
+        this.tmpColor.setHex(0xe2e8f0);
       }
       this.ballMat.emissive.copy(this.tmpColor);
-      this.ballMat.emissiveIntensity = 1.65 + heatNorm * 1.55;
-      this.energyShell.visible = true;
-      this.energyShell.position.copy(this.tmpPos);
-      this.energyShell.rotation.set(this.animTime * (3.2 + heatNorm * 3.5), this.animTime * (4.1 + heatNorm * 3.2), 0);
-      const pulse = 1.02 + Math.sin(this.animTime * (16 + heatNorm * 14)) * 0.04;
-      this.energyShell.scale.setScalar(pulse * (1.0 + heatNorm * 0.1));
-      this.energyShellMat.color.copy(this.tmpColor);
-      this.energyShellMat.opacity = 0.42 + heatNorm * 0.36;
+      this.ballMat.emissiveIntensity = dir === 0 ? 1.0 : 2.2 + heatNorm * 2.2;
+      this.energyShell.visible = dir !== 0;
+      if (dir !== 0) {
+        this.energyShell.position.copy(this.tmpPos);
+        this.energyShell.rotation.set(this.animTime * (3.2 + heatNorm * 3.5), this.animTime * (4.1 + heatNorm * 3.2), 0);
+        const pulse = 1.02 + Math.sin(this.animTime * (16 + heatNorm * 14)) * 0.04;
+        this.energyShell.scale.setScalar(pulse * (1.0 + heatNorm * 0.1));
+        this.energyShellMat.color.copy(this.tmpColor);
+        this.energyShellMat.opacity = 0.42 + heatNorm * 0.36;
+      }
     } else if (state.gameMode === 'dropshot') {
       const dir = state.dsTargetDir;
       const charge = state.dsChargeLevel; // 1, 2, or 3
@@ -344,7 +353,7 @@ export class BallRenderer {
     if (state.gameMode === 'dropshot' && state.dsTargetDir !== 0) {
       outerMat.color.setHex(state.dsTargetDir > 0 ? 0x7dd3fc : 0xfdba74);
     } else if (state.gameMode === 'heatseeker' && state.hsTargetDir !== 0) {
-      outerMat.color.setHex(0xe879f9);
+      outerMat.color.setHex(state.hsTargetDir > 0 ? 0xfdba74 : 0x93c5fd);
     } else {
       outerMat.color.setHex(0xffffff);
     }

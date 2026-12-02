@@ -320,12 +320,13 @@ export class CarRenderer {
         side: THREE.DoubleSide,
       });
 
-    const outerGeo = new THREE.ConeGeometry(8.4, 74, 14, 6, true);
+    // Long plume: ~1.6x the earlier flame so the trail reads clearly from the chase camera
+    const outerGeo = new THREE.ConeGeometry(8.8, 120, 14, 8, true);
     outerGeo.rotateX(Math.PI / 2);
-    outerGeo.translate(0, 0, 37);
-    const innerGeo = new THREE.ConeGeometry(4.4, 40, 10, 4, true);
+    outerGeo.translate(0, 0, 60);
+    const innerGeo = new THREE.ConeGeometry(4.6, 64, 10, 6, true);
     innerGeo.rotateX(Math.PI / 2);
-    innerGeo.translate(0, 0, 20);
+    innerGeo.translate(0, 0, 32);
     const outerMat = makeFlameMat(false);
     const innerMat = makeFlameMat(true);
 

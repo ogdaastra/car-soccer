@@ -58,6 +58,8 @@ Plug in any standard controller — automatically detected with configurable Roc
 - **Garage (`G`)**: 8 cosmetic slots with original designs: boost trails (each has its own flame colours and particles), goal explosions, decals projected onto any body, paint finishes (clear coat, matte, satin, pearlescent, chrome, carbon, colour shift, neon edge), rim styles, toppers/antennas, synthesized engine voices and goal horns. Your loadout is saved on your device and shared with other players in online rooms.
 - **Matches vs bots (`P`)**: 1v1 / 2v2 / 3v3 in Soccar, Heatseeker or Dropshot at Rookie, Pro or All-Star skill. These run on the normal match host (countdown, goal replays, overtime, end screen with MVP and stats) with networking switched off.
 - **Training packs (`P`)**: Striker, Goalie and Aerial packs with a timer, success detection and a score at the end.
+- **Accounts**: on the Azure site, sign in with GitHub or Microsoft (Azure Static Web Apps built-in auth, no backend needed). Players who sign in before the beta ends (`BETA_ENDS_AT` in `src/account/beta.ts`), or who are listed in `BETA_TESTERS`, unlock the beta-only **Founder's Mark** decal and **Prototype** boost.
+- **Neon City theme**: an original night-time skyline of neon towers and billboards around the stadium (cycle Day → Night → Neon with the theme button).
 
 ## Development & Building
 

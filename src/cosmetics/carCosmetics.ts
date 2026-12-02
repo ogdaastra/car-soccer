@@ -17,6 +17,7 @@ const DECAL_COLORS: Record<DecalPattern, { a: number | 'accent' | 'teamLight'; b
   tiger: { a: 0x0b0f17, b: 0xf59e0b },
   checker: { a: 0xf8fafc, b: 0x0b0f17 },
   circuit: { a: 'accent', b: 0x0b1220, glowA: true },
+  beta: { a: 0xfacc15, b: 0x0b1220, glowA: true },
 };
 
 const decalTexCache = new Map<DecalPattern, THREE.CanvasTexture>();
@@ -209,6 +210,53 @@ function getDecalTexture(pattern: DecalPattern): THREE.CanvasTexture {
           }
         });
       }
+      break;
+    case 'beta':
+      // Founder's Mark: gold chevron arrows sweeping back + a round badge with a beta symbol
+      side(() => {
+        g.fillStyle = A;
+        for (let i = 0; i < 3; i++) {
+          const x = 40 + i * 52;
+          g.beginPath();
+          g.moveTo(x, 70);
+          g.lineTo(x + 34, 128);
+          g.lineTo(x, 186);
+          g.lineTo(x + 16, 186);
+          g.lineTo(x + 50, 128);
+          g.lineTo(x + 16, 70);
+          g.closePath();
+          g.fill();
+        }
+        g.beginPath();
+        g.arc(360, 128, 64, 0, Math.PI * 2);
+        g.lineWidth = 10;
+        g.strokeStyle = A;
+        g.stroke();
+        g.fillStyle = B;
+        g.beginPath();
+        g.arc(360, 128, 56, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = A;
+        g.font = 'bold 96px Georgia, "Times New Roman", serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText('\u03B2', 360, 136);
+      });
+      top(() => {
+        g.fillStyle = A;
+        for (let i = 0; i < 4; i++) {
+          const x = 60 + i * 110;
+          g.beginPath();
+          g.moveTo(x, 90);
+          g.lineTo(x + 40, 128);
+          g.lineTo(x, 166);
+          g.lineTo(x + 18, 166);
+          g.lineTo(x + 58, 128);
+          g.lineTo(x + 18, 90);
+          g.closePath();
+          g.fill();
+        }
+      });
       break;
     default:
       break;

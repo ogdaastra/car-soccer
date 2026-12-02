@@ -225,6 +225,9 @@ function createSoftParticleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Boost trail particles live this much longer than other sparks, for a longer visible trail */
+const BOOST_LIFE = 1.6;
+
 export class VFXManager {
   private readonly maxParticles = 900;
   private particles: Particle[] = [];
@@ -972,24 +975,24 @@ export class VFXManager {
           const isEmber = Math.random() < 0.3;
           back(isEmber ? 420 : 160, isEmber ? 380 : 140);
           jitter(isEmber ? 140 : 60);
-          if (isEmber) this.spawnParticle(nozzle, this.tmpEmitVel, 0.35 + Math.random() * 0.3, 4.5, 0.8, 1.0, 0.6, 0.15, -320, 2.2);
-          else this.spawnParticle(nozzle, this.tmpEmitVel, 0.45 + Math.random() * 0.3, 14, 34, 0.32, 0.3, 0.3, 90, 2.6);
+          if (isEmber) this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.35 + Math.random() * 0.3, 4.5, 0.8, 1.0, 0.6, 0.15, -320, 2.2);
+          else this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.45 + Math.random() * 0.3, 14, 34, 0.32, 0.3, 0.3, 90, 2.6);
           break;
         }
         case 'pixels':
           back(300, 220);
           jitter(90);
-          this.spawnParticle(nozzle, this.tmpEmitVel, 0.22 + Math.random() * 0.12, 15, 15, cA[0], cA[1], cA[2], -120, 3.0);
+          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.22 + Math.random() * 0.12, 15, 15, cA[0], cA[1], cA[2], -120, 3.0);
           break;
         case 'sparks':
           back(620, 520);
           jitter(150);
-          this.spawnParticle(nozzle, this.tmpEmitVel, 0.14 + Math.random() * 0.14, 5 + Math.random() * 2, 0.6, cA[0], cA[1], cA[2], -200, 3.2);
+          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.14 + Math.random() * 0.14, 5 + Math.random() * 2, 0.6, cA[0], cA[1], cA[2], -200, 3.2);
           break;
         case 'bubbles':
           back(140, 160);
           jitter(70);
-          this.spawnParticle(nozzle, this.tmpEmitVel, 0.5 + Math.random() * 0.4, 6, 13, cA[0], cA[1], cA[2], 140, 3.5);
+          this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.5 + Math.random() * 0.4, 6, 13, cA[0], cA[1], cA[2], 140, 3.5);
           break;
         case 'ribbon':
         case 'rings':
@@ -999,8 +1002,8 @@ export class VFXManager {
           back(fine ? 540 : 390, fine ? 420 : 280);
           jitter(fine ? 130 : 62);
           const c = Math.random() > 0.42 ? cA : cB;
-          if (fine) this.spawnParticle(nozzle, this.tmpEmitVel, 0.14 + Math.random() * 0.14, 4.2 + Math.random() * 2.2, 0.7, 1.0, 0.86, 0.42, -260, 3.6);
-          else this.spawnParticle(nozzle, this.tmpEmitVel, 0.12 + Math.random() * 0.1, 16, 3.2, c[0], c[1], c[2], 35, 5.0);
+          if (fine) this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.14 + Math.random() * 0.14, 4.2 + Math.random() * 2.2, 0.7, 1.0, 0.86, 0.42, -260, 3.6);
+          else this.spawnParticle(nozzle, this.tmpEmitVel, BOOST_LIFE * 0.12 + Math.random() * 0.1, 16, 3.2, c[0], c[1], c[2], 35, 5.0);
           break;
         }
       }
@@ -1010,7 +1013,7 @@ export class VFXManager {
   private ensureBoostRibbon(car: CarRenderer): RibbonTrail {
     let r = this.boostRibbons.get(car);
     if (!r) {
-      r = new RibbonTrail(this.scene, 34, 7.5, 0x5aa8ff, 0.8, true);
+      r = new RibbonTrail(this.scene, 64, 7.5, 0x5aa8ff, 0.8, true);
       this.boostRibbons.set(car, r);
     }
     return r;
@@ -1089,7 +1092,9 @@ export class VFXManager {
       const ballSpeed = Math.hypot(state.ballVelRL[0], state.ballVelRL[1], state.ballVelRL[2]);
       if (state.gameMode === 'heatseeker' && state.hsTargetDir !== 0) {
         const heatNorm = Math.max(0, Math.min(1, (state.hsTargetSpeed - 2900) / 1700));
-        this.ballTrail.setColor(heatNorm > 0.6 ? 0xf5d0fe : heatNorm > 0.2 ? 0xec4899 : 0xa855f7);
+        // Trail matches the goal the ball is seeking: orange net (+Y) vs blue net (-Y)
+        const toOrange = state.hsTargetDir > 0;
+        this.ballTrail.setColor(toOrange ? (heatNorm > 0.6 ? 0xffe2b8 : 0xff7a1a) : heatNorm > 0.6 ? 0xd6ecff : 0x2f8bff);
         this.ballTrail.setOpacity(0.76 + heatNorm * 0.18);
         this.ballTrail.push(this.tmpBallPos, ballSpeed > 320);
         // Crisp trailing plasma ember sparks along the curved Heatseeker homing arc
@@ -1105,9 +1110,9 @@ export class VFXManager {
             0.16 + Math.random() * 0.12,
             6.0 + heatNorm * 4.5,
             0.9,
-            heatNorm > 0.5 ? 1.0 : 0.78,
-            heatNorm > 0.5 ? 0.55 : 0.30,
-            1.0,
+            state.hsTargetDir > 0 ? 1.0 : 0.35 + heatNorm * 0.4,
+            state.hsTargetDir > 0 ? 0.5 + heatNorm * 0.3 : 0.6 + heatNorm * 0.3,
+            state.hsTargetDir > 0 ? 0.15 + heatNorm * 0.5 : 1.0,
             0,
             3.5
           );
