@@ -271,6 +271,7 @@ class MatchRoom {
     if (msg.dodgeDeadzone !== undefined) p.dodgeDeadzone = Math.max(0.1, Math.min(1.0, Number(msg.dodgeDeadzone) || 0.5));
     if (msg.steerSens !== undefined) p.steerSens = Math.max(1.0, Math.min(10.0, Number(msg.steerSens) || 1.3));
     if (msg.aerialSens !== undefined) p.aerialSens = Math.max(1.0, Math.min(10.0, Number(msg.aerialSens) || 1.3));
+    if (typeof msg.cosmetics === 'string') p.cosmetics = msg.cosmetics.slice(0, 200);
     if (p.slot >= 0) {
       this.mod._sim_set_car_config(p.slot, p.bodyIndex, p.dodgeDeadzone, p.steerSens, p.aerialSens);
     }
@@ -568,6 +569,7 @@ class MatchRoom {
       slot: p.slot,
       bodyIndex: p.bodyIndex,
       paintIndex: p.paintIndex,
+      cosmetics: p.cosmetics,
       isHost: p.id === this.hostId,
       goals: p.goals,
       demos: p.demos,

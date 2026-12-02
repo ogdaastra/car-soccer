@@ -441,6 +441,22 @@ export class InputManager {
     });
   }
 
+  /** Controller rumble (dual-rumble where supported; silently ignored elsewhere). */
+  rumble(strong: number, weak: number, durationMs: number): void {
+    if (!this.lastDeviceWasGamepad) return;
+    const gp = this.getActiveGamepad() as (Gamepad & { vibrationActuator?: { playEffect?: (t: string, p: object) => Promise<unknown> } }) | null;
+    const act = gp?.vibrationActuator;
+    if (!act?.playEffect) return;
+    act
+      .playEffect('dual-rumble', {
+        startDelay: 0,
+        duration: Math.max(10, Math.min(1000, durationMs)),
+        strongMagnitude: Math.max(0, Math.min(1, strong)),
+        weakMagnitude: Math.max(0, Math.min(1, weak)),
+      })
+      .catch(() => {});
+  }
+
   private getActiveGamepad(): Gamepad | null {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (let i = 0; i < pads.length; i++) {
