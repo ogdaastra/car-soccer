@@ -1,0 +1,62 @@
+name: Goal horn gallery sync
+
+# Saves goal horns players upload in the Horn Studio into horn-gallery/ in this repo, for free:
+# the site holds a new horn in memory, and this job commits it with the built-in GITHUB_TOKEN.
+# Commits made with GITHUB_TOKEN don't start other workflows, so this never redeploys the site.
+# The regular ping also keeps the site's API warm, so held horns aren't lost to an idle restart.
+
+on:
+  schedule:
+    - cron: '3-59/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: horn-gallery-sync
+  cancel-in-progress: false
+
+env:
+  SITE_URL: https://orange-tree-007a5d010.5.azurestaticapps.net
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check for new horns
+        id: check
+        run: |
+          state=$(curl -fsS --retry 3 --max-time 60 "$SITE_URL/api/horns?sync=1" || echo '{}')
+          n=$(echo "$state" | jq '((.clips // []) | length) + ((.deletes // []) | length)' 2>/dev/null || echo 0)
+          echo "pending=$n"
+          echo "pending=$n" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.pending != '0'
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.pending != '0'
+        with:
+          node-version: 20
+
+      - name: Download and validate
+        id: sync
+        if: steps.check.outputs.pending != '0'
+        run: node scripts/sync-horn-gallery.mjs
+
+      - name: Commit
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add horn-gallery
+          git commit -m "Goal horn gallery sync [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1
