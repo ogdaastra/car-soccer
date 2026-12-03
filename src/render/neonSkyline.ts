@@ -10,6 +10,14 @@ export class NeonSkyline {
   private readonly towerMat: THREE.ShaderMaterial;
   private readonly signMats: THREE.MeshBasicMaterial[] = [];
   private time = 0;
+  // Quirky props (all original designs)
+  private duck = new THREE.Group();
+  private catBlimp = new THREE.Group();
+  private koi: THREE.Group[] = [];
+  private donut = new THREE.Group();
+  private searchlights: THREE.Mesh[] = [];
+  private train = new THREE.Group();
+  private catScreenMat!: THREE.MeshBasicMaterial;
 
   constructor() {
     this.group.name = 'neon-skyline';
@@ -129,6 +137,7 @@ export class NeonSkyline {
       plane.lookAt(0, s.y * 0.6, 0);
       this.group.add(plane);
     }
+    this.buildQuirkyProps();
   }
 
   update(dt: number): void {
@@ -139,6 +148,183 @@ export class NeonSkyline {
     this.signMats.forEach((m, i) => {
       m.opacity = 0.82 + 0.18 * Math.sin(this.time * (3 + i) + i * 1.7);
     });
+    const t = this.time;
+    // Rubber duck balloon bobs and sways on its tether
+    this.duck.position.y = 3300 + Math.sin(t * 0.7) * 120;
+    this.duck.rotation.z = Math.sin(t * 0.5) * 0.08;
+    this.duck.rotation.y = -0.9 + Math.sin(t * 0.3) * 0.25;
+    // Cat blimp circles the stadium; its belly screen flickers through colours
+    const ba = t * 0.035;
+    this.catBlimp.position.set(Math.cos(ba) * 8200, 4300 + Math.sin(t * 0.4) * 80, Math.sin(ba) * 9400);
+    this.catBlimp.rotation.y = -ba;
+    this.catScreenMat.color.setHSL((t * 0.08) % 1, 0.9, 0.55);
+    // Koi lanterns drift and wiggle
+    this.koi.forEach((k, i) => {
+      const a = t * (0.05 + i * 0.006) + i * 1.3;
+      const r = 7600 + (i % 3) * 900;
+      k.position.set(Math.cos(a) * r, 2200 + i * 160 + Math.sin(t * 0.9 + i) * 90, Math.sin(a) * r * 1.1);
+      k.rotation.y = -a + Math.PI / 2;
+      (k.children[1] as THREE.Object3D).rotation.y = Math.sin(t * 4 + i) * 0.5; // tail wag
+    });
+    // Neon donut spins
+    this.donut.rotation.y = t * 0.6;
+    this.donut.children[0].rotation.x = Math.sin(t * 0.8) * 0.2;
+    // Searchlights sweep the sky
+    this.searchlights.forEach((l, i) => {
+      l.rotation.z = Math.sin(t * 0.35 + i * 1.7) * 0.45;
+      l.rotation.x = Math.cos(t * 0.27 + i) * 0.25;
+    });
+    // Monorail loops around the arena
+    this.train.rotation.y = t * 0.06;
+  }
+
+  private buildQuirkyProps(): void {
+    const std = (color: number, emissive = 0x000000, ei = 0) =>
+      new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: ei, roughness: 0.55, metalness: 0.1, fog: false });
+    const glow = (color: number) => new THREE.MeshBasicMaterial({ color, fog: false });
+
+    // 1. Giant inflatable rubber duck, tethered above the skyline
+    {
+      const yellow = std(0xffd21f, 0x3a2a00, 0.4);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(520, 24, 16), yellow);
+      body.scale.set(1.25, 0.85, 1);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(330, 20, 14), yellow);
+      head.position.set(420, 520, 0);
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(120, 260, 14), std(0xff7a1a, 0x401400, 0.4));
+      beak.rotation.z = -Math.PI / 2;
+      beak.position.set(800, 470, 0);
+      beak.scale.set(1, 1, 0.55);
+      const eyeMat = glow(0x0b0f17);
+      for (const z of [-150, 150]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(48, 10, 8), eyeMat);
+        eye.position.set(640, 620, z);
+        this.duck.add(eye);
+      }
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(160, 300, 12), yellow);
+      tail.rotation.z = Math.PI / 2.6;
+      tail.position.set(-640, 230, 0);
+      const tether = new THREE.Mesh(new THREE.CylinderGeometry(6, 6, 2600, 4), glow(0x22e3ff));
+      tether.position.y = -1700;
+      this.duck.add(body, head, beak, tail, tether);
+      this.duck.position.set(-6500, 3300, -9800);
+      this.duck.scale.setScalar(1.1);
+      this.group.add(this.duck);
+    }
+
+    // 2. Cat-shaped blimp with a glowing belly screen
+    {
+      const hull = std(0xf5f0ff, 0x221133, 0.3);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(700, 24, 16), hull);
+      body.scale.set(2.2, 0.9, 0.9);
+      const ears: THREE.Mesh[] = [];
+      for (const z of [-260, 260]) {
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(170, 330, 4), hull);
+        ear.position.set(1050, 650, z);
+        ears.push(ear);
+      }
+      const tail = new THREE.Mesh(new THREE.TorusGeometry(380, 70, 8, 20, Math.PI * 1.2), hull);
+      tail.position.set(-1600, 250, 0);
+      tail.rotation.z = Math.PI * 0.2;
+      this.catScreenMat = glow(0xff2fa8);
+      const screen = new THREE.Mesh(new THREE.PlaneGeometry(1500, 380), this.catScreenMat);
+      screen.rotation.x = Math.PI / 2;
+      screen.position.y = -560;
+      const whiskerMat = glow(0x22e3ff);
+      for (const z of [-1, 1]) {
+        for (const y of [-40, 40]) {
+          const w = new THREE.Mesh(new THREE.BoxGeometry(520, 14, 14), whiskerMat);
+          w.position.set(1580, 300 + y, z * 360);
+          w.rotation.y = z * 0.35;
+          this.catBlimp.add(w);
+        }
+      }
+      const gondola = new THREE.Mesh(new THREE.BoxGeometry(520, 160, 220), std(0x2a2340, 0xa855f7, 0.6));
+      gondola.position.y = -720;
+      this.catBlimp.add(body, ...ears, tail, screen, gondola);
+      this.group.add(this.catBlimp);
+    }
+
+    // 3. Koi-fish lanterns drifting between the towers
+    {
+      const colors = [0xff6a2b, 0xffffff, 0xff2fa8, 0xfff04a, 0xff6a2b, 0x22e3ff];
+      colors.forEach((c) => {
+        const g = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.SphereGeometry(150, 14, 10), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.85, fog: false }));
+        body.scale.set(1.8, 0.8, 0.7);
+        const tailG = new THREE.Group();
+        const tail = new THREE.Mesh(new THREE.ConeGeometry(110, 220, 4), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.7, fog: false }));
+        tail.rotation.z = Math.PI / 2;
+        tail.position.x = -110;
+        tailG.position.x = -230;
+        tailG.add(tail);
+        g.add(body, tailG);
+        this.koi.push(g);
+        this.group.add(g);
+      });
+    }
+
+    // 4. Spinning neon donut sign on a tower
+    {
+      const d = new THREE.Mesh(new THREE.TorusGeometry(520, 210, 16, 32), glow(0xff8ad1));
+      const icing = new THREE.Mesh(new THREE.TorusGeometry(520, 140, 12, 32, Math.PI * 2), glow(0xffe0f0));
+      icing.position.y = 70;
+      icing.scale.set(1, 1, 0.6);
+      const inner = new THREE.Group();
+      inner.add(d, icing);
+      inner.rotation.x = Math.PI / 2.3;
+      // sprinkles
+      const sprinkleCols = [0x22e3ff, 0xfff04a, 0x3dff9e, 0xa855f7];
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const sp = new THREE.Mesh(new THREE.BoxGeometry(70, 18, 18), glow(sprinkleCols[i % 4]));
+        sp.position.set(Math.cos(a) * 520, 190, Math.sin(a) * 520);
+        sp.rotation.y = a * 3;
+        inner.add(sp);
+      }
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(40, 40, 900, 8), std(0x1a1530));
+      pole.position.y = -800;
+      this.donut.add(inner, pole);
+      this.donut.position.set(9200, 4200, 3000);
+      this.group.add(this.donut);
+    }
+
+    // 5. Searchlights sweeping the sky from the rooftops
+    {
+      const beamGeo = new THREE.ConeGeometry(420, 6000, 16, 1, true);
+      beamGeo.translate(0, 3000, 0);
+      const beamMat = new THREE.MeshBasicMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+      const spots: Array<[number, number]> = [[-11000, -4000], [11500, 5200], [-4000, 13500], [6000, -14000]];
+      for (const [x, z] of spots) {
+        const beam = new THREE.Mesh(beamGeo, beamMat);
+        beam.position.set(x, 2500, z);
+        this.searchlights.push(beam);
+        this.group.add(beam);
+      }
+    }
+
+    // 6. Monorail train looping around the arena on an elevated track
+    {
+      const r = 10800;
+      const track = new THREE.Mesh(new THREE.TorusGeometry(r, 40, 6, 160), glow(0x22e3ff));
+      track.rotation.x = Math.PI / 2;
+      track.position.y = 1900;
+      track.scale.set(1, 1.12, 1);
+      this.group.add(track);
+      const carMat = std(0xe8ecf5, 0x22e3ff, 0.25);
+      const windowMat = glow(0xfff04a);
+      for (let i = 0; i < 6; i++) {
+        const a = i * 0.075;
+        const car = new THREE.Group();
+        const shell = new THREE.Mesh(new THREE.BoxGeometry(260, 220, 700), carMat);
+        const win = new THREE.Mesh(new THREE.BoxGeometry(270, 60, 600), windowMat);
+        win.position.y = 40;
+        car.add(shell, win);
+        car.position.set(Math.cos(a) * r, 2050, Math.sin(a) * r * 1.12);
+        car.rotation.y = -a;
+        this.train.add(car);
+      }
+      this.group.add(this.train);
+    }
   }
 
   setVisible(v: boolean): void {

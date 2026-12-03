@@ -2178,6 +2178,7 @@ export class ArenaRenderer {
 
     addGoalFrame(RL_CONST.ARENA_EXTENT_Y, blueGlowGeos, 1);
     addGoalFrame(-RL_CONST.ARENA_EXTENT_Y, orangeGlowGeos, -1);
+    this.buildGoalForcefields();
 
     const mMerged = mergeStaticGeos(metalGeos);
     if (mMerged) {
@@ -2191,6 +2192,80 @@ export class ArenaRenderer {
     if (oMerged) this.soccarGroup.add(new THREE.Mesh(oMerged, new THREE.MeshBasicMaterial({ color: 0xf97316 })));
     const lMerged = mergeStaticGeos(lineGeos);
     if (lMerged) this.soccarGroup.add(new THREE.Mesh(lMerged, new THREE.MeshBasicMaterial({ color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2 })));
+  }
+
+  private goalFields: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial; z: number }> = [];
+
+  /** Translucent energy plane across each goal mouth (original effect): hex weave, edge glow, shimmer. */
+  private buildGoalForcefields(): void {
+    const halfW = RL_CONST.GOAL_HALF_WIDTH;
+    const h = RL_CONST.GOAL_HEIGHT;
+    const make = (z: number, color: number) => {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(color) },
+          uTime: { value: 0 },
+          uNear: { value: 0 },
+          uHit: { value: new THREE.Vector2(0, 0) },
+          uSize: { value: new THREE.Vector2(halfW * 2, h) },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `
+          uniform vec3 uColor; uniform float uTime; uniform float uNear; uniform vec2 uHit; uniform vec2 uSize;
+          varying vec2 vUv;
+          // distance to the nearest hex-cell edge
+          float hexEdge(vec2 p) {
+            p.x *= 0.57735 * 2.0;
+            p.y += mod(floor(p.x), 2.0) * 0.5;
+            p = abs(fract(p) - 0.5);
+            return abs(max(p.x * 1.5 + p.y, p.y * 2.0) - 1.0);
+          }
+          void main() {
+            vec2 world = vUv * uSize;
+            float edge = hexEdge(world / 70.0);
+            float hexLine = 1.0 - smoothstep(0.0, 0.08, edge);
+            // frame glow around the border of the mouth
+            vec2 b = min(vUv, 1.0 - vUv) * uSize;
+            float border = 1.0 - smoothstep(0.0, 40.0, min(b.x, b.y));
+            // slow vertical shimmer bands
+            float shimmer = 0.5 + 0.5 * sin(world.y * 0.03 - uTime * 2.2 + sin(world.x * 0.01 + uTime) * 1.5);
+            // ripple rings around the ball's position when it's close
+            float d = length(world - uHit);
+            float ripple = (0.5 + 0.5 * sin(d * 0.06 - uTime * 9.0)) * (1.0 - smoothstep(0.0, 420.0, d)) * uNear;
+            float a = hexLine * (0.10 + 0.25 * shimmer + 0.6 * uNear) + border * (0.35 + 0.4 * uNear) + ripple * 0.6 + 0.03;
+            gl_FragColor = vec4(uColor * (1.2 + uNear), a);
+          }`,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2, h), mat);
+      mesh.position.set(0, h / 2, z);
+      mesh.renderOrder = 5;
+      this.soccarGroup.add(mesh);
+      this.goalFields.push({ mesh, mat, z });
+    };
+    make(RL_CONST.ARENA_EXTENT_Y, 0x38bdf8); // blue net (RL -Y -> three +Z)
+    make(-RL_CONST.ARENA_EXTENT_Y, 0xf97316); // orange net
+  }
+
+  /** Brighten / ripple each goal's forcefield as the ball approaches it (ball position in three space). */
+  updateGoalFields(ball: THREE.Vector3, dt: number): void {
+    const halfW = RL_CONST.GOAL_HALF_WIDTH;
+    for (const f of this.goalFields) {
+      const u = f.mat.uniforms;
+      u.uTime.value += dt;
+      const dz = Math.abs(ball.z - f.z);
+      const lateral = Math.max(0, Math.abs(ball.x) - halfW) + Math.max(0, ball.y - RL_CONST.GOAL_HEIGHT);
+      const target = Math.max(0, 1 - dz / 1400) * Math.max(0, 1 - lateral / 600);
+      u.uNear.value += (target - u.uNear.value) * Math.min(1, dt * 6);
+      // plane-local coords (planes are unrotated, so uv.x follows world x for both goals)
+      const lx = ball.x + halfW;
+      (u.uHit.value as THREE.Vector2).set(lx, ball.y);
+    }
   }
 
   private buildBoostPads(): void {

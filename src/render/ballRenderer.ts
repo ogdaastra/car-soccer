@@ -15,7 +15,7 @@ import { SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simCl
 const BALL_R = 92.75; // visual shell over the 91.25 UU collision sphere
 const GROOVE_DEPTH = 5.2;
 
-function buildOrbitalBallGeometry(segments = 44): THREE.BufferGeometry {
+function buildOrbitalBallGeometry(segments = 64): THREE.BufferGeometry {
   const positions: number[] = [];
   const faceCoords: number[] = [];
   const indices: number[] = [];
@@ -89,6 +89,7 @@ float obGroove;
 float obRing;
 float obHub;
 float obDark;
+float obMetal;
 float obBand(float x, float a, float b) {
   float w = fwidth(x) * 1.2 + 1e-4;
   return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x));
@@ -108,6 +109,19 @@ float obBand(float x, float a, float b) {
   float wr = fwidth(radial) * 1.2 + 1e-4;
   obHub = 1.0 - smoothstep(0.15 - wr, 0.15 + wr, radial);
   float hubRim = obBand(radial, 0.15, 0.2);
+  // Brushed-metal trim strip running along each groove lip, metal rivets around the panel,
+  // and a metal collar around the hub lens
+  float lip = obBand(edge, 0.885, 0.93);
+  vec2 au = abs(uv);
+  float rv = 1.0;
+  rv = min(rv, length(au - vec2(0.8, 0.8)));
+  rv = min(rv, length(au - vec2(0.0, 0.875)));
+  rv = min(rv, length(au - vec2(0.875, 0.0)));
+  rv = min(rv, length(au - vec2(0.45, 0.86)));
+  rv = min(rv, length(au - vec2(0.86, 0.45)));
+  float wrv = fwidth(rv) * 1.2 + 1e-4;
+  float rivet = 1.0 - smoothstep(0.032 - wrv, 0.032 + wrv, rv);
+  obMetal = clamp(lip + rivet + hubRim, 0.0, 1.0);
   obDark = step(0.5, vFace.z);
   vec3 lightPanel = vec3(0.9, 0.91, 0.94);
   vec3 darkPanel = vec3(0.08, 0.09, 0.12);
@@ -117,6 +131,10 @@ float obBand(float x, float a, float b) {
   col = mix(col, vec3(0.3, 0.32, 0.36), hubRim);
   col = mix(col, vec3(0.04, 0.045, 0.06), obGroove);                 // groove floor under the light
   col = mix(col, vec3(0.95), obHub * 0.5);                           // hub lens
+  // Brushed steel: fine streaks along the strip
+  float streak = 0.86 + 0.14 * sin((uv.x + uv.y) * 420.0);
+  col = mix(col, vec3(0.78, 0.8, 0.84) * streak, obMetal);
+  col *= 1.0 - rivet * smoothstep(0.0, 0.032, rv) * 0.35;             // domed rivet shading
   diffuseColor.rgb *= col;
 }`
       )
@@ -124,7 +142,13 @@ float obBand(float x, float a, float b) {
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
 roughnessFactor = mix(roughnessFactor, 0.6, obDark * (1.0 - obGroove));
-roughnessFactor = mix(roughnessFactor, 0.15, obHub);`
+roughnessFactor = mix(roughnessFactor, 0.15, obHub);
+roughnessFactor = mix(roughnessFactor, 0.24, obMetal);`
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+metalnessFactor = mix(metalnessFactor, 1.0, obMetal);`
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -132,7 +156,7 @@ roughnessFactor = mix(roughnessFactor, 0.15, obHub);`
 totalEmissiveRadiance *= clamp(obGroove * 1.15 + obHub * 0.85, 0.0, 1.4);`
       );
   };
-  mat.customProgramCacheKey = () => 'orbital-ball-v2';
+  mat.customProgramCacheKey = () => 'orbital-ball-v3';
 }
 
 function createSoftShadowTex(): THREE.CanvasTexture {
@@ -154,6 +178,8 @@ function createSoftShadowTex(): THREE.CanvasTexture {
 const HS_HOT_ORANGE = new THREE.Color(0xfff1d6);
 const HS_HOT_BLUE = new THREE.Color(0xe0f2ff);
 
+const DOOM_COLOR = new THREE.Color(0xff1f4b);
+
 export class BallRenderer {
   public readonly ballMesh: THREE.Mesh;
   public readonly groundIndicator = new THREE.Group();
@@ -173,6 +199,7 @@ export class BallRenderer {
   private dissolve = 1.0;
   private debugVisible = false;
   private animTime = 0;
+  private doomActive = false;
 
   constructor(scene: THREE.Scene, envMap: THREE.Texture | null = null) {
     // Original "Orbital" ball: six sculpted panels, glowing grooves and hubs (see buildOrbitalBallGeometry)
@@ -396,6 +423,27 @@ export class BallRenderer {
       this.ballMat.emissive.setHex(0xdff3ff);
       this.ballMat.emissiveIntensity = 0.9 + Math.min(ballSpeed / 2800, 1.0) * 1.6;
       this.energyShell.visible = false;
+    }
+
+    // "About to score": as the ball rolls over the goal line inside the mouth it darkens, its lights
+    // shift to a pulsing crimson and it trembles harder the closer it is to going in (visual only).
+    const ax = Math.abs(state.ballPosRL[0]);
+    const ay = Math.abs(state.ballPosRL[1]);
+    const inMouth = ax < 893 + 60 && state.ballPosRL[2] < 642 + 60 && state.gameMode !== 'dropshot';
+    const doom = inMouth ? Math.max(0, Math.min(1, (ay - 4960) / (5215 - 4960))) : 0;
+    if (doom > 0.001) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTime * (14 + doom * 26));
+      this.ballMat.color.setScalar(1 - 0.82 * doom);
+      this.ballMat.emissive.lerp(DOOM_COLOR, doom);
+      this.ballMat.emissiveIntensity = this.ballMat.emissiveIntensity * (1 - doom) + (2.5 + pulse * 3) * doom;
+      const amp = 1.2 + doom * 4.5;
+      this.ballMesh.position.x += (Math.random() - 0.5) * amp;
+      this.ballMesh.position.y += (Math.random() - 0.5) * amp;
+      this.ballMesh.position.z += (Math.random() - 0.5) * amp;
+      this.doomActive = true;
+    } else if (this.doomActive) {
+      this.ballMat.color.setHex(0xffffff);
+      this.doomActive = false;
     }
 
     this.groundIndicator.position.set(this.tmpPos.x, state.gameMode === 'dropshot' ? 2.4 : 2.5, this.tmpPos.z);

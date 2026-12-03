@@ -1937,6 +1937,7 @@ async function bootstrap(): Promise<void> {
         arenaRenderer.updateBoostPads(st.boostPads, worldDt);
       }
       arenaRenderer.neonSkyline.update(rawDt);
+      arenaRenderer.updateGoalFields(ballRenderer.ballMesh.position, rawDt);
       vfxManager.update(renderSt, carRenderer, worldDt);
 
       // Update single shared dynamic FX PointLight (goal flash takes priority, else boost underglow)

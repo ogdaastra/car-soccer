@@ -285,6 +285,7 @@ export class VFXManager {
   /** Garage preview: emit the local boost trail while parked */
   public previewBoost = false;
   private boostRingAccum = new WeakMap<CarRenderer, number>();
+  private boostPuffAccum = new WeakMap<CarRenderer, number>();
   private boostRibbons = new Map<CarRenderer, RibbonTrail>();
   private tmpMidNozzle = new THREE.Vector3();
   private tmpNozzlePos = new THREE.Vector3();
@@ -1088,6 +1089,23 @@ export class VFXManager {
       } else {
         this.boostRingAccum.set(car, acc);
       }
+    }
+
+    // Poofy clouds behind every trail: big soft puffs that start small at the nozzle, swell and drift up
+    const puffAcc = (this.boostPuffAccum.get(car) ?? 0) + dt * 34 * density;
+    let puffs = Math.floor(puffAcc);
+    this.boostPuffAccum.set(car, puffAcc - puffs);
+    puffs = Math.min(puffs, 4);
+    for (let i = 0; i < puffs; i++) {
+      const nozzle = i % 2 === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
+      this.tmpEmitVel.copy(carVel).multiplyScalar(0.55).addScaledVector(carFwd, -(120 + Math.random() * 140));
+      this.tmpEmitVel.x += (Math.random() - 0.5) * 70;
+      this.tmpEmitVel.y += 30 + Math.random() * 60;
+      this.tmpEmitVel.z += (Math.random() - 0.5) * 70;
+      const c = Math.random() < 0.5 ? cA : cB;
+      // Dim colour so the additive clouds read as soft glowing smoke rather than bright sparks
+      const k = 0.16 + Math.random() * 0.08;
+      this.spawnParticle(nozzle, this.tmpEmitVel, 0.55 + Math.random() * 0.35, 16, 64 + Math.random() * 30, c[0] * k + 0.05, c[1] * k + 0.05, c[2] * k + 0.06, 60, 1.6);
     }
 
     const rate =
