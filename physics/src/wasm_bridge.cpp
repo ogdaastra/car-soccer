@@ -21,7 +21,7 @@ namespace {
 constexpr int STATE_FLOATS = 280;
 constexpr int NUM_BOOST_PADS = 34;
 constexpr int NUM_DROPSHOT_TILES = 140;
-constexpr int MAX_CARS = 6;
+constexpr int MAX_CARS = 8;
 constexpr int MULTI_CAR_STRIDE = 40;
 
 Arena* g_arena = nullptr;

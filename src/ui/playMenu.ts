@@ -57,7 +57,7 @@ export class PlayMenu {
         </div>
         <section class="play-section">
           <h3>Match vs bots</h3>
-          <div class="play-row"><span>Team size</span>${this.seg<MatchFormat>('format', [['1v1', '1v1'], ['2v2', '2v2'], ['3v3', '3v3']], this.format)}</div>
+          <div class="play-row"><span>Team size</span>${this.seg<MatchFormat>('format', [['1v1', '1v1'], ['2v2', '2v2'], ['3v3', '3v3'], ['4v4', '4v4']], this.format)}</div>
           <div class="play-row"><span>Mode</span>${this.seg<GameModeId>('mode', [['soccar', 'Soccar'], ['heatseeker', 'Heatseeker'], ['dropshot', 'Dropshot']], this.mode)}</div>
           <div class="play-row"><span>Bot skill</span>${this.seg<BotDifficulty>('diff', [['rookie', 'Rookie'], ['pro', 'Pro'], ['allstar', 'All-Star']], this.difficulty)}</div>
           <button class="hud-chip hud-chip-primary play-start" id="play-start">Start match</button>

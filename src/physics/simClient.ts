@@ -310,7 +310,7 @@ export class RocketSimClient {
     }
 
     const cars: MultiCarState[] = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       cars.push(createEmptyMultiCar(i));
     }
 
@@ -764,7 +764,7 @@ export class RocketSimClient {
       );
     }
 
-    const carCount = Math.min(this.mod._sim_get_car_count?.() ?? 1, 6);
+    const carCount = Math.min(this.mod._sim_get_car_count?.() ?? 1, 8);
     s.carCount = carCount;
     if (this.multiCarPtr && carCount > 0) {
       const mo = this.multiCarPtr >> 2;

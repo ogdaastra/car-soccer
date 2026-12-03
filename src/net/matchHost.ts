@@ -77,7 +77,7 @@ export class MatchHostEngine {
 
   private sim: RocketSimClient;
   private cb: MatchHostCallbacks;
-  private prevDemoed: boolean[] = [false, false, false, false, false, false];
+  private prevDemoed: boolean[] = [false, false, false, false, false, false, false, false];
   private kickoffCounter = 1;
   private goalHandledForCurrent = false;
   private padCooldownBuf = new Float32Array(34);
@@ -113,11 +113,13 @@ export class MatchHostEngine {
     if (existing) return existing;
 
     const maxPerTeam = FORMAT_MAX_PER_TEAM[this.format];
-    if (this.players.length >= maxPerTeam * 2) return null;
+    const isBot = id.startsWith('bot-');
+    const humans = this.players.filter((p) => !p.id.startsWith('bot-'));
+    if (isBot ? this.players.length >= maxPerTeam * 2 : humans.length >= maxPerTeam * 2) return null;
 
-    const blueCount = this.players.filter((p) => p.team === 0).length;
-    const orangeCount = this.players.filter((p) => p.team === 1).length;
-    const team: 0 | 1 = blueCount <= orangeCount ? 0 : 1;
+    // Humans balance by human count (bots get replaced), bots fill whichever team is short
+    const countTeam = (t: 0 | 1) => (isBot ? this.players : humans).filter((p) => p.team === t).length;
+    const team: 0 | 1 = countTeam(0) <= countTeam(1) ? 0 : 1;
 
     const player: ManagedPlayer = {
       id,
@@ -141,16 +143,72 @@ export class MatchHostEngine {
       airPitchSafety: false,
       lastChatAtMs: 0,
     };
+    // Joining a match already in progress: take over a bot's car on our team, or get a fresh car
+    const inMatch = this.phase !== 'lobby' && this.phase !== 'post_match';
+    if (inMatch && !isBot) {
+      const bot = this.players.find((p) => p.id.startsWith('bot-') && p.team === team && p.slot >= 0);
+      if (bot) {
+        player.slot = bot.slot;
+        this.players.splice(this.players.indexOf(bot), 1);
+      } else {
+        const onTeam = this.players.filter((p) => p.team === team && p.slot >= 0).length;
+        if (onTeam < maxPerTeam) {
+          const slot = this.sim.addCar(team, player.bodyIndex);
+          if (slot >= 0) player.slot = slot;
+        }
+      }
+      if (player.slot >= 0) {
+        this.sim.setCarConfig(player.slot, player.bodyIndex, dodgeDeadzone, steerSens, aerialSens);
+      }
+    }
     this.players.push(player);
     this.cb.onRoomStateChanged();
     return player;
   }
 
+  /** Host option: fill empty spots with bots at kickoff, and let bots take over for players who leave. */
+  public fillWithBots = false;
+  private botSeq = 0;
+
+  setFillWithBots(v: boolean): void {
+    this.fillWithBots = v;
+    this.cb.onRoomStateChanged();
+  }
+
+  private addFillBots(): void {
+    const maxPerTeam = FORMAT_MAX_PER_TEAM[this.format];
+    const names = ['Sprocket', 'Nitro', 'Gizmo', 'Bolt', 'Torque', 'Piston', 'Dash', 'Rivet', 'Turbo', 'Axle'];
+    while (this.players.length < maxPerTeam * 2) {
+      const id = `bot-f${this.botSeq++}`;
+      if (!this.addPlayer(id, names[this.botSeq % names.length], Math.floor(Math.random() * 7), 1)) break;
+    }
+  }
+
+  private removeAllBots(): void {
+    this.players = this.players.filter((p) => !p.id.startsWith('bot-'));
+  }
+
   removePlayer(id: string): void {
     const idx = this.players.findIndex((p) => p.id === id);
     if (idx === -1) return;
+    const leaving = this.players[idx];
     this.players.splice(idx, 1);
     this.replaySkipVotes.delete(id);
+    // With bot fill on, a bot takes over the leaver's car so the match carries on without a reset
+    const inMatch = this.phase !== 'lobby' && this.phase !== 'post_match';
+    if (inMatch && this.fillWithBots && leaving.slot >= 0 && this.players.some((p) => !p.id.startsWith('bot-'))) {
+      const bot: ManagedPlayer = { ...leaving, id: `bot-f${this.botSeq++}`, name: 'Bot ' + leaving.name.slice(0, 10), isHost: false, latestInput: zeroControls(), pingMs: 0 };
+      this.players.push(bot);
+      if (this.hostId === id) {
+        const nextHost = this.players.find((p) => !p.id.startsWith('bot-'));
+        if (nextHost) {
+          this.hostId = nextHost.id;
+          nextHost.isHost = true;
+        }
+      }
+      this.cb.onRoomStateChanged();
+      return;
+    }
 
     if (this.players.length === 0) {
       this.phase = 'lobby';
@@ -169,6 +227,7 @@ export class MatchHostEngine {
     }
 
     if (this.phase !== 'lobby' && this.phase !== 'post_match') {
+      // Without bot fill: free the leaver's car slot by rebuilding the roster
       this.rebuildSimRosterAndKickoff();
     }
     this.cb.onRoomStateChanged();
@@ -295,11 +354,13 @@ export class MatchHostEngine {
       p.score = 0;
       p.demos = 0;
     }
+    if (this.fillWithBots) this.addFillBots();
     this.rebuildSimRosterAndKickoff();
     this.cb.onRoomStateChanged();
   }
 
   returnToLobby(): void {
+    if (this.fillWithBots) this.removeAllBots();
     this.phase = 'lobby';
     this.replaySkipVotes.clear();
     this.sim.setCarsFrozen(true);
@@ -339,11 +400,21 @@ export class MatchHostEngine {
     this.goalHandledForCurrent = false;
     this.replayElapsedSec = 0;
     this.replaySkipVotes.clear();
-    for (let i = 0; i < 6; i++) this.prevDemoed[i] = false;
+    for (let i = 0; i < 8; i++) this.prevDemoed[i] = false;
     this.cb.onRoomStateChanged();
   }
 
-  private prevCarHitTick: number[] = [0, 0, 0, 0, 0, 0];
+  private prevCarHitTick: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
+  /** Per-player, per-stat cooldowns (game seconds) so dribbling into the net isn't 5 shots */
+  private statCooldownUntil = new Map<string, number>();
+  private gameClock = 0;
+  private static readonly STAT_COOLDOWN = { shot: 5, save: 3 } as const;
+  private statReady(playerId: string, stat: 'shot' | 'save'): boolean {
+    const key = `${playerId}:${stat}`;
+    if ((this.statCooldownUntil.get(key) ?? -1) > this.gameClock) return false;
+    this.statCooldownUntil.set(key, this.gameClock + MatchHostEngine.STAT_COOLDOWN[stat]);
+    return true;
+  }
   private prevBallPos: [number, number, number] = [0, 0, 93];
   private prevBallVel: [number, number, number] = [0, 0, 0];
 
@@ -370,14 +441,14 @@ export class MatchHostEngine {
           const enemyGoalY = p.team === 0 ? 5120 : -5120;
           const ownGoalY = -enemyGoalY;
           const after = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, enemyGoalY);
-          if (after && after.t < 2.5 && Math.abs(after.x) < 1000) {
+          if (after && after.t < 2.5 && Math.abs(after.x) < 1000 && this.statReady(p.id, 'shot')) {
             p.shots = (p.shots ?? 0) + 1;
             statsChanged = true;
             p.score = (p.score ?? 0) + 20;
           }
           const before = MatchHostEngine.crossing(this.prevBallPos, this.prevBallVel, ownGoalY);
           const stillIn = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, ownGoalY);
-          if (before && before.t < 1.6 && Math.abs(before.x) < 950 && !(stillIn && stillIn.t < 2 && Math.abs(stillIn.x) < 950)) {
+          if (before && before.t < 1.6 && Math.abs(before.x) < 950 && !(stillIn && stillIn.t < 2 && Math.abs(stillIn.x) < 950) && this.statReady(p.id, 'save')) {
             p.saves = (p.saves ?? 0) + 1;
             statsChanged = true;
             p.score = (p.score ?? 0) + 50;
@@ -454,6 +525,7 @@ export class MatchHostEngine {
     this.sim.step(ticks);
     const st = this.sim.state;
     const stepGameSec = ticks / 120;
+    this.gameClock += stepGameSec;
     this.trackTouchStats();
 
     // 1. Detect supersonic demolitions across all car slots
@@ -583,6 +655,7 @@ export class MatchHostEngine {
       hostId: this.hostId,
       yourId: viewerId,
       yourSlot: viewer?.slot ?? -1,
+      fillWithBots: this.fillWithBots,
       players: this.players.map((p) => ({
         id: p.id,
         name: p.name,

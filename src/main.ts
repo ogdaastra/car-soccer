@@ -205,6 +205,18 @@ async function bootstrap(): Promise<void> {
   let garageOrbit = 0;
   let prevLocalBoost = -1;
   let lastCrowdOohAt = 0;
+  // Decoding a cosmetics string allocates; remote cars ask every frame, so memoise by string
+  const loadoutCache = new Map<string, Loadout>();
+  const decodeCached = (code: string | undefined): Loadout => {
+    const key = code ?? '';
+    let l = loadoutCache.get(key);
+    if (!l) {
+      l = decodeLoadout(code);
+      if (loadoutCache.size > 64) loadoutCache.clear();
+      loadoutCache.set(key, l);
+    }
+    return l;
+  };
   const pointPopups = new PointPopups(document.body);
   let myStatBaseline: { goals: number; shots: number; saves: number; demos: number } | null = null;
   const fpPrevBall = { pos: [0, 0, 93] as [number, number, number], vel: [0, 0, 0] as [number, number, number] };
@@ -1047,6 +1059,7 @@ async function bootstrap(): Promise<void> {
     onSwitchTeam: (team) => online.switchTeam(team),
     onSetFormat: (fmt) => online.setFormat(fmt),
     onSetGameMode: (mode) => online.setGameMode(mode),
+    onSetFillBots: (fill) => online.setFillWithBots(fill),
     onStartMatch: () => online.startMatch(),
     onRematch: () => online.rematch(),
     onReturnLobby: () => online.returnToLobby(),
@@ -1094,7 +1107,9 @@ async function bootstrap(): Promise<void> {
     const l = scorerLoadout();
     vfxManager.triggerGoalExplosion(snap, GOAL_EXPLOSIONS[l.goalExplosion]?.kind ?? 'classic');
     sound.playGoal();
-    sound.playGoalHorn(GOAL_HORNS[l.goalHorn]?.voice ?? 'stadium');
+    // Someone else's "Your Own Horn" file isn't shared, so we play the stadium song for them
+    const hv = GOAL_HORNS[l.goalHorn]?.voice ?? 'stadium';
+    sound.playGoalHorn(hv === 'custom' && l !== loadout ? 'stadium' : hv);
     sound.playCrowd('cheer', 1);
     input.rumble(1, 0.8, 420);
   };
@@ -1910,7 +1925,7 @@ async function bootstrap(): Promise<void> {
         r.setPaintPreset(c.paintIndex);
         r.setVisible(true);
         const player = online.roomState?.players.find((p) => p.slot === c.slot);
-        r.setLoadout(player ? decodeLoadout(player.cosmetics) : loadout, c.team, !!online.roomState);
+        r.setLoadout(player ? decodeCached(player.cosmetics) : loadout, c.team, !!online.roomState);
         r.setNameplate(player?.name ?? null, c.team);
         r.updateFromMultiCar(c, repDt);
         vfxManager.emitRemoteBoost(r, c.isBoosting && !c.isDemoed, repDt);
@@ -1986,7 +2001,7 @@ async function bootstrap(): Promise<void> {
           const player = online.roomState.players.find((p) => p.slot === c.slot);
           const paint = player?.paintIndex ?? (c.team === 0 ? 0 : 1);
           r.setPaintPreset(paint);
-          r.setLoadout(decodeLoadout(player?.cosmetics), c.team, true);
+          r.setLoadout(decodeCached(player?.cosmetics), c.team, true);
           r.setVisible(true);
           r.setNameplate(player?.name ?? `P${c.slot + 1}`, c.team);
           r.updateFromMultiCar(c, worldDt);

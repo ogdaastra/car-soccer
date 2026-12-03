@@ -3,7 +3,7 @@
 
 import { GameModeId, gameModeToInt, intToGameMode } from '../physics/constants';
 
-export type MatchFormat = '1v1' | '2v2' | '3v3';
+export type MatchFormat = '1v1' | '2v2' | '3v3' | '4v4';
 export type MatchPhase = 'lobby' | 'countdown' | 'playing' | 'goal_scored' | 'goal_replay' | 'post_match';
 export type NetTransportKind = 'azure_rtc' | 'azure_relay' | 'p2p' | 'ws';
 
@@ -40,6 +40,7 @@ export const FORMAT_MAX_PER_TEAM: Record<MatchFormat, number> = {
   '1v1': 1,
   '2v2': 2,
   '3v3': 3,
+  '4v4': 4,
 };
 
 export const BIN_TYPE_INPUT = 0x01;
@@ -67,6 +68,8 @@ export interface PlayerInfo {
 
 export interface RoomStatePayload {
   type: 'room_state';
+  /** Host fills empty spots with bots (P2P/Azure rooms) */
+  fillWithBots?: boolean;
   roomCode: string;
   transport: NetTransportKind;
   format: MatchFormat;
@@ -416,7 +419,7 @@ export function unpackDropshotTiles(src: Uint8Array, offset = 0): Uint8Array {
 }
 
 export function encodeSnapshotPacket(snap: NetWorldSnapshot): ArrayBuffer {
-  const n = Math.min(snap.cars.length, 6);
+  const n = Math.min(snap.cars.length, 8);
   const modeNum = gameModeToInt(snap.gameMode ?? 'soccar');
   const includeTiles = modeNum === 2 && snap.dropshotTiles && snap.dropshotTiles.length >= 140;
   const totalBytes = SNAP_HEADER_BYTES + n * SNAP_CAR_BYTES + (includeTiles ? DROPSHOT_PACKED_BYTES : 0);

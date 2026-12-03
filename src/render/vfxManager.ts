@@ -1188,12 +1188,11 @@ export class VFXManager {
   private updateClouds(dt: number): void {
     if (this.activeClouds <= 0) return;
     this.cloudPoints.visible = true;
-    for (let i = 0; i < this.maxClouds; i++) {
+    let liveLeft = this.activeClouds;
+    for (let i = 0; i < this.maxClouds && liveLeft > 0; i++) {
       const c = this.clouds[i];
-      if (!c.active) {
-        this.cloudSize[i] = 0;
-        continue;
-      }
+      if (!c.active) continue;
+      liveLeft--;
       c.age += dt;
       if (c.age >= c.life) {
         c.active = false;
@@ -1263,9 +1262,10 @@ export class VFXManager {
       }
     }
 
-    // Alternate exhausts across frames too (one particle per frame used to always pick the left nozzle)
-    const flip = ((this.nozzleFlip.get(car) ?? 0) + 1) & 1;
-    this.nozzleFlip.set(car, flip);
+    // Alternate exhausts per particle actually spawned. (Flipping once per frame aliased with spawn
+    // cadence: a trail spawning every other frame always landed on the same side.)
+    let nozzleCounter = this.nozzleFlip.get(car) ?? 0;
+    const nextNozzle = () => ((nozzleCounter++ & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight);
 
     // Billowing clouds behind every trail (more for the super-poofy trails)
     const poof = trail.poof ?? 1;
@@ -1275,7 +1275,7 @@ export class VFXManager {
     this.boostPuffAccum.set(car, puffAcc - puffs);
     puffs = Math.min(puffs, 10);
     for (let i = 0; i < puffs; i++) {
-      const nozzle = ((i + flip) & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
+      const nozzle = nextNozzle();
       this.tmpEmitVel.copy(carVel).multiplyScalar(0.5).addScaledVector(carFwd, -(90 + Math.random() * 160));
       this.tmpEmitVel.x += (Math.random() - 0.5) * 90;
       this.tmpEmitVel.y += 20 + Math.random() * 70;
@@ -1295,6 +1295,8 @@ export class VFXManager {
         big ? 70 : 45
       );
     }
+
+    this.nozzleFlip.set(car, nozzleCounter);
 
     const rate =
       {
@@ -1328,7 +1330,7 @@ export class VFXManager {
     const invN = 1 / n;
     for (let i = 0; i < n; i++) {
       // Alternate cleanly between left and right exhaust nozzles for balanced twin streams
-      const nozzle = ((i + flip) & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
+      const nozzle = nextNozzle();
       // Sub-frame motion interpolation prevents high-speed beading/clumping at 2300 UU/s
       const frac = (i + Math.random()) * invN;
       const diskAng = Math.random() * 6.283185;
@@ -1513,6 +1515,7 @@ export class VFXManager {
         }
       }
     }
+    this.nozzleFlip.set(car, nozzleCounter);
   }
 
   private ensureBoostRibbon(car: CarRenderer): RibbonTrail {
@@ -1662,13 +1665,12 @@ export class VFXManager {
     // 6. Zero-work idle particle path: skip loop & GPU buffer uploads when 0 particles active!
     if (this.activeParticleCount > 0) {
       this.particlePoints.visible = true;
-      for (let i = 0; i < this.maxParticles; i++) {
+      // Stop scanning once every live particle has been processed (dead slots are zeroed on death)
+      let liveLeft = this.activeParticleCount;
+      for (let i = 0; i < this.maxParticles && liveLeft > 0; i++) {
         const p = this.particles[i];
-        if (!p.active) {
-          this.particleSize[i] = 0;
-          this.particleAlpha[i] = 0;
-          continue;
-        }
+        if (!p.active) continue;
+        liveLeft--;
         p.age += dt;
         if (p.age >= p.life) {
           p.active = false;
@@ -1713,13 +1715,11 @@ export class VFXManager {
     // 6b. Normal-blended ultra-fine Alpha Boost 24k gold dust pool
     if (this.activeDustCount > 0) {
       this.dustPoints.visible = true;
-      for (let i = 0; i < this.maxDust; i++) {
+      let liveLeft = this.activeDustCount;
+      for (let i = 0; i < this.maxDust && liveLeft > 0; i++) {
         const p = this.dust[i];
-        if (!p.active) {
-          this.dustSize[i] = 0;
-          this.dustAlpha[i] = 0;
-          continue;
-        }
+        if (!p.active) continue;
+        liveLeft--;
         p.age += dt;
         if (p.age >= p.life) {
           p.active = false;

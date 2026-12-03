@@ -1,5 +1,6 @@
 import { CosmeticItem, CosmeticSlot, GOAL_EXPLOSIONS, GOAL_HORNS, Loadout, SLOTS, findItem } from '../cosmetics/catalog';
 import type { GoalExplosionKind, HornVoice } from '../cosmetics/catalog';
+import { saveCustomHorn } from '../audio/customHorn';
 
 export interface GarageCallbacks {
   onLoadoutChange: (loadout: Loadout) => void;
@@ -101,7 +102,9 @@ export class Garage {
       slot.id === 'goalExplosion'
         ? `<button class="hud-chip" data-preview="goal">Replay explosion</button>`
         : slot.id === 'goalHorn'
-          ? `<button class="hud-chip" data-preview="horn">Play horn</button>`
+          ? `<button class="hud-chip" data-preview="horn">Play horn</button>
+             <label class="hud-chip garage-upload">Upload your own…<input type="file" accept="audio/*" id="garage-horn-file" hidden /></label>
+             <span class="garage-upload-msg" id="garage-upload-msg"></span>`
           : slot.id === 'boostTrail'
             ? `<label class="garage-check"><input type="checkbox" id="garage-boost-preview" ${this.previewBoost ? 'checked' : ''}/> Show boost</label>`
             : '';
@@ -132,6 +135,14 @@ export class Garage {
     this.root.querySelector('[data-preview="goal"]')?.addEventListener('click', () =>
       this.cb.onPreviewGoalExplosion(GOAL_EXPLOSIONS[this.loadout.goalExplosion]?.kind ?? 'classic')
     );
+    this.root.querySelector<HTMLInputElement>('#garage-horn-file')?.addEventListener('change', async (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      const res = await saveCustomHorn(file);
+      if (res.ok) this.equip('goalHorn', 'custom');
+      const msg = this.root.querySelector('#garage-upload-msg');
+      if (msg) msg.textContent = res.message;
+    });
     this.root.querySelector('[data-preview="horn"]')?.addEventListener('click', () =>
       this.cb.onPreviewHorn(GOAL_HORNS[this.loadout.goalHorn]?.voice ?? 'stadium')
     );

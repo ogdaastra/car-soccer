@@ -1,4 +1,5 @@
 import { EngineVoice, HornVoice } from '../cosmetics/catalog';
+import { loadCustomHorn } from './customHorn';
 
 // Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare, countdown, demo boom)
 export class SoundEngine {
@@ -184,6 +185,9 @@ export class SoundEngine {
   private engineNodes: {
     main: OscillatorNode;
     sub: OscillatorNode;
+    /** Combustion-pulse worklet voice (used instead of main/sub when available) */
+    pulse: AudioWorkletNode | null;
+    oscStarted: boolean;
     shaper: WaveShaperNode;
     filter: BiquadFilterNode;
     gain: GainNode;
@@ -238,7 +242,15 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     n.gain.gain.setTargetAtTime(0.0001, now, 0.02);
     n.intakeGain.gain.setTargetAtTime(0.0001, now, 0.02);
-    for (const node of [n.main, n.sub, n.intake, n.whine]) node?.stop(now + 0.1);
+    if (n.oscStarted) {
+      n.main.stop(now + 0.1);
+      n.sub.stop(now + 0.1);
+    }
+    for (const node of [n.intake, n.whine]) node?.stop(now + 0.1);
+    if (n.pulse) {
+      const p = n.pulse;
+      window.setTimeout(() => p.disconnect(), 200);
+    }
     this.engineNodes = null;
   }
 
@@ -276,9 +288,27 @@ export class SoundEngine {
     sub.type = spec.subWave;
     const subGain = ctx.createGain();
     subGain.gain.value = 0.55;
-    main.connect(shaper);
-    sub.connect(subGain).connect(shaper);
-    shaper.connect(filter).connect(gain);
+    // Prefer the combustion-pulse worklet for piston engines; oscillators are the fallback
+    let pulse: AudioWorkletNode | null = null;
+    const pulseCfg = this.pulseConfig();
+    if (pulseCfg && this.workletState === 'ready') {
+      try {
+        pulse = new AudioWorkletNode(ctx, 'engine-pulse', { processorOptions: pulseCfg, outputChannelCount: [1] });
+        const pre = ctx.createGain();
+        pre.gain.value = pulseCfg.level;
+        pulse.connect(pre).connect(filter);
+        filter.connect(gain);
+      } catch {
+        pulse = null;
+      }
+    } else if (pulseCfg && this.workletState === 'none') {
+      this.loadWorklet(ctx);
+    }
+    if (!pulse) {
+      main.connect(shaper);
+      sub.connect(subGain).connect(shaper);
+      shaper.connect(filter).connect(gain);
+    }
     // Intake / exhaust breath: noise band-passed around the firing frequency
     const intake = this.loopNoise(ctx);
     const intakeFilter = ctx.createBiquadFilter();
@@ -297,10 +327,41 @@ export class SoundEngine {
       whine.connect(whineGain).connect(ctx.destination);
       whine.start();
     }
-    main.start();
-    sub.start();
+    if (!pulse) {
+      main.start();
+      sub.start();
+    }
     intake.start();
-    this.engineNodes = { main, sub, shaper, filter, gain, intake, intakeFilter, intakeGain, whine, whineGain };
+    this.engineNodes = { main, sub, pulse, oscStarted: !pulse, shaper, filter, gain, intake, intakeFilter, intakeGain, whine, whineGain };
+  }
+
+  private workletState: 'none' | 'loading' | 'ready' | 'failed' = 'none';
+
+  private loadWorklet(ctx: AudioContext): void {
+    if (!ctx.audioWorklet) {
+      this.workletState = 'failed';
+      return;
+    }
+    this.workletState = 'loading';
+    ctx.audioWorklet
+      .addModule(`${import.meta.env.BASE_URL}audio/engine-worklet.js`)
+      .then(() => {
+        this.workletState = 'ready';
+        this.teardownEngine(); // rebuild with the pulse voice on the next frame
+      })
+      .catch(() => {
+        this.workletState = 'failed';
+      });
+  }
+
+  /** Cylinders + exhaust/intake resonances per engine voice (null = no piston engine). */
+  private pulseConfig(): { cylinders: number; formants: number[]; q: number[]; gains: number[]; seed: number; level: number } | null {
+    switch (this.engineVoice) {
+      case 'v8': return { cylinders: 8, formants: [70, 190, 520, 1400], q: [3, 3.5, 3, 2], gains: [1.0, 0.7, 0.35, 0.12], seed: 8, level: 4.0 };
+      case 'turbo': return { cylinders: 4, formants: [110, 330, 900, 2200], q: [3, 3, 2.5, 2], gains: [0.8, 0.7, 0.45, 0.18], seed: 4, level: 3.6 };
+      case 'buzz': return { cylinders: 2, formants: [180, 520, 1600], q: [4, 3, 2], gains: [0.8, 0.6, 0.35], seed: 2, level: 3.6 };
+      default: return null;
+    }
   }
 
   private ensureRoadWind(ctx: AudioContext): void {
@@ -340,7 +401,7 @@ export class SoundEngine {
 
   /** Call every frame with the local car's state. */
   updateEngine(speedUU: number, throttle: number, active: boolean, onGround = true, dt = 1 / 60): void {
-    const ctx = this.ctx;
+    let ctx = this.ctx;
     const silent = !this.enabled || !active;
     if (ctx && this.roadGain && this.windGain) {
       const now = ctx.currentTime;
@@ -356,7 +417,10 @@ export class SoundEngine {
       }
       if (silent) return;
     }
-    if (!ctx || ctx.state !== 'running') return; // wait for a user gesture to unlock audio
+    // Create/resume the audio context ourselves (it used to wait for another sound to create it)
+    const live = this.ensureCtx();
+    if (!live || live.state !== 'running') return; // still waiting for a user gesture to unlock audio
+    ctx = live;
     this.ensureRoadWind(ctx);
     if (this.engineVoice === 'silent') return;
     if (!this.engineNodes) this.buildEngine(ctx);
@@ -393,9 +457,15 @@ export class SoundEngine {
     if (rpm > spec.redline * 0.985 && load > 0.5) rpm *= 0.97 + 0.03 * Math.sin(now * 60);
 
     const firing = Math.max(18, (rpm / 60) * spec.pulsesPerRev);
-    n.main.frequency.setTargetAtTime(firing, now, 0.015);
-    n.sub.frequency.setTargetAtTime(firing * 0.5, now, 0.015);
-    n.filter.frequency.setTargetAtTime((250 + firing * 3.2 + load * 1800) * spec.bright, now, 0.03);
+    if (n.pulse) {
+      n.pulse.parameters.get('rpm')?.setTargetAtTime(rpm, now, 0.02);
+      n.pulse.parameters.get('load')?.setTargetAtTime(load, now, 0.05);
+    } else {
+      n.main.frequency.setTargetAtTime(firing, now, 0.015);
+      n.sub.frequency.setTargetAtTime(firing * 0.5, now, 0.015);
+    }
+    const cutoff = n.pulse ? 900 + firing * 4 + load * 3200 : (250 + firing * 3.2 + load * 1800) * spec.bright;
+    n.filter.frequency.setTargetAtTime(cutoff, now, 0.03);
     n.intakeFilter.frequency.setTargetAtTime(firing * 2, now, 0.03);
     n.intakeGain.gain.setTargetAtTime(0.004 + load * 0.02, now, 0.05);
     const rpmNorm = rpm / spec.redline;
@@ -562,6 +632,29 @@ export class SoundEngine {
     const ctx = this.ensureCtx();
     if (!ctx) return;
     const bus = this.freshSongBus(ctx);
+    if (voice === 'custom') {
+      void loadCustomHorn()
+        .then((f) => (f ? f.blob.arrayBuffer().then((ab) => ctx.decodeAudioData(ab)) : null))
+        .then((buf) => {
+          if (this.songBus !== bus) return;
+          if (!buf) {
+            playSong(ctx, bus, SONGS.stadium); // no file picked yet
+            return;
+          }
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          const g = ctx.createGain();
+          g.gain.value = 0.85;
+          // Cap at 10 s with a short fade so long files don't drag on
+          const dur = Math.min(buf.duration, 10);
+          g.gain.setValueAtTime(0.85, ctx.currentTime + Math.max(0, dur - 0.6));
+          g.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + dur);
+          src.connect(g).connect(bus);
+          src.start(ctx.currentTime, 0, dur);
+        })
+        .catch(() => playSong(ctx, bus, SONGS.stadium));
+      return;
+    }
     if (voice === 'duck') {
       void this.loadDuck(ctx).then((buf) => {
         if (!buf || this.songBus !== bus) return;
@@ -609,7 +702,7 @@ const range = (from: number, to: number, every: number) => {
 };
 
 // All melodies below are original compositions for this game.
-const SONGS: Record<Exclude<HornVoice, 'duck'>, Song> = {
+const SONGS: Record<Exclude<HornVoice, 'duck' | 'custom'>, Song> = {
   // Stadium rock: E5 power chords, E-C#m-A-B, big snare on 2 & 4
   stadium: {
     bpm: 132, steps: 48, leadWave: 'sawtooth', chordWave: 'sawtooth', bassWave: 'sawtooth', distort: true,
