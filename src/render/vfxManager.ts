@@ -6,6 +6,9 @@ import { ShapeBurst } from './shapeBurst';
 import { CelWave } from './celWave';
 import { GoalSpotlights } from './goalSpotlights';
 import { SupersonicTrail } from './supersonicTrail';
+import { GpuParticles, makeStadiumFx, resetStadiumFx, GoalFx, GoalFxFrame, StadiumFx } from './goalfx/kit';
+import { TidalSplash } from './goalfx/tidalSplash';
+import { TwinDragons } from './goalfx/twinDragons';
 
 interface Particle {
   active: boolean;
@@ -384,11 +387,18 @@ export class VFXManager {
   /** Shape Storm's cel-shaded blue wave (a post-process the main loop renders through while active) */
   public readonly celWave = new CelWave();
   public readonly spotlights = new GoalSpotlights();
+  /** What the active stadium goal explosion wants from lights, lens and camera this frame */
+  public readonly stadium: StadiumFx = makeStadiumFx();
+  private readonly goalAdd = new GpuParticles(22000, THREE.AdditiveBlending, 9);
+  private readonly goalAlpha = new GpuParticles(18000, THREE.NormalBlending, 8);
+  private readonly bigFx: Partial<Record<GoalExplosionKind, GoalFx>> = {};
+  private activeBigFx: GoalFx | null = null;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     scene.add(this.shapeBurst.group);
     scene.add(this.spotlights.group);
+    scene.add(this.goalAlpha.mesh, this.goalAdd.mesh);
 
     for (let i = 0; i < this.maxParticles; i++) this.particles.push(makeEmptyParticle());
     for (let i = 0; i < this.maxDust; i++) this.dust.push(makeEmptyParticle());
@@ -562,6 +572,13 @@ export class VFXManager {
    * (so the live explosion doesn't play over the replay) and when it ends.
    */
   public clearGoalEffects(): void {
+    for (const fx of Object.values(this.bigFx)) fx?.clear();
+    this.activeBigFx = null;
+    this.goalAdd.clear();
+    this.goalAlpha.clear();
+    resetStadiumFx(this.stadium);
+    this.stadium.lensPulse = 0;
+    this.spotlights.setOverride(null);
     this.clearTrails();
     this.shapeBurst.clear();
     this.celWave.stop();
@@ -968,9 +985,70 @@ export class VFXManager {
     return rlPosToThree(ox, oy, oz, new THREE.Vector3());
   }
 
+  /** Lazily build one of the stadium-wide explosions (they are big, so only when first needed). */
+  private getBigFx(kind: GoalExplosionKind): GoalFx | null {
+    const have = this.bigFx[kind];
+    if (have) return have;
+    const cloud = (p: THREE.Vector3, v: THREE.Vector3, life: number, s0: number, s1: number, r: number, g: number, b: number, a: number, lift?: number, drag?: number) =>
+      this.spawnCloud(p, v, life, s0, s1, r, g, b, a, lift, drag);
+    let fx: GoalFx | null = null;
+    switch (kind) {
+      case 'splash':
+        fx = new TidalSplash(this.goalAdd, this.goalAlpha, cloud);
+        break;
+      case 'dragons':
+        fx = new TwinDragons(this.goalAdd, this.goalAlpha, cloud);
+        break;
+      default:
+        break;
+    }
+    if (fx) {
+      this.scene.add(fx.group);
+      this.bigFx[kind] = fx;
+    }
+    return fx;
+  }
+
+  /**
+   * Build (and compile the shaders of) a stadium explosion ahead of time so the first goal
+   * doesn't hitch.
+   */
+  public prepareGoalExplosion(kind: GoalExplosionKind, renderer?: THREE.WebGLRenderer, camera?: THREE.Camera): void {
+    const fx = this.getBigFx(kind);
+    if (!fx || !renderer || !camera) return;
+    const saved: Array<[THREE.Object3D, boolean]> = [];
+    const force = (o: THREE.Object3D) => o.traverse((c) => { saved.push([c, c.visible]); c.visible = true; });
+    force(fx.group);
+    force(this.goalAdd.mesh);
+    force(this.goalAlpha.mesh);
+    try {
+      renderer.compile(fx.group, camera, this.scene);
+      renderer.compile(this.goalAdd.mesh, camera, this.scene);
+      renderer.compile(this.goalAlpha.mesh, camera, this.scene);
+    } catch {
+      /* compile is only a warm-up */
+    }
+    for (const [o, v] of saved) o.visible = v;
+  }
+
+  private goalFrame(state: SimSnapshot, origin: THREE.Vector3): GoalFxFrame {
+    const f = state.goalScoredTeam === 1 ? 1 : -1;
+    const hoops = state.gameMode === 'hoops';
+    const hx = hoops ? 2966 : 4096;
+    const hz = hoops ? 3581 : 5120;
+    return { origin: origin.clone(), f, goalZ: -f * hz, hx, hz, wallH: hoops ? 1820 : 2044, team: state.goalScoredTeam === 1 ? 1 : 0 };
+  }
+
   private triggerStyledGoalExplosion(state: SimSnapshot, kind: GoalExplosionKind): void {
     this.ballTrail.clear();
     const origin = this.goalOrigin(state);
+    const big = this.getBigFx(kind);
+    if (big) {
+      for (const fx of Object.values(this.bigFx)) if (fx !== big) fx?.clear();
+      big.trigger(this.goalFrame(state, origin));
+      this.activeBigFx = big;
+      return;
+    }
     const isOrangeNet = state.goalScoredTeam === 1;
     const teamHex = isOrangeNet ? 0xf97316 : 0x38bdf8;
     // Push effects slightly out of the net toward the field so they're visible
@@ -1581,10 +1659,54 @@ export class VFXManager {
     return r;
   }
 
+  /** dev: freeze (0) or slow the stadium explosions for screenshots */
+  public fxTimeScale = 1;
+
+  /** dev: fire a stadium explosion directly and fast-forward it to time t */
+  public debugGoalFx(kind: GoalExplosionKind, team: number, t: number): void {
+    const big = this.getBigFx(kind);
+    if (!big) return;
+    this.clearGoalEffects();
+    const f = team === 1 ? 1 : -1;
+    const origin = new THREE.Vector3(0, 320, -f * 5120 - f * 260);
+    this.spotlights.trigger(team);
+    big.trigger({ origin, f, goalZ: -f * 5120, hx: 4096, hz: 5120, wallH: 2044, team });
+    this.activeBigFx = big;
+    const scale = this.fxTimeScale;
+    this.fxTimeScale = 1;
+    const steps = Math.ceil(t * 30);
+    for (let i = 0; i < steps; i++) {
+      this.updateBigFx(t / steps);
+      this.updateClouds(t / steps);
+      this.spotlights.update(t / steps);
+    }
+    this.fxTimeScale = scale;
+  }
+
+  private updateBigFx(dt: number): void {
+    dt *= this.fxTimeScale;
+    const st = this.stadium;
+    resetStadiumFx(st);
+    st.lensPulse = Math.max(0, st.lensPulse - dt * 2.2);
+    if (this.activeBigFx) {
+      this.activeBigFx.update(dt, st);
+      if (!this.activeBigFx.active) this.activeBigFx = null;
+    }
+    this.goalAdd.update(dt);
+    this.goalAlpha.update(dt);
+    if (st.flash > 0.05) {
+      this.goalFlashPos.copy(st.flashPos);
+      this.goalFlashColor = st.flashColor.getHex();
+      this.goalFlashIntensity = Math.max(this.goalFlashIntensity, st.flash);
+    }
+    this.spotlights.setOverride(st.beamOverride ? st.beamColor : null);
+  }
+
   public update(state: SimSnapshot, carRenderer: CarRenderer, dt: number): void {
     if (dt <= 0) return;
     this.elapsedTime += dt;
     this.updateStyledGoalEffects(dt);
+    this.updateBigFx(dt);
     this.shapeBurst.update(dt);
     this.celWave.update(dt);
     this.spotlights.update(dt);

@@ -135,6 +135,7 @@ export class GoalSpotlights {
     const white = new THREE.Color(0xfff7ea);
     this.beams.forEach((b, i) => {
       const c = i % 2 === 0 ? teamCol.clone().lerp(white, 0.35) : white.clone().lerp(teamCol, 0.25);
+      this.teamCols[i] = c.clone();
       (b.mat.uniforms.uColor.value as THREE.Color).copy(c);
       b.lampMat.color.copy(c).lerp(white, 0.5);
     });
@@ -154,6 +155,33 @@ export class GoalSpotlights {
       b.group.position.set(x * s, b.group.position.y, z * s);
     });
   }
+
+  private readonly teamCols: THREE.Color[] = [];
+  private overriding = false;
+
+  /** Recolour the beams for a themed goal explosion (null restores the team colours). */
+  setOverride(c: THREE.Color | null): void {
+    if (!c) {
+      if (this.overriding) {
+        this.beams.forEach((b, i) => {
+          const tc = this.teamCols[i];
+          if (!tc) return;
+          (b.mat.uniforms.uColor.value as THREE.Color).copy(tc);
+          b.lampMat.color.copy(tc).lerp(this.white, 0.5);
+        });
+      }
+      this.overriding = false;
+      return;
+    }
+    this.overriding = true;
+    this.beams.forEach((b, i) => {
+      const k = i % 2 === 0 ? 0.15 : 0.4;
+      (b.mat.uniforms.uColor.value as THREE.Color).copy(c).lerp(this.white, k);
+      b.lampMat.color.copy(c).lerp(this.white, 0.5);
+    });
+  }
+
+  private readonly white = new THREE.Color(0xfff7ea);
 
   clear(): void {
     this.age = -1;

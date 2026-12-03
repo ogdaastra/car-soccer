@@ -51,6 +51,7 @@ import {
   loadLoadout,
   saveLoadout,
 } from './cosmetics/catalog';
+import type { GoalExplosionKind } from './cosmetics/catalog';
 
 async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -133,6 +134,45 @@ async function bootstrap(): Promise<void> {
   // Single shared dynamic PointLight for boost exhaust glow & goal explosion flash
   const fxLight = new THREE.PointLight(0xff8c1a, 0, 560, 1.4);
   scene.add(fxLight);
+  // Stadium mood for the big goal explosions: dims and tints the arena lights while one plays,
+  // then puts them back exactly as they were.
+  let moodActive = false;
+  const moodBase = { hemiI: 0, sunI: 0, hemiC: new THREE.Color(), hemiG: new THREE.Color(), sunC: new THREE.Color(), fog: new THREE.Color() };
+  const moodTmp = new THREE.Color();
+  const endStadiumMood = () => {
+    if (!moodActive) return;
+    moodActive = false;
+    hemiLight.intensity = moodBase.hemiI;
+    sunLight.intensity = moodBase.sunI;
+    hemiLight.color.copy(moodBase.hemiC);
+    hemiLight.groundColor.copy(moodBase.hemiG);
+    sunLight.color.copy(moodBase.sunC);
+    if (scene.fog) scene.fog.color.copy(moodBase.fog);
+  };
+  const applyStadiumMood = () => {
+    const st = vfxManager.stadium;
+    const on = st.dim > 0.001 || st.tintAmt > 0.001;
+    if (!on) {
+      endStadiumMood();
+      return;
+    }
+    if (!moodActive) {
+      moodActive = true;
+      moodBase.hemiI = hemiLight.intensity;
+      moodBase.sunI = sunLight.intensity;
+      moodBase.hemiC.copy(hemiLight.color);
+      moodBase.hemiG.copy(hemiLight.groundColor);
+      moodBase.sunC.copy(sunLight.color);
+      if (scene.fog) moodBase.fog.copy(scene.fog.color);
+    }
+    hemiLight.intensity = moodBase.hemiI * (1 - st.dim * 0.85);
+    sunLight.intensity = moodBase.sunI * (1 - st.dim * 0.92);
+    hemiLight.color.copy(moodBase.hemiC).lerp(moodTmp.copy(moodBase.hemiC).multiply(st.tint), st.tintAmt);
+    hemiLight.groundColor.copy(moodBase.hemiG).lerp(moodTmp.copy(moodBase.hemiG).multiply(st.tint), st.tintAmt);
+    sunLight.color.copy(moodBase.sunC).lerp(moodTmp.copy(moodBase.sunC).multiply(st.tint), st.tintAmt);
+    if (scene.fog) scene.fog.color.copy(moodBase.fog).lerp(moodTmp.copy(moodBase.fog).multiply(st.tint), st.tintAmt).multiplyScalar(1 - st.dim * 0.8);
+  };
+  const shakeOffset = new THREE.Vector3();
   let replayWasPlaying = false;
   /** Garage engine preview clock (seconds since it started, -1 = off). */
   let enginePreviewT = -1;
@@ -573,6 +613,7 @@ async function bootstrap(): Promise<void> {
     night: { hemi: 0x5f7aa8, hemiGround: 0x1a2233, hemiI: 0.85, sun: 0xbcd2ff, sunI: 1.1, fog: 0x1a2640, bg: 0x0b1426, exposure: 1.12, rays: 0x9fbcff },
   };
   const applyTimeOfDayGrade = () => {
+    endStadiumMood();
     const theme = labState.mapTheme;
     const tod = labState.timeOfDay;
     arenaRenderer.setTimeOfDay(tod);
@@ -652,6 +693,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const applyMapTheme = (theme: MapLightingTheme, persist = true) => {
+    endStadiumMood();
     labState.mapTheme = theme;
     const isDay = theme === 'day';
     arenaRenderer.setTheme(theme);
@@ -2432,6 +2474,12 @@ async function bootstrap(): Promise<void> {
         camera.lookAt(dbg.cam[3], dbg.cam[4], dbg.cam[5]);
       }
       (dbg as { carPos?: number[] }).carPos = [carRenderer.group.position.x, carRenderer.group.position.y, carRenderer.group.position.z];
+      const gf = dbg as { goalFx?: { kind: string; t: number; team?: number }; fxFreeze?: boolean };
+      if (gf.goalFx) {
+        vfxManager.debugGoalFx(gf.goalFx.kind as GoalExplosionKind, gf.goalFx.team ?? 1, gf.goalFx.t);
+        gf.goalFx = undefined;
+      }
+      vfxManager.fxTimeScale = gf.fxFreeze ? 0 : 1;
       const dw = dbg as { celWave?: number[]; celWaveDt?: number };
       if (dw.celWave) {
         vfxManager.celWave.trigger(new THREE.Vector3(dw.celWave[0], dw.celWave[1], dw.celWave[2]));
@@ -2440,6 +2488,16 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    // Big goal explosions: stadium lights, lens and camera shake
+    applyStadiumMood();
+    const stFx = vfxManager.stadium;
+    postFX.setLens(stFx.lens, stFx.lensAmt, stFx.lensPulse, now / 1000, stFx.dim, stFx.tint, stFx.tintAmt * 0.6);
+    const shakeAmt = garage?.isOpen ? 0 : stFx.shake;
+    if (shakeAmt > 0.3) {
+      const tt = now / 1000;
+      shakeOffset.set(Math.sin(tt * 61.3) + Math.sin(tt * 37.1) * 0.6, Math.sin(tt * 53.7 + 1.3) * 0.8, Math.sin(tt * 47.9 + 2.1) * 0.6 + Math.sin(tt * 71.1) * 0.4).multiplyScalar(shakeAmt);
+      camera.position.add(shakeOffset);
+    } else shakeOffset.set(0, 0, 0);
     // Neon City puddles mirror the live scene (high graphics)
     arenaRenderer.neonSkyline.renderReflection(renderer, scene, camera);
     // Shape Storm toon wave renders the frame through its post-process; otherwise draw directly
@@ -2451,6 +2509,7 @@ async function bootstrap(): Promise<void> {
       renderer.setRenderTarget(null);
     }
     if (postTarget) postFX.finish(renderer, camera, !celActive);
+    camera.position.sub(shakeOffset);
     perfStats.calls = renderer.info.render.calls;
     perfStats.triangles = renderer.info.render.triangles;
     perfStats.fps = smoothFps;
@@ -2458,6 +2517,13 @@ async function bootstrap(): Promise<void> {
     perfStats.renderMs = performance.now() - tRen0;
     perfStats.pixelRatio = currentPixelRatio;
   }
+
+  // build and compile the stadium goal explosions in the background so the first goal doesn't hitch
+  window.setTimeout(() => {
+    (['splash', 'dragons', 'reaper', 'butterflies'] as const).forEach((k, i) =>
+      window.setTimeout(() => vfxManager.prepareGoalExplosion(k, renderer, camera), i * 600)
+    );
+  }, 3500);
 
   requestAnimationFrame(frame);
 }
