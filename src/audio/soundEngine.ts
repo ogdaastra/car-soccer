@@ -549,6 +549,15 @@ export class SoundEngine {
     return this.duckLoading;
   }
 
+  /** Fade out whatever goal song is playing (replay skipped, kickoff, reset). */
+  stopGoalSong(): void {
+    if (!this.songBus || !this.ctx) return;
+    const old = this.songBus;
+    old.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.06);
+    window.setTimeout(() => old.disconnect(), 500);
+    this.songBus = null;
+  }
+
   playGoalHorn(voice: HornVoice): void {
     const ctx = this.ensureCtx();
     if (!ctx) return;

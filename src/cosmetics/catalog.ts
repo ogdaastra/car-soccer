@@ -11,7 +11,8 @@ export type CosmeticSlot =
   | 'wheels'
   | 'topper'
   | 'engine'
-  | 'goalHorn';
+  | 'goalHorn'
+  | 'paint';
 
 export interface CosmeticItem {
   id: string;
@@ -42,9 +43,31 @@ export interface BoostTrailStyle {
   particles: 'alpha' | 'embers' | 'smoke' | 'pixels' | 'rings' | 'ribbon' | 'sparks' | 'bubbles';
   /** Flame length multiplier */
   length: number;
+  /** How many soft cloud puffs billow out (1 = normal, 3 = super poofy) */
+  poof?: number;
+  /** Cloud colour (0..1 rgb); defaults to a soft mix of mid/tail */
+  cloud?: [number, number, number];
 }
 
 export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
+  cumulus: {
+    id: 'cumulus', name: 'Cumulus', blurb: 'Huge fluffy white clouds billow out behind you.',
+    swatch: ['#ffffff', '#e2e8f0', '#94a3b8'],
+    core: [1, 1, 1], mid: [0.92, 0.95, 1], tail: [0.7, 0.75, 0.85], teamTinted: false, particles: 'sparks', length: 0.8,
+    poof: 3.2, cloud: [0.94, 0.95, 0.98],
+  },
+  nebula: {
+    id: 'nebula', name: 'Nebula Drift', blurb: 'Swirling violet and teal star-clouds full of glitter.',
+    swatch: ['#a855f7', '#22d3ee', '#fde68a'],
+    core: [1, 0.95, 1], mid: [0.7, 0.4, 1], tail: [0.15, 0.8, 0.9], teamTinted: false, particles: 'sparks', length: 0.9,
+    poof: 2.8, cloud: [0.55, 0.35, 0.85],
+  },
+  sunburst: {
+    id: 'sunburst', name: 'Sunburst', blurb: 'Rolling golden clouds with white-hot sparkles.',
+    swatch: ['#fff7d6', '#facc15', '#b45309'],
+    core: [1, 1, 0.92], mid: [1, 0.82, 0.3], tail: [0.95, 0.55, 0.1], teamTinted: false, particles: 'embers', length: 0.85,
+    poof: 3.0, cloud: [1, 0.78, 0.35],
+  },
   standard: {
     id: 'standard', name: 'Gold Rush (Alpha)', blurb: 'Ultra-fine shimmering 24k gold dust inspired by RL Alpha Boost.',
     swatch: ['#fffbe6', '#ffd24c', '#e07b08'],
@@ -184,6 +207,38 @@ export const GOAL_HORNS: Record<string, CosmeticItem & { voice: HornVoice }> = {
   duck: { id: 'duck', voice: 'duck', name: 'Fluffing a Duck', blurb: 'Kevin MacLeod (incompetech.com), CC BY 4.0.', swatch: ['#fde68a', '#a3e635'] },
 };
 
+// ---------- Paint ----------
+export interface PaintColour {
+  primary: number;
+  secondary: number;
+  accent: number;
+}
+const paint = (id: string, name: string, primary: number, secondary: number, accent: number, blurb: string): CosmeticItem & PaintColour => ({
+  id, name, blurb, primary, secondary, accent,
+  swatch: ['#' + primary.toString(16).padStart(6, '0'), '#' + accent.toString(16).padStart(6, '0')],
+});
+/** Body colour in Free Play / training; in team matches the body stays in team colour and this becomes the trim. */
+export const PAINTS: Record<string, CosmeticItem & PaintColour> = {
+  cobalt: paint('cobalt', 'Cobalt', 0x0b7be6, 0x0c1b33, 0x38bdf8, 'Classic deep blue.'),
+  crimson: paint('crimson', 'Crimson', 0xc81e3a, 0x1f0a10, 0xfb7185, 'Bold racing red.'),
+  sunset: paint('sunset', 'Sunset', 0xea580c, 0x1c120d, 0xfbbf24, 'Burnt orange.'),
+  lemon: paint('lemon', 'Lemon', 0xf5d90a, 0x1d1a05, 0xfff7a8, 'Bright yellow.'),
+  lime: paint('lime', 'Lime', 0x65d00f, 0x0f1d05, 0xd9f99d, 'Zesty green.'),
+  emerald: paint('emerald', 'Emerald', 0x059669, 0x071f17, 0x34d399, 'Rich jewel green.'),
+  teal: paint('teal', 'Teal', 0x0d9488, 0x06201e, 0x5eead4, 'Blue-green.'),
+  sky: paint('sky', 'Sky', 0x38bdf8, 0x0b2233, 0xe0f2fe, 'Light summer blue.'),
+  royal: paint('royal', 'Royal Purple', 0x6d28d9, 0x150a2b, 0xc4b5fd, 'Deep violet.'),
+  pink: paint('pink', 'Hot Pink', 0xec4899, 0x2a0a1a, 0xfbcfe8, 'Loud and proud.'),
+  burgundy: paint('burgundy', 'Burgundy', 0x7f1d3a, 0x1a060c, 0xf9a8d4, 'Dark wine red.'),
+  bronze: paint('bronze', 'Bronze', 0xa16207, 0x1c1305, 0xfcd34d, 'Warm metallic brown.'),
+  sand: paint('sand', 'Sand', 0xd6c09a, 0x2a2418, 0xfff3d6, 'Desert beige.'),
+  white: paint('white', 'Pearl White', 0xe8edf3, 0x1e293b, 0x38bdf8, 'Clean white.'),
+  silver: paint('silver', 'Silver', 0x9aa4b2, 0x1e2530, 0xe2e8f0, 'Cool grey metal.'),
+  graphite: paint('graphite', 'Graphite', 0x374151, 0x0b0f17, 0xf97316, 'Dark grey with orange trim.'),
+  black: paint('black', 'Midnight Black', 0x111318, 0x05060a, 0xa3e635, 'Stealthy black.'),
+  forest: paint('forest', 'Forest', 0x166534, 0x07160d, 0xbbf7d0, 'Dark woodland green.'),
+};
+
 export const SLOTS: SlotDef[] = [
   { id: 'boostTrail', label: 'Boost', items: Object.values(BOOST_TRAILS) },
   { id: 'goalExplosion', label: 'Goal Explosion', items: Object.values(GOAL_EXPLOSIONS) },
@@ -193,6 +248,7 @@ export const SLOTS: SlotDef[] = [
   { id: 'topper', label: 'Topper', items: Object.values(TOPPERS) },
   { id: 'engine', label: 'Engine Audio', items: Object.values(ENGINES) },
   { id: 'goalHorn', label: 'Goal Horn', items: Object.values(GOAL_HORNS) },
+  { id: 'paint', label: 'Paint', items: Object.values(PAINTS) },
 ];
 
 export type Loadout = Record<CosmeticSlot, string>;
@@ -206,6 +262,7 @@ export const DEFAULT_LOADOUT: Loadout = {
   topper: 'none',
   engine: 'v8',
   goalHorn: 'stadium',
+  paint: 'cobalt',
 };
 
 const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
@@ -217,6 +274,7 @@ const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
   topper: TOPPERS,
   engine: ENGINES,
   goalHorn: GOAL_HORNS,
+  paint: PAINTS,
 };
 
 /** Look up any item by slot + id */

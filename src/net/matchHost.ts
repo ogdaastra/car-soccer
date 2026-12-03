@@ -358,6 +358,7 @@ export class MatchHostEngine {
   /** Detect new touches each step and credit touches, shots on goal and saves (+ RL-style points). */
   private trackTouchStats(): void {
     const st = this.sim.state;
+    let statsChanged = false;
     for (let i = 0; i < st.carCount; i++) {
       const car = st.cars[i];
       const prevTick = this.prevCarHitTick[car.slot] ?? 0;
@@ -371,12 +372,14 @@ export class MatchHostEngine {
           const after = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, enemyGoalY);
           if (after && after.t < 2.5 && Math.abs(after.x) < 1000) {
             p.shots = (p.shots ?? 0) + 1;
+            statsChanged = true;
             p.score = (p.score ?? 0) + 20;
           }
           const before = MatchHostEngine.crossing(this.prevBallPos, this.prevBallVel, ownGoalY);
           const stillIn = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, ownGoalY);
           if (before && before.t < 1.6 && Math.abs(before.x) < 950 && !(stillIn && stillIn.t < 2 && Math.abs(stillIn.x) < 950)) {
             p.saves = (p.saves ?? 0) + 1;
+            statsChanged = true;
             p.score = (p.score ?? 0) + 50;
           }
         }
@@ -385,6 +388,8 @@ export class MatchHostEngine {
     }
     this.prevBallPos = [st.ballPosRL[0], st.ballPosRL[1], st.ballPosRL[2]];
     this.prevBallVel = [st.ballVelRL[0], st.ballVelRL[1], st.ballVelRL[2]];
+    // Push shots/saves to everyone right away (drives the +points popups)
+    if (statsChanged) this.cb.onRoomStateChanged();
   }
 
   private isMatchDecidedAfterGoal(): boolean {

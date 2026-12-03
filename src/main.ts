@@ -28,6 +28,8 @@ import { Garage } from './ui/garage';
 import { PlayMenu } from './ui/playMenu';
 import { TrainingController } from './training/trainingController';
 import { AccountPanel } from './ui/accountPanel';
+import { TabScoreboard } from './ui/tabScoreboard';
+import { PointPopups, PointEvent } from './ui/pointPopups';
 import { fetchAccount } from './account/account';
 import { claimBeta } from './account/beta';
 import {
@@ -203,6 +205,28 @@ async function bootstrap(): Promise<void> {
   let garageOrbit = 0;
   let prevLocalBoost = -1;
   let lastCrowdOohAt = 0;
+  const pointPopups = new PointPopups(document.body);
+  let myStatBaseline: { goals: number; shots: number; saves: number; demos: number } | null = null;
+  const fpPrevBall = { pos: [0, 0, 93] as [number, number, number], vel: [0, 0, 0] as [number, number, number] };
+  /** Where (x) and when the ball crosses goal line y = goalY, ignoring bounces; null if not heading there. */
+  const crossing = (pos: [number, number, number], vel: [number, number, number], goalY: number) => {
+    const dy = goalY - pos[1];
+    if (Math.abs(vel[1]) < 1 || Math.sign(dy) !== Math.sign(vel[1])) return null;
+    const t = dy / vel[1];
+    return { x: pos[0] + vel[0] * t, t };
+  };
+  /** Free Play / training: classify the local player's touch (Blue attacks +Y) */
+  const classifyFreePlayTouch = (pos: [number, number, number], vel: [number, number, number]): PointEvent | null => {
+    const before = crossing(fpPrevBall.pos, fpPrevBall.vel, -5120);
+    const stillIn = crossing(pos, vel, -5120);
+    if (before && before.t < 1.6 && Math.abs(before.x) < 950 && !(stillIn && stillIn.t < 2 && Math.abs(stillIn.x) < 950)) {
+      return Math.hypot(...fpPrevBall.vel) > 2500 || before.t < 0.35 ? 'epicSave' : 'save';
+    }
+    const after = crossing(pos, vel, 5120);
+    if (after && after.t < 2.5 && Math.abs(after.x) < 1000) return 'shot';
+    if (fpPrevBall.pos[1] < -2600 && vel[1] > 1300) return 'clear';
+    return null;
+  };
 
   const ensureRemoteCarRenderer = (idx: number): CarRenderer => {
     while (remoteCarRenderers.length <= idx) {
@@ -625,6 +649,7 @@ async function bootstrap(): Promise<void> {
     prevHasSecond = false;
     prevOnGround = true;
     prevPose.valid = false;
+    sound.stopGoalSong();
     sim.resetKickoff(preset);
     if (sim.state.gameMode === 'dropshot') {
       sim.resetDropshotTiles();
@@ -668,10 +693,11 @@ async function bootstrap(): Promise<void> {
   };
 
   const restoreOfflineFreePlay = () => {
+    myStatBaseline = null;
     replayManager.stop();
     if (localTeam !== 0) {
       localTeam = 0;
-      carRenderer.setLoadout(loadout, 0);
+      carRenderer.setLoadout(loadout, 0, false);
     }
     hud.updateReplayUI({
       kind: 'none',
@@ -719,6 +745,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const exitReplay = () => {
+    sound.stopGoalSong();
     if (!replayManager.isPlaying) return;
     const prevKind = replayManager.kind;
     if (prevKind === 'goal_instant' && online?.isInMatch) {
@@ -750,6 +777,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const skipOrExitGoalReplay = () => {
+    sound.stopGoalSong();
     if (replayManager.kind !== 'goal_instant') return;
     if (online?.isInMatch) {
       online.skipGoalReplay();
@@ -930,10 +958,18 @@ async function bootstrap(): Promise<void> {
         }
         if (training?.isActive) training.stop();
         if (myP) {
-          if (myP.team !== localTeam) {
-            localTeam = myP.team;
-            carRenderer.setLoadout(loadout, localTeam);
+          localTeam = myP.team;
+          // +points popups from our own stat changes (bots & online)
+          const now = { goals: myP.goals, shots: myP.shots ?? 0, saves: myP.saves ?? 0, demos: myP.demos };
+          if (myStatBaseline && now.goals + now.shots + now.saves + now.demos >= myStatBaseline.goals + myStatBaseline.shots + myStatBaseline.saves + myStatBaseline.demos) {
+            if (now.goals > myStatBaseline.goals) pointPopups.show('goal');
+            if (now.saves > myStatBaseline.saves) pointPopups.show('save');
+            if (now.shots > myStatBaseline.shots) pointPopups.show('shot');
+            if (now.demos > myStatBaseline.demos) pointPopups.show('demo');
           }
+          myStatBaseline = now;
+          // In rooms the body uses the team colour; your Garage paint becomes the trim (no-op unless changed)
+          carRenderer.setLoadout(loadout, localTeam, true);
           // Share our cosmetics with the room (host, guests & dedicated server all accept it)
           const code = encodeLoadout(loadout);
           if (myP.cosmetics !== code) online.updateLocalProfile({ cosmetics: code });
@@ -965,6 +1001,7 @@ async function bootstrap(): Promise<void> {
           });
         }
         if (state.phase === 'countdown' && prevMatchPhase !== 'countdown') {
+          sound.stopGoalSong();
           prevGoalTeam = -1;
           prevCountdownNum = 4;
           hud.setOnlineGoalEvent(null);
@@ -1136,6 +1173,26 @@ async function bootstrap(): Promise<void> {
     onStartTraining: startTraining,
     onOpenChange: () => syncControlsLock(),
   });
+
+  // ---------- Hold Tab: scoreboard ----------
+  const tabScoreboard = new TabScoreboard(document.body);
+  const formatClock = () => {
+    const c = online.getLatestMatchClock();
+    const t = Math.max(0, Math.ceil(c.matchTimeSec));
+    return `${c.overtime ? '+' : ''}${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Tab') return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    e.preventDefault();
+    tabScoreboard.setVisible(true);
+    tabScoreboard.update(online.roomState, formatClock());
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Tab') tabScoreboard.setVisible(false);
+  });
+  window.addEventListener('blur', () => tabScoreboard.setVisible(false));
+  window.setInterval(() => tabScoreboard.update(online.roomState, formatClock()), 250);
 
   // ---------- Accounts (Azure Static Web Apps sign-in) + beta rewards ----------
   accountPanel = new AccountPanel(document.body, {
@@ -1590,6 +1647,7 @@ async function bootstrap(): Promise<void> {
       }
       if (!isReplayActive) recordStepJumpEvents();
       if (prevSnap && prevSnap.phase === 'countdown' && prevRemoteSnapPhase !== 'countdown') {
+        sound.stopGoalSong();
         vfxManager.clearTrails();
         ballRenderer.update(sim.state, 0);
         cameraController.snapToState(sim.state, camera);
@@ -1674,6 +1732,10 @@ async function bootstrap(): Promise<void> {
     if (!simPaused && !replayManager.isPlaying) {
       replayManager.recordSample(st, rawDt, labState.carPaintIndex);
 
+      if (st.lastBallHitTick > lastHitTickSeen && !isOnlineMatch) {
+        const ev = classifyFreePlayTouch(st.ballPosRL, st.ballVelRL);
+        if (ev) pointPopups.show(ev);
+      }
       if (st.lastBallHitTick > lastHitTickSeen) {
         lastHitTickSeen = st.lastBallHitTick;
         const extraSpd = Math.hypot(
@@ -1764,6 +1826,9 @@ async function bootstrap(): Promise<void> {
       }
 
       // Exact RL PostGoalScored flow: 3.0 game s (360 ticks) with ScoreSlomoCurve & Explosion_Large shake
+      if (st.goalScoredTeam !== -1 && prevGoalTeam === -1 && !isOnlineMatch && st.goalScoredTeam === 1) {
+        pointPopups.show('goal');
+      }
       if (st.goalScoredTeam !== -1 && prevGoalTeam === -1) {
         prevGoalTeam = st.goalScoredTeam;
         celebrateGoal(st);
@@ -1793,6 +1858,8 @@ async function bootstrap(): Promise<void> {
         }
       }
     }
+    fpPrevBall.pos = [st.ballPosRL[0], st.ballPosRL[1], st.ballPosRL[2]];
+    fpPrevBall.vel = [st.ballVelRL[0], st.ballVelRL[1], st.ballVelRL[2]];
     const simMs = performance.now() - tSim0;
 
     // Advance active Instant Goal Replay or Interactive Replay Theater playback
@@ -1843,7 +1910,7 @@ async function bootstrap(): Promise<void> {
         r.setPaintPreset(c.paintIndex);
         r.setVisible(true);
         const player = online.roomState?.players.find((p) => p.slot === c.slot);
-        r.setLoadout(player ? decodeLoadout(player.cosmetics) : loadout, c.team);
+        r.setLoadout(player ? decodeLoadout(player.cosmetics) : loadout, c.team, !!online.roomState);
         r.setNameplate(player?.name ?? null, c.team);
         r.updateFromMultiCar(c, repDt);
         vfxManager.emitRemoteBoost(r, c.isBoosting && !c.isDemoed, repDt);
@@ -1919,7 +1986,7 @@ async function bootstrap(): Promise<void> {
           const player = online.roomState.players.find((p) => p.slot === c.slot);
           const paint = player?.paintIndex ?? (c.team === 0 ? 0 : 1);
           r.setPaintPreset(paint);
-          r.setLoadout(decodeLoadout(player?.cosmetics), c.team);
+          r.setLoadout(decodeLoadout(player?.cosmetics), c.team, true);
           r.setVisible(true);
           r.setNameplate(player?.name ?? `P${c.slot + 1}`, c.team);
           r.updateFromMultiCar(c, worldDt);
