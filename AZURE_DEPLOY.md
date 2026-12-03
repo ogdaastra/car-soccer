@@ -30,17 +30,20 @@ Open the generated `https://rl-physics-azure.<region>.azurecontainerapps.io` lin
 
 ---
 
-## 3. Goal Horn Gallery Storage (Recommended)
-The Garage's **Horn Studio** lets signed-in players cut a section (up to 8 s) from their own song, save it to their account and share it in a public gallery. Everyone in an online match then hears that horn when its owner scores. The clips are served by the same managed function app at `/api/horns`.
+## 3. Goal Horn Gallery (Free, No Setup)
+The Garage's **Horn Studio** lets signed-in players cut a section (up to 8 s) from their own song, save it to their account and share it in a public gallery. Everyone in an online match then hears that horn when its owner scores.
 
-To keep saved horns permanently, give the API an Azure Storage account:
+Horns are stored in this GitHub repository, so there's nothing to pay for and no keys to set:
 
-1. Create a Storage account (Standard, LRS is plenty) in the Azure Portal, then copy its **Connection string** under **Security + networking → Access keys**.
-2. In your Static Web App, open **Settings → Environment variables**, and add:
-   - `HORN_STORAGE_CONNECTION_STRING` = that connection string
-   - optional `HORN_STORAGE_CONTAINER` = blob container name (default `goal-horns`; it's created automatically and stays private, because clips are streamed through the API)
-3. Save. The next API request picks it up.
+1. A new horn is held in memory by `/api/horns` and works straight away.
+2. Every 10 minutes the **Goal horn gallery sync** Action (`.github/workflows/horn-gallery.yml`) picks it up and commits it to `horn-gallery/` using the workflow's built-in `GITHUB_TOKEN`. Those commits don't redeploy the site.
+3. From then on the API reads it back from the repo, so horns survive restarts and ship with the code.
 
-Without this setting the gallery still works, but clips are kept in memory, so they disappear whenever Azure restarts the function app. The Horn Studio shows a warning while that's the case.
+Things to know:
+- The repository must stay **public** (the API reads `horn-gallery/` from `raw.githubusercontent.com`).
+- GitHub pauses scheduled workflows after 60 days with no repository activity. If that happens, re-enable it from the repo's **Actions** tab. You can also run it any time with **Run workflow**.
+- If the site's URL changes, update `SITE_URL` at the top of the workflow.
+- To take a horn down, delete its entry from `horn-gallery/index.json` and its file from `horn-gallery/clips/`.
+- Optional app settings: `HORN_GALLERY_REPO` (default `ogdaastra/car-soccer`, or `off` for memory only) and `HORN_GALLERY_BRANCH` (default `main`).
 
-Limits enforced by the API: sign-in is required to upload or delete; each clip is at most 640 KB and 8.5 s long; each player can keep 12 horns; uploads are rate-limited to one every 8 seconds. Account names are shown without the email part.
+Limits enforced by the API: sign-in is required to upload or delete; each clip is at most 640 KB and 8.5 s long; each player can keep 12 horns; the gallery holds up to 400; uploads are rate-limited. Owners are stored as one-way keys, and account names are shown without the email part.
