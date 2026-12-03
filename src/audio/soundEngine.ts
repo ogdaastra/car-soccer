@@ -1,6 +1,8 @@
 import { EngineVoice, HornVoice } from '../cosmetics/catalog';
 import { loadCustomHorn } from './customHorn';
 import { fetchClipBytes } from './hornGallery';
+import { playExplosionSfx } from './explosionSfx';
+import type { GoalExplosionKind } from '../cosmetics/catalog';
 
 // Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare, countdown, demo boom)
 export class SoundEngine {
@@ -740,6 +742,39 @@ export class SoundEngine {
         /* already stopped */
       }
     };
+  }
+
+  private fxBus: GainNode | null = null;
+
+  /**
+   * The goal-explosion sound for `kind`. A new one fades out whatever explosion sound is still
+   * playing, so previews in the Garage never stack.
+   */
+  playGoalExplosion(kind: GoalExplosionKind): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    if (this.fxBus) {
+      const old = this.fxBus;
+      old.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.05);
+      window.setTimeout(() => old.disconnect(), 400);
+    }
+    const bus = ctx.createGain();
+    bus.gain.value = 1;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.ratio.value = 4;
+    bus.connect(comp).connect(ctx.destination);
+    this.fxBus = bus;
+    playExplosionSfx(ctx, bus, this.getNoise(ctx), kind);
+  }
+
+  /** Cut the explosion sound short (e.g. a replay was skipped). */
+  stopGoalExplosion(): void {
+    if (!this.fxBus || !this.ctx) return;
+    const old = this.fxBus;
+    old.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.05);
+    window.setTimeout(() => old.disconnect(), 400);
+    this.fxBus = null;
   }
 
   /** Fade out whatever goal song is playing (replay skipped, kickoff, reset). */

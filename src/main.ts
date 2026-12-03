@@ -134,6 +134,18 @@ async function bootstrap(): Promise<void> {
   const fxLight = new THREE.PointLight(0xff8c1a, 0, 560, 1.4);
   scene.add(fxLight);
   let replayWasPlaying = false;
+  /** Garage engine preview clock (seconds since it started, -1 = off). */
+  let enginePreviewT = -1;
+  const ENGINE_PREVIEW_LEN = 3.6;
+  /** Virtual road speed + throttle for the garage engine preview at time t. */
+  const enginePreviewCurve = (t: number): [number, number] => {
+    if (t < 0.3) return [0, 0];
+    if (t < 2.3) {
+      const u = (t - 0.3) / 2.0;
+      return [2250 * (1 - Math.pow(1 - u, 1.7)), 1];
+    }
+    return [2250 * Math.exp(-(t - 2.3) * 2.6), 0];
+  };
 
   const cameraController = new CameraController();
   const garageCam = new GarageCamera(renderer.domElement);
@@ -1303,8 +1315,9 @@ async function bootstrap(): Promise<void> {
   });
   const celebrateGoal = (snap: typeof sim.state) => {
     const l = scorerLoadout();
-    vfxManager.triggerGoalExplosion(snap, GOAL_EXPLOSIONS[l.goalExplosion]?.kind ?? 'classic');
-    sound.playGoal();
+    const kind = GOAL_EXPLOSIONS[l.goalExplosion]?.kind ?? 'classic';
+    vfxManager.triggerGoalExplosion(snap, kind);
+    sound.playGoalExplosion(kind);
     playHorn(l.goalHorn, l === loadout);
     sound.playCrowd('cheer', 1);
     input.rumble(1, 0.8, 420);
@@ -1326,11 +1339,17 @@ async function bootstrap(): Promise<void> {
   garage = new Garage(document.body, loadout, {
     onLoadoutChange: applyLoadout,
     onPreviewGoalExplosion: (kind) => {
+      // one preview at a time: wipe the last one (visuals and sound) before firing the next
+      vfxManager.clearGoalEffects();
       vfxManager.triggerGoalExplosion(goalPreviewState(), kind);
+      sound.playGoalExplosion(kind);
     },
     onPreviewHorn: (h) => playHorn(h, true),
     hornStudio,
-    onPreviewEngine: () => sound.playJump(false),
+    onPreviewEngine: () => {
+      // rev on the spot: the wheels spin and the engine climbs through the gears, the car stays put
+      enginePreviewT = 0;
+    },
     isUnlocked: (item) => item.exclusive !== 'beta' || hasBeta,
     onLockedClick: () => accountPanel?.setOpen(true),
     onOpenChange: (open) => {
@@ -2186,8 +2205,9 @@ async function bootstrap(): Promise<void> {
       ensureArenaMode(repSt.gameMode);
 
       if (replayManager.justTriggeredGoalExplosionInReplay) {
-        vfxManager.triggerGoalExplosion(repSt, GOAL_EXPLOSIONS[scorerLoadout().goalExplosion]?.kind ?? 'classic');
-        sound.playGoal();
+        const repKind = GOAL_EXPLOSIONS[scorerLoadout().goalExplosion]?.kind ?? 'classic';
+        vfxManager.triggerGoalExplosion(repSt, repKind);
+        sound.playGoalExplosion(repKind);
       }
 
       const focusSlot = replayManager.activeMeta?.focusSlot ?? (repSt.cars[0]?.slot ?? 0);
@@ -2345,6 +2365,21 @@ async function bootstrap(): Promise<void> {
         carRenderer.forceBoostVisual = preview;
         vfxManager.previewBoost = preview;
         if (preview) vfxManager.update(renderSt, carRenderer, rawDt);
+        if (enginePreviewT >= 0 && !isOnlineMatch) {
+          enginePreviewT += rawDt;
+          if (enginePreviewT >= ENGINE_PREVIEW_LEN) {
+            enginePreviewT = -1;
+            sound.updateEngine(0, 0, false, true, rawDt);
+          } else {
+            const [v, thr] = enginePreviewCurve(enginePreviewT);
+            sound.updateEngine(v, thr, true, true, rawDt);
+            carRenderer.spinWheelsInPlace(v, rawDt);
+          }
+        } else if (!isOnlineMatch) {
+          sound.updateEngine(0, 0, false, true, rawDt);
+        }
+      } else if (enginePreviewT >= 0) {
+        enginePreviewT = -1;
       }
 
       hud.updateReplayUI({

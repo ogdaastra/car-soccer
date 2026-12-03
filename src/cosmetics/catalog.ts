@@ -122,7 +122,18 @@ export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
 };
 
 // ---------- Goal explosions ----------
-export type GoalExplosionKind = 'classic' | 'fireworks' | 'dome' | 'confetti' | 'lightning' | 'implode' | 'shapes';
+export type GoalExplosionKind =
+  | 'classic'
+  | 'fireworks'
+  | 'dome'
+  | 'confetti'
+  | 'lightning'
+  | 'implode'
+  | 'shapes'
+  | 'splash'
+  | 'dragons'
+  | 'reaper'
+  | 'butterflies';
 export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosionKind }> = {
   classic: { id: 'classic', kind: 'classic', name: 'Standard Blast', blurb: 'Team-coloured flash and sparks.', swatch: ['#fde68a', '#f97316'] },
   fireworks: { id: 'fireworks', kind: 'fireworks', name: 'Finale', blurb: 'Rockets burst into a fireworks show.', swatch: ['#f472b6', '#facc15', '#60a5fa'] },
@@ -131,6 +142,10 @@ export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosio
   lightning: { id: 'lightning', kind: 'lightning', name: 'Thunderclap', blurb: 'Lightning bolts strike the goal.', swatch: ['#f8fafc', '#a78bfa'] },
   shapes: { id: 'shapes', kind: 'shapes', name: 'Shape Storm', blurb: 'A blue plasma blast that hurls glowing triangles, squares, circles and crosses everywhere.', swatch: ['#e0f2fe', '#38bdf8', '#1d4ed8'] },
   implode: { id: 'implode', kind: 'implode', name: 'Singularity', blurb: 'Everything collapses into a black hole, then pops.', swatch: ['#0f172a', '#7c3aed'] },
+  splash: { id: 'splash', kind: 'splash', name: 'Tidal Splash', blurb: 'The net bursts into a towering wall of water that crashes across the whole pitch and rains down on the stadium.', swatch: ['#e0f7ff', '#22d3ee', '#0369a1'] },
+  dragons: { id: 'dragons', kind: 'dragons', name: 'Twin Dragons', blurb: 'Two fire-breathing dragons tear out of a blast and duel around the stadium, raining fireworks and flame.', swatch: ['#fde68a', '#ef4444', '#7f1d1d'] },
+  reaper: { id: 'reaper', kind: 'reaper', name: 'Reaper\'s Harvest', blurb: 'The lights die, a giant reaper rises over the goal and its scythe slashes the arena in two.', swatch: ['#a3e635', '#14532d', '#020617'] },
+  butterflies: { id: 'butterflies', kind: 'butterflies', name: 'Butterfly Bloom', blurb: 'Glowing roots race across the pitch, flowers burst open everywhere and a huge swarm of butterflies takes off.', swatch: ['#fbcfe8', '#c084fc', '#22c55e'] },
 };
 
 // ---------- Decals ----------

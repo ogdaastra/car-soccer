@@ -1662,6 +1662,15 @@ export class CarRenderer {
     }
   }
 
+  /**
+   * Garage engine preview: spin the wheels at a given road speed (UU/s) while the car stays put,
+   * like a car on a dyno. Works while the sim is paused.
+   */
+  public spinWheelsInPlace(speedUU: number, dt: number): void {
+    this.wheelSpinAngle += (speedUU / Math.max(this.backVisualRadius, 12)) * dt;
+    for (const w of this.wheelSpins) if (w) w.rotation.x = -this.wheelSpinAngle;
+  }
+
   public update(state: SimSnapshot, ballCam: boolean, dt: number, braking = false): void {
     if (state.carBodyIndex !== this.currentBodyIndex) {
       this.rebuildBody(state.carBodyIndex);
