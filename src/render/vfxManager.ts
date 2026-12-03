@@ -3,6 +3,7 @@ import { SimSnapshot, rlPosToThree } from '../physics/simClient';
 import { CarRenderer } from './carRenderer';
 import { GoalExplosionKind } from '../cosmetics/catalog';
 import { ShapeBurst } from './shapeBurst';
+import { CelWave } from './celWave';
 
 interface Particle {
   active: boolean;
@@ -378,6 +379,8 @@ export class VFXManager {
   }
 
   private shapeBurst = new ShapeBurst();
+  /** Shape Storm's cel-shaded blue wave (a post-process the main loop renders through while active) */
+  public readonly celWave = new CelWave();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -953,6 +956,7 @@ export class VFXManager {
         this.goalFlashColor = 0x60a5fa;
         this.goalFlashIntensity = 30;
         this.shapeBurst.trigger(origin, fieldDir);
+        this.celWave.trigger(origin);
         break;
       }
       case 'fireworks': {
@@ -1542,6 +1546,7 @@ export class VFXManager {
     this.elapsedTime += dt;
     this.updateStyledGoalEffects(dt);
     this.shapeBurst.update(dt);
+    this.celWave.update(dt);
     if (this.shapeBurst.flash > 0) {
       // keep the arena lit blue while the storm rages
       this.goalFlashColor = 0x60a5fa;

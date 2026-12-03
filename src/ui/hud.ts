@@ -648,8 +648,18 @@ export class HudController {
     }
   }
 
-  showDemoEvent(ev: DemoEventPayload, nowMs = performance.now()): void {
-    this.demoFeedEl.textContent = `💥 ${ev.attackerName.toUpperCase()} DEMOLISHED ${ev.victimName.toUpperCase()}!`;
+  private squashedByBoss = false;
+
+  showDemoEvent(ev: DemoEventPayload, nowMs = performance.now(), byBoss = false, victimIsMe = false): void {
+    if (byBoss && victimIsMe) {
+      this.demoFeedEl.textContent = 'Ruofan squashed you!';
+    } else if (byBoss) {
+      this.demoFeedEl.textContent = `💥 Ruofan squashed ${ev.victimName}!`;
+    } else {
+      this.demoFeedEl.textContent = `💥 ${ev.attackerName.toUpperCase()} DEMOLISHED ${ev.victimName.toUpperCase()}!`;
+    }
+    this.demoFeedEl.classList.toggle('boss-squash', byBoss);
+    if (victimIsMe) this.squashedByBoss = byBoss;
     this.demoFeedEl.classList.remove('hidden');
     this.demoFeedUntil = nowMs + 3200;
   }
@@ -827,7 +837,9 @@ export class HudController {
 
       // Local demo respawn banner
       if (state.isDemoed && room.phase !== 'goal_replay') {
-        this.demoRespawnEl.textContent = `DEMOLISHED · RESPAWNING IN ${state.demoRespawnTimer.toFixed(1)}s`;
+        this.demoRespawnEl.textContent = this.squashedByBoss
+          ? `Ruofan squashed you! · RESPAWNING IN ${state.demoRespawnTimer.toFixed(1)}s`
+          : `DEMOLISHED · RESPAWNING IN ${state.demoRespawnTimer.toFixed(1)}s`;
         this.demoRespawnEl.classList.remove('hidden');
       } else {
         this.demoRespawnEl.classList.add('hidden');

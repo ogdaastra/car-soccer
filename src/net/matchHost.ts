@@ -454,7 +454,10 @@ export class MatchHostEngine {
           const enemyGoalY = p.team === 0 ? 5120 : -5120;
           const ownGoalY = -enemyGoalY;
           const after = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, enemyGoalY);
-          if (after && after.t < 2.5 && Math.abs(after.x) < 1000 && this.statReady(p.id, 'shot')) {
+          // Shots on goal only count when struck inside the opponent's penalty box
+          const bp = st.ballPosRL;
+          const inBox = Math.abs(bp[0]) < 1600 + 160 && Math.abs(bp[1]) > 5120 - 1280 - 220 && Math.sign(bp[1]) === Math.sign(enemyGoalY);
+          if (after && inBox && after.t < 2.5 && Math.abs(after.x) < 1000 && this.statReady(p.id, 'shot')) {
             p.shots = (p.shots ?? 0) + 1;
             statsChanged = true;
             p.score = (p.score ?? 0) + 20;

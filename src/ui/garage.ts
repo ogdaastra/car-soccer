@@ -1,11 +1,14 @@
-import { CosmeticItem, CosmeticSlot, GOAL_EXPLOSIONS, GOAL_HORNS, Loadout, SLOTS, findItem } from '../cosmetics/catalog';
-import type { GoalExplosionKind, HornVoice } from '../cosmetics/catalog';
-import { saveCustomHorn } from '../audio/customHorn';
+import { CosmeticItem, CosmeticSlot, GOAL_EXPLOSIONS, Loadout, SLOTS, findItem } from '../cosmetics/catalog';
+import type { GoalExplosionKind } from '../cosmetics/catalog';
+import { HornStudio } from './hornStudio';
 
 export interface GarageCallbacks {
   onLoadoutChange: (loadout: Loadout) => void;
   onPreviewGoalExplosion: (kind: GoalExplosionKind) => void;
-  onPreviewHorn: (voice: HornVoice) => void;
+  /** Play a goal horn by loadout value (a catalog id or a gallery "clip:<id>") */
+  onPreviewHorn: (goalHorn: string) => void;
+  /** Horn studio shown in the Goal Horn tab (cut a clip from a song, gallery) */
+  hornStudio?: HornStudio;
   onPreviewEngine: () => void;
   onOpenChange: (open: boolean) => void;
   /** Whether the player owns an exclusive item (beta rewards) */
@@ -41,6 +44,7 @@ export class Garage {
     this.isOpen = open;
     this.root.classList.toggle('hidden', !open);
     if (open) this.render();
+    else this.cb.hornStudio?.unmount();
     this.cb.onOpenChange(open);
   }
 
@@ -71,9 +75,14 @@ export class Garage {
     this.loadout = { ...this.loadout, [slot]: id };
     this.cb.onLoadoutChange(this.loadout);
     if (slot === 'goalExplosion') this.cb.onPreviewGoalExplosion(GOAL_EXPLOSIONS[id]?.kind ?? 'classic');
-    if (slot === 'goalHorn') this.cb.onPreviewHorn(GOAL_HORNS[id]?.voice ?? 'stadium');
+    if (slot === 'goalHorn') this.cb.onPreviewHorn(id);
     if (slot === 'engine') this.cb.onPreviewEngine();
     this.render();
+  }
+
+  /** Equip a goal horn from the horn studio (catalog id or "clip:<id>") */
+  equipHorn(value: string): void {
+    this.equip('goalHorn', value);
   }
 
   private render(): void {
@@ -102,9 +111,7 @@ export class Garage {
       slot.id === 'goalExplosion'
         ? `<button class="hud-chip" data-preview="goal">Replay explosion</button>`
         : slot.id === 'goalHorn'
-          ? `<button class="hud-chip" data-preview="horn">Play horn</button>
-             <label class="hud-chip garage-upload">Upload your own…<input type="file" accept="audio/*" id="garage-horn-file" hidden /></label>
-             <span class="garage-upload-msg" id="garage-upload-msg"></span>`
+          ? `<button class="hud-chip" data-preview="horn">Play horn</button>`
           : slot.id === 'boostTrail'
             ? `<label class="garage-check"><input type="checkbox" id="garage-boost-preview" ${this.previewBoost ? 'checked' : ''}/> Show boost</label>`
             : '';
@@ -119,8 +126,11 @@ export class Garage {
       </div>
       <div class="garage-tabs" role="tablist">${tabs}</div>
       <div class="garage-preview-row">${previewRow}</div>
-      <div class="garage-grid">${items}</div>
+      <div class="garage-grid">${slot.id === 'goalHorn' && this.cb.hornStudio ? '<div class="horn-studio"></div>' : ''}${items}</div>
     `;
+    const studioEl = this.root.querySelector<HTMLElement>('.horn-studio');
+    if (studioEl) this.cb.hornStudio!.mount(studioEl);
+    else this.cb.hornStudio?.unmount();
 
     this.root.querySelector('#garage-close')!.addEventListener('click', () => this.setOpen(false));
     this.root.querySelectorAll<HTMLButtonElement>('[data-slot]').forEach((b) =>
@@ -135,17 +145,7 @@ export class Garage {
     this.root.querySelector('[data-preview="goal"]')?.addEventListener('click', () =>
       this.cb.onPreviewGoalExplosion(GOAL_EXPLOSIONS[this.loadout.goalExplosion]?.kind ?? 'classic')
     );
-    this.root.querySelector<HTMLInputElement>('#garage-horn-file')?.addEventListener('change', async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      const res = await saveCustomHorn(file);
-      if (res.ok) this.equip('goalHorn', 'custom');
-      const msg = this.root.querySelector('#garage-upload-msg');
-      if (msg) msg.textContent = res.message;
-    });
-    this.root.querySelector('[data-preview="horn"]')?.addEventListener('click', () =>
-      this.cb.onPreviewHorn(GOAL_HORNS[this.loadout.goalHorn]?.voice ?? 'stadium')
-    );
+    this.root.querySelector('[data-preview="horn"]')?.addEventListener('click', () => this.cb.onPreviewHorn(this.loadout.goalHorn));
     this.root.querySelector<HTMLInputElement>('#garage-boost-preview')?.addEventListener('change', (e) => {
       this.previewBoost = (e.target as HTMLInputElement).checked;
     });

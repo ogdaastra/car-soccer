@@ -1296,6 +1296,21 @@ kbd {
   pointer-events: none;
 }
 
+.demo-feed.boss-squash {
+  font-size: 17px;
+  letter-spacing: 0.04em;
+  color: #fff7ed;
+  background: linear-gradient(135deg, rgba(91, 33, 182, 0.95), rgba(190, 18, 60, 0.95));
+  border-color: rgba(244, 114, 182, 0.8);
+  box-shadow: 0 0 22px rgba(236, 72, 153, 0.45);
+  animation: boss-squash-pop 0.45s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+@keyframes boss-squash-pop {
+  from { transform: scale(0.6) rotate(-4deg); opacity: 0; }
+  to { transform: scale(1) rotate(0); opacity: 1; }
+}
+
 .demo-respawn {
   position: absolute;
   top: 52%;
@@ -2771,3 +2786,122 @@ kbd {
   border-color: rgba(56, 189, 248, 0.6) !important;
 }
 .play-boss-note{margin:4px 0 10px;font-size:12px;line-height:1.4;color:#fca5a5;max-width:46ch}
+
+/* Garage still camera: view presets */
+.garage-view-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  max-width: calc(100vw - 32px);
+  background: rgba(8, 14, 26, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 12px;
+  backdrop-filter: blur(8px);
+  z-index: 40;
+}
+.garage-view-bar.hidden { display: none; }
+@media (min-width: 900px) {
+  /* centre in the free space left of the Garage panel */
+  .garage-view-bar { left: calc((100vw - 436px) / 2); max-width: calc(100vw - 470px); }
+}
+@media (max-width: 899px) {
+  .garage-view-bar { top: 70px; bottom: auto; }
+  .garage-view-hint { display: none; }
+}
+.garage-view-bar button {
+  font: 600 12px/1 var(--font-display, system-ui);
+  letter-spacing: 0.06em;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.garage-view-bar button:hover { color: #fff; border-color: rgba(125, 211, 252, 0.6); }
+.garage-view-bar button.active { color: #0b1220; background: #7dd3fc; border-color: #7dd3fc; }
+.garage-view-hint {
+  flex-basis: 100%;
+  text-align: center;
+  font: 500 11px/1.3 system-ui, sans-serif;
+  color: rgba(203, 213, 225, 0.7);
+  padding: 2px 4px 0;
+}
+
+/* ---------- Horn studio (Garage > Goal Horn) ---------- */
+.horn-studio {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.hs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hs-title { font: 700 14px var(--font-display); letter-spacing: 0.04em; text-transform: uppercase; }
+.hs-note { font-size: 11px; line-height: 1.4; color: var(--text-secondary); }
+.hs-note.warn { color: #fcd34d; }
+.hs-msg { font-size: 12px; color: #7dd3fc; min-height: 1em; }
+.hs-msg:empty { display: none; }
+.hs-editor { display: flex; flex-direction: column; gap: 6px; }
+.hs-file { font: 500 12px var(--font-mono); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hs-overview, .hs-detail { width: 100%; display: block; border-radius: 6px; cursor: ew-resize; touch-action: none; }
+.hs-overview { height: 34px; cursor: pointer; }
+.hs-detail { height: 76px; }
+.hs-times { display: flex; justify-content: space-between; font: 500 12px var(--font-mono); font-variant-numeric: tabular-nums; }
+.hs-len { color: #7dd3fc; }
+.hs-slider { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px; font-size: 11px; color: var(--text-secondary); }
+.hs-slider input { width: 100%; accent-color: var(--blue); }
+.hs-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hs-name {
+  flex: 1;
+  min-width: 120px;
+  font: 500 12px var(--font-sans);
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+.hs-name:focus-visible, .hs-filter:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.hs-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font: 600 12px var(--font-sans); }
+.hs-filter {
+  width: 130px;
+  font: 500 11px var(--font-sans);
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+.hs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto; }
+.hs-clip { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }
+.hs-clip.equipped { border-color: var(--blue); }
+.hs-clip .garage-equipped-tag { position: static; }
+.hs-clip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.hs-clip-name { font: 600 12px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hs-clip-by { font-size: 10px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hs-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.hs-icon:hover { border-color: var(--border-strong); }

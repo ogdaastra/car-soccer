@@ -23,6 +23,46 @@ const DECAL_COLORS: Record<DecalPattern, { a: number | 'accent' | 'teamLight'; b
 
 const decalTexCache = new Map<DecalPattern, THREE.CanvasTexture>();
 
+/** Shared clock for animated paint effects (Founder's Mark galaxy). Advance with tickCosmeticTime(). */
+const cosmeticTime = { value: 0 };
+export function tickCosmeticTime(seconds: number): void {
+  cosmeticTime.value = seconds;
+}
+
+/**
+ * Founder's Mark "galaxy infection" (original shader): a living cosmos eats through the paint.
+ * - an infection front seeded at the beta badges + hood, domain-warped 3D fbm that breathes, creeps
+ *   and throws out pulsing splurges;
+ * - inside it the paint becomes a window into deep space: three parallax star layers *beneath* the
+ *   surface (interior-mapping style, so they slide against the paint as you move), a drifting nebula
+ *   and spiral arms coiling round a golden core under each badge, lensed near the rim;
+ * - the frontier burns gold -> violet, with thin veins creeping ahead and scorched paint in front.
+ */
+const GALAXY_GLSL = /* glsl */ `
+float gH31(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+vec3 gH33(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
+float gN3(vec3 p) {
+  vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(gH31(i), gH31(i + vec3(1.0, 0.0, 0.0)), f.x), mix(gH31(i + vec3(0.0, 1.0, 0.0)), gH31(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+             mix(mix(gH31(i + vec3(0.0, 0.0, 1.0)), gH31(i + vec3(1.0, 0.0, 1.0)), f.x), mix(gH31(i + vec3(0.0, 1.0, 1.0)), gH31(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}
+float gFbm(vec3 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += gN3(p) * a; p = p * 2.07 + vec3(5.1, 1.3, 7.7); a *= 0.5; } return s; }
+float gFbm2(vec3 p) { return gN3(p) * 0.62 + gN3(p * 2.11 + vec3(3.3, 8.1, 1.9)) * 0.38; }
+float gStars(vec3 p, float t) {
+  vec3 c = floor(p); vec3 f = fract(p); vec3 r = gH33(c);
+  float d = length(f - (0.2 + r * 0.6));
+  float on = step(0.58, r.x);
+  float tw = 0.55 + 0.45 * sin(t * (1.5 + r.y * 5.0) + r.z * 40.0);
+  return on * tw * (smoothstep(0.07, 0.0, d) * 2.4 + smoothstep(0.26, 0.0, d) * 0.1);
+}
+float gSpiral(vec2 d, float t) {
+  float r = length(d) + 1e-4;
+  float a = atan(d.y, d.x);
+  float arms = pow(0.5 + 0.5 * cos(2.0 * a - log(r) * 4.2 + t * 0.55), 3.0);
+  return arms * exp(-r * 7.5);
+}
+`;
+
 /** 1024x256 mask texture: left half = side art, right half = top (roof/hood) art. x = front -> rear. */
 function getDecalTexture(pattern: DecalPattern): THREE.CanvasTexture {
   const cached = decalTexCache.get(pattern);
@@ -346,18 +386,28 @@ export function createPaintMaterial(o: PaintMaterialOptions): THREE.MeshPhysical
     uObjOffset: { value: o.objOffset.clone() },
     uShiftColor: { value: shiftColor },
     uGlowColor: { value: new THREE.Color(o.accent) },
+    uCosTime: cosmeticTime,
   };
   const hasDecal = pattern !== 'none';
+  const galaxy = pattern === 'beta';
   mat.userData.cosUniforms = uniforms;
 
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.defines = shader.defines ?? {};
     if (hasDecal) shader.defines.COS_DECAL = '';
+    if (galaxy) shader.defines.COS_GALAXY = '';
     shader.defines[`COS_FINISH_${finish.toUpperCase()}`] = '';
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vCosPos;\nvarying vec3 vCosNrm;\nuniform vec3 uObjOffset;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCosPos = transformed + uObjOffset;\nvCosNrm = objectNormal;');
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCosPos = transformed + uObjOffset;\nvCosNrm = objectNormal;')
+      .replace(
+        '#include <project_vertex>',
+        galaxy
+          ? '#include <project_vertex>\nvCosView = transformed - (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;'
+          : '#include <project_vertex>'
+      );
+    if (galaxy) shader.vertexShader = shader.vertexShader.replace('varying vec3 vCosPos;', 'varying vec3 vCosPos;\nvarying vec3 vCosView;');
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
@@ -372,7 +422,14 @@ uniform vec3 uBoundsMin;
 uniform vec3 uBoundsSize;
 uniform vec3 uShiftColor;
 uniform vec3 uGlowColor;
-float cosDecalGlowMask = 0.0;`
+uniform float uCosTime;
+float cosDecalGlowMask = 0.0;
+float cosGalaxyMask = 0.0;
+vec3 cosGalaxyEmit = vec3(0.0);
+#ifdef COS_GALAXY
+varying vec3 vCosView;
+${GALAXY_GLSL}
+#endif`
       )
       .replace(
         '#include <color_fragment>',
@@ -397,11 +454,83 @@ float cosDecalGlowMask = 0.0;`
     vec2 sideUv = vec2(u * 0.5, 1.0 - clamp(rel.y, 0.0, 1.0));
     vec2 topUv = vec2(0.5 + u * 0.5, clamp(rel.x, 0.0, 1.0));
     vec2 m = texture2D(uDecalMap, sideUv).rg * wSide + texture2D(uDecalMap, topUv).rg * wTop;
+    #ifdef COS_GALAXY
+    {
+      float t = uCosTime;
+      float L = max(uBoundsSize.z, 1.0);
+      vec3 q = vCosPos / L;
+      vec3 asp = uBoundsSize / L;
+      vec3 r3 = rel * asp;
+      // infection seeds: both beta badges and a core on the bonnet
+      vec3 sB1 = vec3(0.0, 0.5, 0.70) * asp;
+      vec3 sB2 = vec3(1.0, 0.5, 0.70) * asp;
+      vec3 sH = vec3(0.5, 1.0, 0.30) * asp;
+      float seedD = min(min(length(r3 - sB1), length(r3 - sB2)), length(r3 - sH));
+      // domain-warped creeping field
+      vec3 w = vec3(gFbm2(q * 3.1 + vec3(0.0, t * 0.05, 0.0)), gFbm2(q * 3.1 + vec3(4.2, -t * 0.04, 1.7)), gFbm2(q * 3.1 + vec3(-2.3, 1.1, t * 0.045)));
+      float field = gFbm(q * 3.4 + (w - 0.5) * 1.9);
+      // breathing spread + pulsing splurges racing out of the seeds
+      float spread = 0.27 + 0.1 * sin(t * 0.31) + 0.04 * sin(t * 1.1 + 1.3);
+      float splurge = pow(0.5 + 0.5 * sin(t * 0.9 - seedD * 13.0), 6.0) * smoothstep(0.6, 0.0, seedD) * 0.2;
+      float inf = spread + splurge - seedD * 0.95 + (field - 0.5) * 0.75;
+      float aaI = min(fwidth(inf), 0.025) + 0.003;
+      float mask = max(smoothstep(-aaI, aaI, inf), m.g);
+      float rimBand = (1.0 - smoothstep(0.0, 0.022 + aaI, abs(inf))) * (1.0 - m.g);
+      float vein = 1.0 - abs(gN3(q * 24.0 + (w - 0.5) * 3.0 + vec3(0.0, t * 0.08, 0.0)) * 2.0 - 1.0);
+      vein = smoothstep(0.9, 0.985, vein) * smoothstep(-0.16, -0.01, inf) * (1.0 - mask);
+      // scorched lacquer just ahead of the front
+      diffuseColor.rgb *= 1.0 - 0.6 * smoothstep(-0.1, 0.0, inf) * (1.0 - mask);
+
+      if (mask > 0.001) {
+        // deep space *under* the paint: march the view ray into the body for parallax layers
+        vec3 V = normalize(vCosView);
+        vec3 N = normalize(vCosNrm);
+        float ndv = max(0.22, dot(-V, N));
+        // gravitational lensing: the rim bends the view ray
+        vec3 P = q + N * rimBand * 0.02 + (w - 0.5) * 0.015 * smoothstep(0.12, 0.0, abs(inf));
+        vec3 stars = vec3(0.0);
+        for (int i = 0; i < 3; i++) {
+          float fi = float(i);
+          vec3 Q = P + V * ((0.04 + fi * 0.085) / ndv);
+          stars += gStars(Q * (46.0 - fi * 11.0), t + fi * 3.0) * mix(vec3(1.0, 0.95, 0.85), vec3(0.6, 0.75, 1.0), fi * 0.5) * (1.0 - fi * 0.22);
+        }
+        vec3 Qn = P + V * (0.3 / ndv);
+        float neb = gFbm(Qn * 4.0 + vec3(t * 0.02, 0.0, -t * 0.015) + (w - 0.5));
+        float neb2 = gFbm2(Qn * 10.0 - vec3(0.0, t * 0.03, 0.0));
+        vec3 nebC = mix(vec3(0.004, 0.002, 0.02), vec3(0.26, 0.05, 0.48), smoothstep(0.46, 0.8, neb));
+        nebC = mix(nebC, vec3(0.8, 0.12, 0.45), smoothstep(0.62, 0.9, neb * 0.6 + neb2 * 0.5));
+        nebC = mix(nebC, vec3(0.06, 0.6, 0.8), smoothstep(0.7, 0.92, neb2) * 0.5);
+        // spiral arms around each core, seen a little below the surface
+        vec3 relS = rel * asp + V * (0.16 / ndv);
+        vec2 dSide = vec2(relS.z - sB1.z, relS.y - sB1.y);
+        vec2 dTop = vec2(relS.x - sH.x, relS.z - sH.z);
+        float spir = gSpiral(dSide, t) * wSide + gSpiral(dTop, -t) * wTop;
+        float core = exp(-length(dSide) * 26.0) * wSide + exp(-length(dTop) * 26.0) * wTop;
+        vec3 gal = nebC * 0.9 + vec3(0.012, 0.004, 0.035) + stars * 1.2 + spir * vec3(0.55, 0.42, 1.0) * 0.9 + core * vec3(1.0, 0.82, 0.45) * 1.8;
+        cosGalaxyEmit = gal * mask;
+      }
+      vec3 rimC = mix(vec3(1.0, 0.62, 0.18), vec3(0.82, 0.22, 1.0), gN3(q * 14.0 + vec3(t * 0.6)));
+      cosGalaxyEmit += rimC * rimBand * 1.5 + vec3(0.85, 0.4, 1.0) * vein * 1.1;
+      cosGalaxyMask = mask;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.006, 0.004, 0.016), mask);
+      // gold Founder's chevrons + badge ring float above the cosmos, with a shimmer sweeping back
+      diffuseColor.rgb = mix(diffuseColor.rgb, uDecalA, m.r);
+      cosGalaxyEmit *= 1.0 - m.r;
+      cosDecalGlowMask = m.r * uDecalGlow * (0.55 + 1.2 * pow(0.5 + 0.5 * sin(rel.z * 18.0 - t * 3.2), 10.0));
+    }
+    #else
     diffuseColor.rgb = mix(diffuseColor.rgb, uDecalA, m.r);
     diffuseColor.rgb = mix(diffuseColor.rgb, uDecalB, m.g);
     cosDecalGlowMask = m.r * uDecalGlow;
+    #endif
   #endif
 }`
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, 0.1, cosGalaxyMask);
+metalnessFactor = mix(metalnessFactor, 0.0, cosGalaxyMask);`
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -417,10 +546,11 @@ float cosFres = 1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0
 #ifdef COS_FINISH_GLOW
   totalEmissiveRadiance += uGlowColor * pow(cosFres, 2.5) * 2.2;
 #endif
-totalEmissiveRadiance += uDecalA * cosDecalGlowMask * 1.6;`
+totalEmissiveRadiance += uDecalA * cosDecalGlowMask * 1.6;
+totalEmissiveRadiance += cosGalaxyEmit;`
       );
   };
-  mat.customProgramCacheKey = () => `cos-paint-${finish}-${hasDecal ? 1 : 0}`;
+  mat.customProgramCacheKey = () => `cos-paint-${finish}-${hasDecal ? 1 : 0}-${galaxy ? 1 : 0}`;
   return mat;
 }
 

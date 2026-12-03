@@ -21,6 +21,18 @@ export class NeonSkyline {
   private train = new THREE.Group();
   private catScreenMat!: THREE.MeshBasicMaterial;
   private puddleMat!: THREE.ShaderMaterial;
+  private puddleMesh!: THREE.Mesh;
+  private reflectionsOn = true;
+  private reflectRT: THREE.WebGLRenderTarget | null = null;
+  private readonly reflectCam = new THREE.PerspectiveCamera();
+  private readonly clipPlane = new THREE.Plane();
+  private readonly tmpSize = new THREE.Vector2();
+  private readonly tmpA = new THREE.Vector3();
+  private readonly tmpB = new THREE.Vector3();
+  private readonly tmpC = new THREE.Vector3();
+  private readonly tmpD = new THREE.Vector3();
+  private readonly tmpV4 = new THREE.Vector4();
+  private readonly tmpQ = new THREE.Vector4();
 
   constructor() {
     this.group.name = 'neon-skyline';
@@ -184,89 +196,217 @@ export class NeonSkyline {
     this.puddleMat.uniforms.uTime.value = t;
   }
 
-  /** Glossy rain puddles on the pitch with view-dependent neon reflections and raindrop ripples. */
+  /**
+   * Rain puddles on the tarmac. One floor-wide plane whose shader carves organic puddles out of
+   * domain-warped noise (every puddle a different natural shape, with a damp darkened halo), ripples
+   * from raindrops evaluated across neighbouring cells (no tile seams), and on high graphics a real
+   * planar reflection of the live scene - cars, ball, boost trails, the skyline - distorted by the
+   * ripples. Low graphics falls back to a cheap procedural neon-streak reflection.
+   */
   private buildPuddles(): void {
     this.puddleMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
+      uniforms: {
+        uTime: { value: 0 },
+        tReflect: { value: null },
+        uReflectMatrix: { value: new THREE.Matrix4() },
+        uUseReflect: { value: 0 },
+      },
       vertexShader: `
+        uniform mat4 uReflectMatrix;
         varying vec3 vWorld;
-        varying vec2 vLocal;
+        varying vec4 vRefl;
         void main() {
-          vLocal = position.xy;
           vec4 w = modelMatrix * vec4(position, 1.0);
           vWorld = w.xyz;
+          vRefl = uReflectMatrix * w;
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: `
         uniform float uTime;
+        uniform sampler2D tReflect;
+        uniform float uUseReflect;
         varying vec3 vWorld;
-        varying vec2 vLocal;
-        float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        varying vec4 vRefl;
+        float h21(vec2 p) { p = fract(p * vec2(234.34, 435.345)); p += dot(p, p + 34.23); return fract(p.x * p.y); }
+        vec2 h22(vec2 p) { return vec2(h21(p), h21(p + 19.19)); }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y);
+        }
+        float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += vnoise(p) * a; p = p * 2.03 + vec2(7.1, 3.7); a *= 0.5; } return s; }
+
+        // Raindrop rings: each cell holds one drop at a jittered spot and time; neighbours are summed
+        // so a ring that spills over a cell edge carries on instead of being clipped into a square.
+        vec2 ripples(vec2 p, float scale, float t, float speed) {
+          vec2 q = p / scale;
+          vec2 base = floor(q);
+          vec2 g = vec2(0.0);
+          for (int j = -1; j <= 1; j++) {
+            for (int i = -1; i <= 1; i++) {
+              vec2 c = base + vec2(float(i), float(j));
+              vec2 rnd = h22(c);
+              vec2 centre = c + 0.15 + rnd * 0.7;
+              float ph = fract(t * speed + h21(c + 5.3));
+              vec2 d = q - centre;
+              float r = length(d);
+              float ringR = ph * 1.15;
+              float x = r - ringR;
+              float env = (1.0 - ph) * (1.0 - ph) * exp(-x * x * 90.0) * step(0.35, rnd.x);
+              g += (r > 1e-4 ? d / r : vec2(0.0)) * sin(x * 38.0) * env;
+            }
+          }
+          return g;
+        }
+
         void main() {
-          float ang = atan(vLocal.y, vLocal.x);
-          float r = length(vLocal);
-          float edgeR = 1.0 + 0.14 * sin(ang * 3.0 + vWorld.x * 0.01) + 0.09 * sin(ang * 7.0 + vWorld.z * 0.02) + 0.05 * sin(ang * 13.0);
-          float mask = 1.0 - smoothstep(edgeR * 0.86, edgeR, r);
-          if (mask < 0.01) discard;
+          vec2 p = vWorld.xz;
+          // ---- organic puddle shapes ----
+          vec2 wp = p * 0.00105;
+          vec2 warp = vec2(fbm(wp * 1.7 + 3.1), fbm(wp * 1.7 + 8.4)) - 0.5;
+          float n = fbm(wp + warp * 1.1);
+          n += (vnoise(p * 0.011) - 0.5) * 0.07 + (vnoise(p * 0.043) - 0.5) * 0.025;
+          float depth = n - 0.59;
+          depth -= (1.0 - smoothstep(320.0, 760.0, length(p))) * 0.3;   // kickoff spot stays dry
+          float aa = fwidth(depth) * 1.2 + 1e-4;
+          float water = smoothstep(-aa, aa, depth);
+          float damp = smoothstep(-0.075, 0.0, depth) * (1.0 - water);
+          if (water + damp < 0.004) discard;
+
+          // ---- surface: rain ripples + gentle wind ruffle ----
+          // ripples fade out with distance before they shrink below a pixel and turn into sparkle noise
+          float camD = length(cameraPosition - vWorld);
+          float rip = 1.0 - smoothstep(1400.0, 4200.0, camD);
+          vec2 slope = vec2(0.0);
+          if (rip > 0.0) slope = (ripples(p, 46.0, uTime, 0.62) * 0.55 + ripples(p + 17.0, 23.0, uTime * 1.13, 0.85) * 0.3 * (1.0 - smoothstep(900.0, 2600.0, camD))) * rip;
+          slope += (vec2(vnoise(p * 0.02 + uTime * 0.6), vnoise(p * 0.02 - uTime * 0.5 + 9.0)) - 0.5) * 0.05;
+          vec3 N = normalize(vec3(-slope.x * 0.5, 1.0, -slope.y * 0.5));
           vec3 V = normalize(cameraPosition - vWorld);
-          // raindrop ripples bend the mirror
-          vec2 cell = floor(vWorld.xz / 45.0);
-          float ph = hash(cell);
-          float rt = fract(uTime * 0.7 + ph);
-          float dd = length(fract(vWorld.xz / 45.0) - 0.5) * 45.0;
-          float ring = sin(dd * 0.6 - rt * 20.0) * (1.0 - rt) * step(0.6, hash(cell + 3.1));
-          vec3 N = normalize(vec3(ring * 0.06, 1.0, ring * 0.04));
-          vec3 R = reflect(-V, N);
-          float az = atan(R.z, R.x);
-          float el = R.y;
-          // Mirror of the neon skyline: tall vertical light streaks (like wet asphalt at night)
-          vec3 pink = vec3(1.0, 0.16, 0.66);
-          vec3 cyan = vec3(0.1, 0.9, 1.0);
-          vec3 violet = vec3(0.68, 0.3, 1.0);
-          vec3 amber = vec3(1.0, 0.62, 0.15);
-          float s1 = pow(0.5 + 0.5 * sin(az * 14.0), 6.0);
-          float s2 = pow(0.5 + 0.5 * sin(az * 31.0 + 2.1), 10.0);
-          float s3 = pow(0.5 + 0.5 * sin(az * 57.0 + 0.7), 16.0);
-          vec3 streaks = pink * s1 + cyan * s2 + amber * s3 * 0.8 + violet * (0.5 + 0.5 * sin(az * 5.0)) * 0.35;
-          // streaks are brightest just above the reflected horizon and stretch upward
-          float band = smoothstep(0.75, 0.05, el) * smoothstep(-0.05, 0.12, el);
-          // dark sky gradient between the streaks
-          vec3 sky = mix(vec3(0.16, 0.04, 0.22), vec3(0.02, 0.01, 0.06), clamp(el * 1.6, 0.0, 1.0));
-          float fres = 0.35 + 0.65 * pow(1.0 - clamp(V.y, 0.0, 1.0), 3.0);
-          vec3 col = sky * 0.6 + streaks * band * 2.4;
-          col *= fres;
-          // sharp specular glints from overhead lights + sparkle on ripple crests
-          float glint = pow(max(0.0, sin(az * 3.0 + 1.0) * el), 40.0) * 3.0;
-          col += vec3(1.0, 0.95, 1.0) * (glint + max(ring, 0.0) * 0.35);
-          // bright wet rim around each puddle
-          float rim = smoothstep(edgeR * 0.7, edgeR * 0.88, r) * mask;
-          col += (pink * 0.5 + cyan * 0.5) * rim * 0.25 * fres;
-          gl_FragColor = vec4(col, mask * (0.82 + 0.18 * fres));
+          float ndv = clamp(dot(N, V), 0.0, 1.0);
+          // water F0 ~0.02, but a wet street at night reads mirror-like, so lift the floor
+          float F = 0.3 + 0.7 * pow(1.0 - ndv, 4.0);
+          // thin water at the edges reflects less and lets the tarmac show through
+          float film = smoothstep(0.0, 0.05, depth);
+          F *= mix(0.45, 1.0, film);
+
+          vec3 refl;
+          if (uUseReflect > 0.5) {
+            vec2 uv = vRefl.xy / vRefl.w + slope * 0.022 * (0.4 + 0.6 * film);
+            refl = texture2D(tReflect, uv).rgb;
+          } else {
+            vec3 R = reflect(-V, N);
+            float az = atan(R.z, R.x);
+            float el = R.y;
+            vec3 pink = vec3(1.0, 0.05, 0.4), cyan = vec3(0.01, 0.75, 1.0), amber = vec3(1.0, 0.35, 0.03), violet = vec3(0.4, 0.08, 1.0);
+            float s1 = pow(0.5 + 0.5 * sin(az * 14.0), 6.0);
+            float s2 = pow(0.5 + 0.5 * sin(az * 31.0 + 2.1), 10.0);
+            float s3 = pow(0.5 + 0.5 * sin(az * 57.0 + 0.7), 16.0);
+            vec3 streaks = pink * s1 + cyan * s2 + amber * s3 * 0.8 + violet * (0.5 + 0.5 * sin(az * 5.0)) * 0.3;
+            float band = smoothstep(0.75, 0.05, el) * smoothstep(-0.05, 0.12, el);
+            vec3 sky = mix(vec3(0.03, 0.005, 0.05), vec3(0.003, 0.001, 0.01), clamp(el * 1.6, 0.0, 1.0));
+            refl = sky + streaks * band * 2.2;
+          }
+          // ripple crests catch the floodlights
+          float crest = clamp(length(slope) * 2.2, 0.0, 1.0);
+          refl += vec3(0.9, 0.95, 1.0) * crest * crest * 0.35;
+
+          // final = floor * (1 - a) + c * a : water darkens the tarmac and adds the reflection
+          float aWater = mix(0.42, 1.0, F);
+          vec3 cWater = refl * F / aWater;
+          float a = water * aWater + damp * 0.32;
+          vec3 c = (cWater * water * aWater) / max(a, 1e-4);
+          gl_FragColor = vec4(c, a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }`,
       transparent: true,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -3,
     });
-    let seed = 5150;
-    const rnd = () => {
-      seed = (seed * 16807) % 2147483647;
-      return seed / 2147483647;
-    };
-    const geo = new THREE.CircleGeometry(1, 40);
-    for (let i = 0; i < 140; i++) {
-      const x = (rnd() * 2 - 1) * 3700;
-      const z = (rnd() * 2 - 1) * 4900;
-      if (Math.hypot(x, z) < 520) continue; // keep the kickoff spot clear
-      const m = new THREE.Mesh(geo, this.puddleMat);
-      m.rotation.x = -Math.PI / 2;
-      m.rotation.z = rnd() * Math.PI;
-      const rx = 90 + rnd() * rnd() * 520;
-      m.scale.set(rx, rx * (0.4 + rnd() * 0.5), 1);
-      m.position.set(x, 1.4, z);
-      m.renderOrder = 1;
-      this.floorDecor.add(m);
+    const geo = new THREE.PlaneGeometry(8000, 10120, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    this.puddleMesh = new THREE.Mesh(geo, this.puddleMat);
+    this.puddleMesh.position.y = 1.4;
+    this.puddleMesh.renderOrder = 1;
+    this.floorDecor.add(this.puddleMesh);
+  }
+
+  /** High graphics: puddles mirror the live scene. */
+  setReflections(on: boolean): void {
+    this.reflectionsOn = on;
+    if (!on) {
+      this.puddleMat.uniforms.uUseReflect.value = 0;
+      this.reflectRT?.dispose();
+      this.reflectRT = null;
     }
+  }
+
+  /**
+   * Render the mirrored view for the puddles (call before the main render). A virtual camera is
+   * reflected about the floor plane and an oblique near plane clips everything below the water,
+   * as in a classic planar reflector; the result is sampled projectively in the puddle shader.
+   */
+  renderReflection(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+    const u = this.puddleMat.uniforms;
+    if (!this.reflectionsOn || !this.group.visible || !this.floorDecor.visible || camera.position.y < 4) {
+      u.uUseReflect.value = 0;
+      return;
+    }
+    renderer.getDrawingBufferSize(this.tmpSize);
+    const w = Math.max(1, Math.floor(this.tmpSize.x * 0.5));
+    const h = Math.max(1, Math.floor(this.tmpSize.y * 0.5));
+    if (!this.reflectRT) {
+      this.reflectRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: true });
+    } else if (this.reflectRT.width !== w || this.reflectRT.height !== h) {
+      this.reflectRT.setSize(w, h);
+    }
+    const planeY = this.puddleMesh.position.y;
+    const vc = this.reflectCam;
+    camera.updateMatrixWorld();
+    const camPos = this.tmpA.setFromMatrixPosition(camera.matrixWorld);
+    // mirror position + look target + up about y = planeY
+    vc.position.set(camPos.x, 2 * planeY - camPos.y, camPos.z);
+    const fwd = this.tmpB.set(0, 0, -1).transformDirection(camera.matrixWorld);
+    const target = this.tmpC.copy(camPos).add(fwd);
+    target.y = 2 * planeY - target.y;
+    const up = this.tmpD.set(0, 1, 0).transformDirection(camera.matrixWorld);
+    up.y = -up.y;
+    vc.up.copy(up);
+    vc.lookAt(target);
+    vc.near = camera.near;
+    vc.far = camera.far;
+    vc.updateMatrixWorld();
+    vc.projectionMatrix.copy(camera.projectionMatrix);
+
+    // projective lookup matrix for the shader (world -> reflection texture uv)
+    u.uReflectMatrix.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+    u.uReflectMatrix.value.multiply(vc.projectionMatrix).multiply(vc.matrixWorldInverse);
+
+    // oblique near plane = the water surface (Lengyel), so nothing under the floor leaks in
+    this.clipPlane.setFromNormalAndCoplanarPoint(this.tmpA.set(0, 1, 0), this.tmpB.set(0, planeY, 0));
+    this.clipPlane.applyMatrix4(vc.matrixWorldInverse);
+    const cp = this.tmpV4.set(this.clipPlane.normal.x, this.clipPlane.normal.y, this.clipPlane.normal.z, this.clipPlane.constant);
+    const pm = vc.projectionMatrix.elements;
+    const q = this.tmpQ.set((Math.sign(cp.x) + pm[8]) / pm[0], (Math.sign(cp.y) + pm[9]) / pm[5], -1, (1 + pm[10]) / pm[14]);
+    cp.multiplyScalar(2 / cp.dot(q));
+    pm[2] = cp.x;
+    pm[6] = cp.y;
+    pm[10] = cp.z + 1 - 0.003;
+    pm[14] = cp.w;
+    vc.projectionMatrixInverse.copy(vc.projectionMatrix).invert();
+
+    const prevAutoShadow = renderer.shadowMap.autoUpdate;
+    const prevTarget = renderer.getRenderTarget();
+    renderer.shadowMap.autoUpdate = false; // reuse this frame's (or last frame's) shadow maps
+    this.puddleMesh.visible = false;
+    renderer.setRenderTarget(this.reflectRT);
+    renderer.clear();
+    renderer.render(scene, vc);
+    renderer.setRenderTarget(prevTarget);
+    this.puddleMesh.visible = true;
+    renderer.shadowMap.autoUpdate = prevAutoShadow;
+    u.tReflect.value = this.reflectRT.texture;
+    u.uUseReflect.value = 1;
   }
 
   private buildQuirkyProps(): void {
