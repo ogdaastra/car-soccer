@@ -283,15 +283,27 @@ export class NeonSkyline {
           vec3 V = normalize(cameraPosition - vWorld);
           float ndv = clamp(dot(N, V), 0.0, 1.0);
           // water F0 ~0.02, but a wet street at night reads mirror-like, so lift the floor
-          float F = 0.3 + 0.7 * pow(1.0 - ndv, 4.0);
+          float F = 0.16 + 0.6 * pow(1.0 - ndv, 4.0);
+          // dirty street water: murky patches scatter and dull the reflection
+          float murk = smoothstep(0.25, 0.8, fbm(p * 0.0042 + 11.0)) * 0.55 + 0.3;
           // thin water at the edges reflects less and lets the tarmac show through
           float film = smoothstep(0.0, 0.05, depth);
           F *= mix(0.45, 1.0, film);
 
           vec3 refl;
           if (uUseReflect > 0.5) {
-            vec2 uv = vRefl.xy / vRefl.w + slope * 0.022 * (0.4 + 0.6 * film);
-            refl = texture2D(tReflect, uv).rgb;
+            vec2 uv = vRefl.xy / vRefl.w + slope * 0.03 * (0.4 + 0.6 * film);
+            // blurred, vertically smeared taps (wet surfaces stretch reflections towards the viewer)
+            float rad = 0.006 + murk * 0.012;
+            float ang = vnoise(p * 0.018) * 6.2831;
+            refl = vec3(0.0);
+            for (int i = 0; i < 12; i++) {
+              float fi = float(i);
+              float a2 = ang + fi * 2.39996;
+              float rr = sqrt((fi + 0.5) / 12.0) * rad;
+              refl += texture2D(tReflect, uv + vec2(cos(a2) * rr * 0.55, sin(a2) * rr * 1.6)).rgb;
+            }
+            refl /= 12.0;
           } else {
             vec3 R = reflect(-V, N);
             float az = atan(R.z, R.x);
@@ -305,6 +317,10 @@ export class NeonSkyline {
             vec3 sky = mix(vec3(0.03, 0.005, 0.05), vec3(0.003, 0.001, 0.01), clamp(el * 1.6, 0.0, 1.0));
             refl = sky + streaks * band * 2.2;
           }
+          // cloudy water: lose contrast and pick up a dull violet-grey haze
+          float lum = dot(refl, vec3(0.2126, 0.7152, 0.0722));
+          refl = mix(refl, vec3(lum), 0.25 + murk * 0.2);
+          refl = mix(refl, vec3(0.05, 0.035, 0.08), murk * 0.55) * 0.7;
           // ripple crests catch the floodlights
           float crest = clamp(length(slope) * 2.2, 0.0, 1.0);
           refl += vec3(0.9, 0.95, 1.0) * crest * crest * 0.35;

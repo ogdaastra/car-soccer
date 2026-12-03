@@ -4,6 +4,7 @@ import { CarRenderer } from './carRenderer';
 import { GoalExplosionKind } from '../cosmetics/catalog';
 import { ShapeBurst } from './shapeBurst';
 import { CelWave } from './celWave';
+import { GoalSpotlights } from './goalSpotlights';
 
 interface Particle {
   active: boolean;
@@ -381,10 +382,12 @@ export class VFXManager {
   private shapeBurst = new ShapeBurst();
   /** Shape Storm's cel-shaded blue wave (a post-process the main loop renders through while active) */
   public readonly celWave = new CelWave();
+  public readonly spotlights = new GoalSpotlights();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     scene.add(this.shapeBurst.group);
+    scene.add(this.spotlights.group);
 
     for (let i = 0; i < this.maxParticles; i++) this.particles.push(makeEmptyParticle());
     for (let i = 0; i < this.maxDust; i++) this.dust.push(makeEmptyParticle());
@@ -551,6 +554,36 @@ export class VFXManager {
     this.activeClouds = 0;
     if (this.cloudPoints) this.cloudPoints.visible = false;
     this.pendingBursts.length = 0;
+  }
+
+  /**
+   * Wipe every goal-explosion effect immediately: used when a goal replay starts
+   * (so the live explosion doesn't play over the replay) and when it ends.
+   */
+  public clearGoalEffects(): void {
+    this.clearTrails();
+    this.shapeBurst.clear();
+    this.celWave.stop();
+    this.spotlights.clear();
+    for (const sw of this.shockwaves) {
+      this.scene.remove(sw.mesh);
+      (sw.mesh.material as THREE.Material).dispose();
+    }
+    this.shockwaves.length = 0;
+    for (const bolt of this.bolts) {
+      this.scene.remove(bolt.mesh);
+      bolt.mesh.geometry.dispose();
+      (bolt.mesh.material as THREE.Material).dispose();
+    }
+    this.bolts.length = 0;
+    for (const p of this.particles) p.active = false;
+    this.activeParticleCount = 0;
+    this.particleSize.fill(0);
+    this.particleAlpha.fill(0);
+    (this.particleGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+    (this.particleGeo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    this.particlePoints.visible = false;
+    this.goalFlashIntensity = 0;
   }
 
   private spawnParticle(
@@ -874,6 +907,7 @@ export class VFXManager {
   }
 
   public triggerGoalExplosion(state: SimSnapshot, kind: GoalExplosionKind = 'classic'): void {
+    this.spotlights.trigger(state.goalScoredTeam === 1 ? 1 : 0);
     if (kind !== 'classic') {
       this.triggerStyledGoalExplosion(state, kind);
       return;
@@ -1547,6 +1581,7 @@ export class VFXManager {
     this.updateStyledGoalEffects(dt);
     this.shapeBurst.update(dt);
     this.celWave.update(dt);
+    this.spotlights.update(dt);
     if (this.shapeBurst.flash > 0) {
       // keep the arena lit blue while the storm rages
       this.goalFlashColor = 0x60a5fa;

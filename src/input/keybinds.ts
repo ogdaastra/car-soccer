@@ -1,5 +1,6 @@
 import type { CameraSettings } from '../render/cameraController';
 import type { GraphicsQuality } from '../ui/settingsDrawer';
+import { detailForPreset, sanitizeDetail, TIMES_OF_DAY, type GraphicsDetail, type TimeOfDay } from '../render/graphicsSettings';
 
 export type InputToken =
   | { kind: 'key'; code: string }
@@ -80,7 +81,9 @@ export interface PersistedLabSettingsV1 {
     carBodyIndex: number;
     carPaintIndex: number;
     graphicsQuality: GraphicsQuality;
+    graphicsDetail?: GraphicsDetail;
     mapTheme: 'day' | 'night' | 'neon' | 'snow';
+    timeOfDay?: TimeOfDay;
     gameMode: 'soccar' | 'heatseeker' | 'dropshot' | 'snowday' | 'hoops';
     autoGoalReplay: boolean;
     infiniteBoost: boolean;
@@ -453,9 +456,12 @@ export function loadPersistedSettings(defaults: PersistedLabSettingsV1): Persist
       const p = parsed.practice as Partial<PersistedLabSettingsV1['practice']>;
       result.practice.carBodyIndex = Math.round(clampNum(p.carBodyIndex, 0, 6, defaults.practice.carBodyIndex));
       result.practice.carPaintIndex = Math.round(clampNum(p.carPaintIndex, 0, 7, defaults.practice.carPaintIndex));
-      if (p.graphicsQuality === 'performance' || p.graphicsQuality === 'balanced' || p.graphicsQuality === 'high') {
+      if (p.graphicsQuality === 'performance' || p.graphicsQuality === 'balanced' || p.graphicsQuality === 'high' || p.graphicsQuality === 'custom') {
         result.practice.graphicsQuality = p.graphicsQuality;
       }
+      const presetDetail = detailForPreset(result.practice.graphicsQuality === 'custom' ? 'balanced' : result.practice.graphicsQuality);
+      result.practice.graphicsDetail = sanitizeDetail(p.graphicsDetail, presetDetail);
+      if (TIMES_OF_DAY.includes(p.timeOfDay as TimeOfDay)) result.practice.timeOfDay = p.timeOfDay;
       if (p.mapTheme === 'day' || p.mapTheme === 'night' || p.mapTheme === 'neon' || p.mapTheme === 'snow') {
         result.practice.mapTheme = p.mapTheme;
       }

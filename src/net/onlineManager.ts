@@ -1,6 +1,7 @@
 import type Peer from 'peerjs';
 import type { DataConnection, PeerOptions } from 'peerjs';
-import { BOSS_BODY_INDEX, GameModeId } from '../physics/constants';
+import { BOSS_BODY_INDEX, GameModeId, MapLightingTheme } from '../physics/constants';
+import type { TimeOfDay } from '../render/graphicsSettings';
 import { CarControlsInput, RocketSimClient, SimSnapshot } from '../physics/simClient';
 import { MatchHostEngine, isBossId } from './matchHost';
 import { BOT_NAMES, BotBrain, BotDifficulty, BotWorldView } from '../bots/botBrain';
@@ -508,6 +509,7 @@ export class OnlineManager {
       true
     );
     this.hostEngine = engine;
+    if (this.localMap) engine.setMap(this.localMap.theme, this.localMap.tod);
     this.broadcastP2PRoomState();
     this.setStatus(
       forceRelay
@@ -1816,6 +1818,8 @@ export class OnlineManager {
         true
       );
       this.hostEngine = engine;
+      if (this.localMap) engine.setMap(this.localMap.theme, this.localMap.tod);
+    if (this.localMap) engine.setMap(this.localMap.theme, this.localMap.tod);
       this.broadcastP2PRoomState();
       this.setStatus(`P2P Room ${code} Ready (Share invite link!)`);
     });
@@ -2180,6 +2184,8 @@ export class OnlineManager {
       type: 'create_room',
       format,
       gameMode,
+      mapTheme: this.localMap?.theme,
+      timeOfDay: this.localMap?.tod,
       name: sanitizePlayerName(profile.name),
       bodyIndex: profile.bodyIndex,
       paintIndex: profile.paintIndex,
@@ -2300,6 +2306,15 @@ export class OnlineManager {
     }
   }
 
+  private localMap: { theme: MapLightingTheme; tod: TimeOfDay } | null = null;
+
+  /** Our map choice: when hosting, everyone in the room plays on it. */
+  setLocalMap(theme: MapLightingTheme, tod: TimeOfDay): void {
+    this.localMap = { theme, tod };
+    if (this.hostEngine) this.hostEngine.setMap(theme, tod);
+    else if (this.isHost && this.mode === 'ws_client') this.sendClientControl({ type: 'set_map', mapTheme: theme, timeOfDay: tod });
+  }
+
   setGameMode(gameMode: GameModeId): void {
     if (this.mode === 'p2p_host' && this.hostEngine) {
       this.hostEngine.setGameMode(gameMode);
@@ -2370,6 +2385,7 @@ export class OnlineManager {
       engine.addPlayer(`bot-${i}`, names[i % names.length], [0, 1, 2, 3, 4, 5, 6][Math.floor(Math.random() * 7)], 1);
     }
     this.hostEngine = engine;
+    if (this.localMap) engine.setMap(this.localMap.theme, this.localMap.tod);
     engine.startMatch();
     this.botDifficulty = difficulty;
     this.botBrains = [];

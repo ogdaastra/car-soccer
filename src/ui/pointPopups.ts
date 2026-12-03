@@ -22,7 +22,7 @@ const EVENTS: Record<PointEvent, { title: string; points: number; color: string;
     icon: `<path d="M24 4l16 6v12c0 10-7 18-16 22C15 40 8 32 8 22V10z" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><path d="M26 12l-9 14h7l-3 11 10-15h-7z" fill="currentColor"/>`,
   },
   shot: {
-    title: 'SHOT ON GOAL', points: 20, color: '#fb923c',
+    title: 'SHOT ON GOAL', points: 10, color: '#fb923c',
     // crosshair
     icon: `<circle cx="24" cy="24" r="15" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="24" cy="24" r="6" fill="currentColor"/><path d="M24 3v8m0 26v8M3 24h8m26 0h8" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>`,
   },

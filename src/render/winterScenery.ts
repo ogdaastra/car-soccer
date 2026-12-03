@@ -128,7 +128,7 @@ function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
 // ------------------------------------------------------------------------------------------------
 // Layout
 // ------------------------------------------------------------------------------------------------
-const VALLEY_R = 9000;
+const VALLEY_R = 9700;
 const NOTCH_TH = 4.4;
 const TRACK_R = 14000;
 const TRACK_H = 2800;
@@ -204,6 +204,9 @@ const HAZE = {
   uTime: { value: 0 },
 };
 
+/** The valley's haze colour uniform, shared so the stadium can fade into the same air. */
+export const WINTER_HAZE_UNIFORM = HAZE.uHazeColor;
+
 const HAZE_VERT_DECL = 'varying vec3 vHazeW;';
 const HAZE_VERT = `
   {
@@ -244,6 +247,9 @@ function withHaze<T extends THREE.Material>(mat: T, extra?: (shader: THREE.WebGL
 
 const lambertVC = () => withHaze(new THREE.MeshLambertMaterial({ vertexColors: true }));
 const basicVC = () => withHaze(new THREE.MeshBasicMaterial({ vertexColors: true }));
+
+/** Shared tint of the unlit cloud sprites (set from the haze colour). */
+const CLOUD_TINT = new THREE.Color(1, 1, 1);
 
 // Soft round sprite for glows / smoke / clouds
 function makeSoftTexture(kind: 'glow' | 'cloud'): THREE.CanvasTexture {
@@ -339,6 +345,8 @@ export class WinterScenery {
   /** Haze colour should match the theme's fog/horizon. */
   setHazeColor(hex: number): void {
     HAZE.uHazeColor.value.setHex(hex);
+    // unlit cloud banks follow the sky: white by day, pink at sunset, dark at night
+    CLOUD_TINT.setHex(hex).lerp(new THREE.Color(1, 1, 1), 0.3);
   }
 
   update(dt: number): void {
@@ -385,8 +393,8 @@ export class WinterScenery {
   // Terrain
   // ----------------------------------------------------------------------------------------------
   private buildTerrain(): void {
-    const rings: number[] = [0, 2500, 5000, 7000, 8200];
-    for (let r = 8700; r <= 33000; r += r < 16000 ? 180 : r < 24000 ? 320 : 520) rings.push(r);
+    const rings: number[] = [0, 2500, 5000, 7000, 8200, 8900];
+    for (let r = 9400; r <= 33000; r += r < 16000 ? 180 : r < 24000 ? 320 : 520) rings.push(r);
     for (let r = TRACK_R - 700; r <= TRACK_R + 700; r += 70) rings.push(r);
     rings.sort((a, b) => a - b);
     const uniq = rings.filter((r, i) => i === 0 || r - rings[i - 1] > 20);
@@ -1524,6 +1532,7 @@ export class WinterScenery {
     const clouds: THREE.Sprite[] = [];
     for (let k = 0; k < 28; k++) {
       const mat = new THREE.SpriteMaterial({ map: cloudTex, transparent: true, depthWrite: false, opacity: 0.55 + rnd() * 0.3, fog: false });
+      mat.color = CLOUD_TINT;
       const s = new THREE.Sprite(mat);
       const r = 15500 + rnd() * 6000;
       const th = rnd() * Math.PI * 2;
@@ -1545,13 +1554,15 @@ export class WinterScenery {
   // Plaza below the stands (seen from high cameras and replays)
   // ----------------------------------------------------------------------------------------------
   private buildPlaza(): void {
+    // the stands sit further out on this map, so the plaza ring moves out with them
+    const plazaPolar = (r: number, th: number) => polar(r + 620, th);
     const parts: THREE.BufferGeometry[] = [];
     const rnd = makeRng(2026);
     const lamps: number[] = [];
     // lamp posts ring the stadium
     for (let k = 0; k < 44; k++) {
       const th = (k / 44) * Math.PI * 2;
-      const [x, z] = polar(8350, th);
+      const [x, z] = plazaPolar(8350, th);
       parts.push(paint(place(new THREE.CylinderGeometry(6, 9, 420, 6), x, 190, z), 0x334155));
       parts.push(paint(place(new THREE.BoxGeometry(60, 14, 30), x, 402, z, -th), 0x1f2937));
       parts.push(paint(place(new THREE.BoxGeometry(64, 8, 34), x, 413, z, -th), 0xf4f8fc));
@@ -1566,7 +1577,7 @@ export class WinterScenery {
       const lot = row < 3 ? 2.45 : 5.55;
       const r = 8700 + (row % 3) * 230;
       const t2 = lot + (col - 7) * (240 / r);
-      const [x, z] = polar(r, t2);
+      const [x, z] = plazaPolar(r, t2);
       const c = carCols[Math.floor(rnd() * carCols.length)];
       parts.push(paint(place(new THREE.BoxGeometry(80, 40, 170), x, 0, z, -t2), c));
       parts.push(paint(place(new THREE.BoxGeometry(70, 34, 90), x, 36, z, -t2), c));
@@ -1588,28 +1599,28 @@ export class WinterScenery {
     };
     for (let k = 0; k < 26; k++) {
       const th = rnd() * Math.PI * 2;
-      const [x, z] = polar(7950 + rnd() * 450, th);
+      const [x, z] = plazaPolar(7950 + rnd() * 450, th);
       snowmen(x, z, 0.9 + rnd() * 0.4, -th + Math.PI / 2);
     }
     // a giant snowman mascot by the main gate
     {
-      const [x, z] = polar(8500, 1.57);
+      const [x, z] = plazaPolar(8500, 1.57);
       snowmen(x, z, 5.5, -1.57 + Math.PI / 2);
     }
     // giant Christmas tree in the plaza
     {
-      const [x, z] = polar(8450, 4.71);
+      const [x, z] = plazaPolar(8450, 4.71);
       this.addChristmasTree(x, -20, z, 1500);
     }
     // team flags on poles
     for (let k = 0; k < 16; k++) {
       const th = (k / 16) * Math.PI * 2 + 0.1;
-      const [x, z] = polar(8150, th);
+      const [x, z] = plazaPolar(8150, th);
       parts.push(paint(place(new THREE.CylinderGeometry(4, 4, 600, 5), x, 280, z), 0xd1d5db));
       parts.push(paint(place(new THREE.BoxGeometry(4, 110, 170), x, 520, z + 0, -th), k % 2 === 0 ? 0x0ea5e9 : 0xf97316));
     }
     // sledding mound with sledders (animated)
-    const [mx, mz] = polar(8800, 3.2);
+    const [mx, mz] = plazaPolar(8800, 3.2);
     parts.push(paint(place(new THREE.SphereGeometry(600, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), mx, -30, mz, 0, 1, 0.42, 1), 0xf6f9fc));
     const mesh = new THREE.Mesh(merge(parts), lambertVC());
     mesh.frustumCulled = false;
@@ -1643,7 +1654,7 @@ export class WinterScenery {
         const dir = i % 2 === 0 ? 1 : -1;
         const r = 7900 + (i % 7) * 70;
         const th = i * 0.61 + t * 0.006 * dir * (0.8 + (i % 3) * 0.2);
-        const [x, z] = polar(r, th);
+        const [x, z] = plazaPolar(r, th);
         this.dummy.position.set(x, -18 + Math.abs(Math.sin(t * 6 + i)) * 3, z);
         this.dummy.rotation.set(0, -th + (dir > 0 ? Math.PI : 0), 0);
         this.dummy.scale.setScalar(1);
