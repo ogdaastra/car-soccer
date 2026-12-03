@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DECALS, DecalPattern, FINISHES, FinishKind, TopperKind, TOPPERS, WheelStyle, WHEELS } from './catalog';
 
 /* ------------------------------------------------------------------------------------------------
@@ -429,76 +430,201 @@ totalEmissiveRadiance += uDecalA * cosDecalGlowMask * 1.6;`
 
 export interface WheelLook {
   style: WheelStyle;
+  /** Hollow tyre (sidewalls + tread) replacing a solid cylinder so the rim face is actually visible */
+  tireGeos: THREE.BufferGeometry[];
   rimGeos: THREE.BufferGeometry[];
   /** Extra knobbly tread blocks for off-road tyres */
   tireExtraGeos: THREE.BufferGeometry[];
   /** Geometry drawn with the self-lit accent colour (neon ring) */
   glowGeos: THREE.BufferGeometry[];
+  /** Spinning brake rotors seen through the spokes */
+  brakeDiscGeos: THREE.BufferGeometry[];
+  /** Brake callipers: do NOT spin (mounted on the steering knuckle) */
+  caliperGeos: THREE.BufferGeometry[];
   rimMetalness: number;
   rimRoughness: number;
   rimColorOverride: number | null;
 }
 
+/** An annular-sector window between two spokes, as a hole path in the rim face shape. */
+function windowPath(a0: number, a1: number, r1: number, r2: number, spokeHalf: number, twist = 0): THREE.Path | null {
+  const p = new THREE.Path();
+  const g1 = Math.asin(Math.min(0.95, spokeHalf / r1));
+  const g2 = Math.asin(Math.min(0.95, spokeHalf / r2));
+  const s1 = a0 + g1;
+  const e1 = a1 - g1;
+  const s2 = a0 + g2 + twist;
+  const e2 = a1 - g2 + twist;
+  if (e1 <= s1 + 0.02 || e2 <= s2 + 0.02) return null;
+  const rm = (r1 + r2) / 2;
+  p.moveTo(Math.cos(s1) * r1, Math.sin(s1) * r1);
+  const cm0 = (s1 + s2) / 2 + twist * 0.35;
+  p.quadraticCurveTo(Math.cos(cm0) * rm, Math.sin(cm0) * rm, Math.cos(s2) * r2, Math.sin(s2) * r2);
+  p.absarc(0, 0, r2, s2, e2, false);
+  const cm1 = (e1 + e2) / 2 + twist * 0.35;
+  p.quadraticCurveTo(Math.cos(cm1) * rm, Math.sin(cm1) * rm, Math.cos(e1) * r1, Math.sin(e1) * r1);
+  p.absarc(0, 0, r1, e1, s1, true);
+  return p;
+}
+
+function circlePath(cx: number, cy: number, r: number): THREE.Path {
+  const p = new THREE.Path();
+  p.absarc(cx, cy, r, 0, Math.PI * 2, true);
+  return p;
+}
+
+function polyPath(cx: number, cy: number, r: number, sides: number, rot = 0): THREE.Path {
+  const p = new THREE.Path();
+  for (let i = 0; i <= sides; i++) {
+    const a = rot - (i / sides) * Math.PI * 2;
+    if (i === 0) p.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    else p.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  return p;
+}
+
+/**
+ * Wheels: a hollow tyre, a brake rotor + calliper behind the spokes, and an extruded, bevelled rim face
+ * per style (built around the wheel axle = X axis, mirrored onto both sides of the wheel).
+ */
 export function buildWheelLook(wheelId: string, rad: number, wheelW: number): WheelLook {
   const style: WheelStyle = (WHEELS[wheelId] ?? WHEELS.star5).style;
+  const tireGeos: THREE.BufferGeometry[] = [];
   const rimGeos: THREE.BufferGeometry[] = [];
   const tireExtraGeos: THREE.BufferGeometry[] = [];
   const glowGeos: THREE.BufferGeometry[] = [];
+  const brakeDiscGeos: THREE.BufferGeometry[] = [];
+  const caliperGeos: THREE.BufferGeometry[] = [];
   const axle = (geo: THREE.BufferGeometry) => {
     geo.rotateZ(Math.PI / 2);
     return geo;
   };
-  const barrel = axle(new THREE.CylinderGeometry(rad * 0.67, rad * 0.67, wheelW + 0.5, 18));
-  rimGeos.push(barrel);
-  const hub = axle(new THREE.CylinderGeometry(rad * 0.22, rad * 0.22, wheelW + 2.2, 10));
-  rimGeos.push(hub);
-  let rimMetalness = 0.8;
-  let rimRoughness = 0.24;
-  let rimColorOverride: number | null = null;
+  const hw = wheelW / 2;
+  const deep = style === 'deepdish';
+  const R = rad * (deep ? 0.74 : 0.7); // rim face radius (tyre sidewall covers the rest)
 
-  const spokeRing = (count: number, spokeW: number, twist = 0, len = rad * 1.18) => {
-    for (let s = 0; s < count; s++) {
-      const spoke = new THREE.BoxGeometry(wheelW + 1.4, len, spokeW);
-      if (twist) spoke.rotateY(twist);
-      spoke.rotateX((s * Math.PI) / count);
-      rimGeos.push(spoke);
+  // ---- Tyre: lathe profile (x across the tread, r radius), inner bead seats on the rim lip
+  const prof: THREE.Vector2[] = [];
+  const bead = R * 1.02;
+  const steps = 10;
+  // Lathe uses (radius, height): we build around +Y then rotate onto the X axle
+  prof.push(new THREE.Vector2(bead, -hw * 0.92));
+  for (let i = 0; i <= steps; i++) {
+    // outer sidewall bulge -> shoulder
+    const t = i / steps;
+    const r = bead + (rad * 0.97 - bead) * Math.sin((t * Math.PI) / 2);
+    const x = -hw * 0.92 - Math.sin(t * Math.PI) * hw * 0.08;
+    prof.push(new THREE.Vector2(r, x + t * hw * 0.1));
+  }
+  // tread with two shallow circumferential grooves
+  const tread: Array<[number, number]> = [
+    [rad, -hw * 0.72],
+    [rad, -hw * 0.34],
+    [rad * 0.975, -hw * 0.3],
+    [rad * 0.975, -hw * 0.2],
+    [rad, -hw * 0.16],
+    [rad, hw * 0.16],
+    [rad * 0.975, hw * 0.2],
+    [rad * 0.975, hw * 0.3],
+    [rad, hw * 0.34],
+    [rad, hw * 0.72],
+  ];
+  for (const [r, x] of tread) prof.push(new THREE.Vector2(r, x));
+  for (let i = steps; i >= 0; i--) {
+    const t = i / steps;
+    const r = bead + (rad * 0.97 - bead) * Math.sin((t * Math.PI) / 2);
+    const x = hw * 0.92 + Math.sin(t * Math.PI) * hw * 0.08;
+    prof.push(new THREE.Vector2(r, x - t * hw * 0.1));
+  }
+  // inner barrel (dark, closes the ring so you can't see through the tyre)
+  prof.push(new THREE.Vector2(bead * 0.98, hw * 0.92));
+  prof.push(new THREE.Vector2(bead * 0.98, -hw * 0.92));
+  prof.push(new THREE.Vector2(bead, -hw * 0.92));
+  const tire = new THREE.LatheGeometry(prof, 40);
+  tire.rotateZ(-Math.PI / 2); // lathe axis Y -> X
+  tireGeos.push(tire);
+  // centre bulkhead so the wheel never looks hollow between the two faces
+  tireGeos.push(axle(new THREE.CylinderGeometry(R, R, 0.4, 32)));
+
+  // ---- Brake rotor (spins) + calliper (static), sitting just inside each face
+  const faceIn = hw * (deep ? 0.52 : 0.62); // inner surface of the rim face
+  for (const side of [-1, 1]) {
+    const disc = axle(new THREE.CylinderGeometry(R * 0.78, R * 0.78, hw * 0.08, 36));
+    disc.translate(side * (faceIn - hw * 0.2), 0, 0);
+    brakeDiscGeos.push(disc);
+    const hat = axle(new THREE.CylinderGeometry(R * 0.36, R * 0.4, hw * 0.16, 24));
+    hat.translate(side * (faceIn - hw * 0.16), 0, 0);
+    brakeDiscGeos.push(hat);
+    // calliper: curved block hugging the top-rear of the rotor
+    const cal = new THREE.TorusGeometry(R * 0.66, R * 0.13, 6, 10, Math.PI * 0.42);
+    cal.rotateY(Math.PI / 2);
+    cal.rotateX(Math.PI * 0.12);
+    cal.scale(hw * 0.32 / (R * 0.26), 1, 1);
+    cal.translate(side * (faceIn - hw * 0.2), 0, 0);
+    caliperGeos.push(cal);
+  }
+
+  // ---- Rim face
+  let rimMetalness = 0.85;
+  let rimRoughness = 0.22;
+  let rimColorOverride: number | null = null;
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, R, 0, Math.PI * 2, false);
+  const hub = R * 0.24;
+  const inner = R * 0.3;
+  const outer = R * 0.84;
+  const windows = (n: number, spokeHalf: number, twist = 0, r1 = inner, r2 = outer, phase = 0) => {
+    for (let i = 0; i < n; i++) {
+      const a0 = phase + (i / n) * Math.PI * 2;
+      const a1 = phase + ((i + 1) / n) * Math.PI * 2;
+      const w = windowPath(a0, a1, r1, r2, spokeHalf, twist);
+      if (w) shape.holes.push(w);
     }
   };
+  let faceDepth = hw * 0.12;
 
   switch (style) {
+    case 'split':
+      // five pairs: alternate wide and narrow gaps
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        // narrow slit between the twin spokes, then the wide window to the next pair
+        const slit = windowPath(a, a + Math.PI * 0.1, R * 0.4, outer, R * 0.03);
+        const wide = windowPath(a + Math.PI * 0.1, a + Math.PI * 0.4, inner, outer, R * 0.03);
+        if (slit) shape.holes.push(slit);
+        if (wide) shape.holes.push(wide);
+      }
+      break;
     case 'mesh':
-      spokeRing(10, 1.3, 0.35);
-      spokeRing(10, 1.3, -0.35);
+      // two rings of triangular windows give a cross-laced lattice
+      windows(10, R * 0.035, 0.22, inner, R * 0.56);
+      windows(10, R * 0.035, -0.22, R * 0.6, outer, Math.PI / 10);
       break;
     case 'turbine':
-      for (let s = 0; s < 9; s++) {
-        const blade = new THREE.BoxGeometry(wheelW + 1.2, rad * 0.55, 2.4);
-        blade.rotateX(0.6);
-        blade.translate(0, rad * 0.32, 0);
-        blade.rotateX((s * Math.PI * 2) / 9);
-        rimGeos.push(blade);
-      }
+      windows(9, R * 0.05, 0.55);
       rimColorOverride = 0xf2b33d;
       break;
-    case 'dish': {
-      const disc = axle(new THREE.CylinderGeometry(rad * 0.66, rad * 0.66, wheelW + 1.6, 22));
-      rimGeos.push(disc);
+    case 'dish':
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        shape.holes.push(circlePath(Math.cos(a) * R * 0.62, Math.sin(a) * R * 0.62, R * 0.1));
+      }
       rimMetalness = 0.55;
-      rimRoughness = 0.18;
+      rimRoughness = 0.16;
       rimColorOverride = 0xf1f5f9;
+      faceDepth = hw * 0.1;
       break;
-    }
     case 'tri':
-      spokeRing(3, 5.2, 0, rad * 1.22);
+      windows(3, R * 0.17, 0.15, R * 0.34, R * 0.86);
       rimColorOverride = 0xdc2626;
       break;
     case 'neon': {
-      spokeRing(6, 1.8);
-      const ring = new THREE.TorusGeometry(rad * 1.0, 0.9, 6, 32);
+      windows(6, R * 0.05);
+      const ring = new THREE.TorusGeometry(R * 0.9, R * 0.045, 8, 64);
       ring.rotateY(Math.PI / 2);
-      for (const x of [-wheelW * 0.52, wheelW * 0.52]) {
+      for (const side of [-1, 1]) {
         const r = ring.clone();
-        r.translate(x, 0, 0);
+        r.translate(side * (faceIn + faceDepth * 1.5), 0, 0);
         glowGeos.push(r);
       }
       ring.dispose();
@@ -506,27 +632,111 @@ export function buildWheelLook(wheelId: string, rad: number, wheelW: number): Wh
       break;
     }
     case 'offroad': {
-      spokeRing(8, 1.6, 0, rad * 1.0);
+      // pressed steel "steelie" with round holes
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        shape.holes.push(circlePath(Math.cos(a) * R * 0.6, Math.sin(a) * R * 0.6, R * 0.12));
+      }
       rimColorOverride = 0x6b7280;
       rimMetalness = 0.6;
       rimRoughness = 0.45;
-      const blocks = 16;
+      const blocks = 18;
       for (let b = 0; b < blocks; b++) {
         for (const side of [-1, 1]) {
-          const knob = new THREE.BoxGeometry(wheelW * 0.36, 2.4, 4.2);
-          knob.translate(side * wheelW * 0.22, rad + 0.6, 0);
+          const knob = new THREE.BoxGeometry(wheelW * 0.34, rad * 0.16, rad * 0.24);
+          knob.translate(side * wheelW * 0.22, rad + rad * 0.04, 0);
           knob.rotateX(((b + (side > 0 ? 0.5 : 0)) * Math.PI * 2) / blocks);
           tireExtraGeos.push(knob);
         }
       }
       break;
     }
+    case 'deepdish':
+      windows(8, R * 0.03, 0, inner, R * 0.66);
+      faceDepth = hw * 0.1;
+      break;
+    case 'honeycomb':
+      for (const [rr, n, sz] of [[R * 0.46, 6, R * 0.13], [R * 0.72, 12, R * 0.1]] as Array<[number, number, number]>) {
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2 + (n === 12 ? Math.PI / 12 : 0);
+          shape.holes.push(polyPath(Math.cos(a) * rr, Math.sin(a) * rr, sz, 6, a));
+        }
+      }
+      rimColorOverride = 0xfacc15;
+      break;
+    case 'gear':
+      windows(6, R * 0.09, 0, inner, R * 0.7);
+      rimColorOverride = 0xa1a1aa;
+      break;
+    case 'blade':
+      windows(12, R * 0.022, 0.9);
+      rimColorOverride = 0xc4b5fd;
+      break;
     case 'star5':
     default:
-      spokeRing(5, 2.8);
+      windows(5, R * 0.09);
       break;
   }
-  return { style, rimGeos, tireExtraGeos, glowGeos, rimMetalness, rimRoughness, rimColorOverride };
+
+  const face = new THREE.ExtrudeGeometry(shape, {
+    depth: faceDepth,
+    bevelEnabled: true,
+    bevelThickness: faceDepth * 0.35,
+    bevelSize: Math.min(R * 0.02, faceDepth * 0.4),
+    bevelSegments: 2,
+    curveSegments: 28,
+  });
+  const mount = (g: THREE.BufferGeometry, offset: number) => {
+    for (const side of [-1, 1]) {
+      const c = g.clone();
+      c.rotateY(side * Math.PI / 2); // extrusion +Z -> +/-X
+      c.translate(side * offset, 0, 0);
+      rimGeos.push(c);
+    }
+    g.dispose();
+  };
+  mount(face, faceIn);
+
+  // polished outer lip where the tyre bead sits (deep dish gets a wide stepped lip)
+  const lipX = faceIn + faceDepth * 0.6;
+  for (const side of [-1, 1]) {
+    const lip = new THREE.TorusGeometry(R * 1.0, R * (deep ? 0.07 : 0.045), 8, 64);
+    lip.rotateY(Math.PI / 2);
+    lip.translate(side * (deep ? hw * 0.9 : lipX + faceDepth * 0.6), 0, 0);
+    rimGeos.push(lip);
+    if (deep) {
+      // the "dish": a flared cone from the face out to the lip
+      const dishCone = axle(new THREE.CylinderGeometry(R * 1.0, R * 0.93, hw * 0.9 - faceIn, 48, 1, true));
+      // the wide end must face outward on both sides
+      if (side > 0) dishCone.rotateZ(Math.PI);
+      dishCone.translate(side * (faceIn + (hw * 0.9 - faceIn) / 2), 0, 0);
+      rimGeos.push(dishCone);
+    }
+  }
+  // gear teeth around the face edge
+  if (style === 'gear') {
+    for (let i = 0; i < 16; i++) {
+      for (const side of [-1, 1]) {
+        const tooth = new THREE.BoxGeometry(faceDepth * 1.6, R * 0.12, R * 0.14);
+        tooth.translate(side * (faceIn + faceDepth), R * 0.86, 0);
+        tooth.rotateX((i / 16) * Math.PI * 2);
+        rimGeos.push(tooth);
+      }
+    }
+  }
+  // centre cap + five lug nuts
+  for (const side of [-1, 1]) {
+    const cap = axle(new THREE.CylinderGeometry(hub * 0.72, hub, faceDepth * 1.6, 24));
+    cap.translate(side * (faceIn + faceDepth * 1.3), 0, 0);
+    rimGeos.push(cap);
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const nut = axle(new THREE.CylinderGeometry(R * 0.045, R * 0.045, faceDepth * 1.2, 6));
+      nut.translate(side * (faceIn + faceDepth * 1.25), Math.cos(a) * hub * 1.35, Math.sin(a) * hub * 1.35);
+      rimGeos.push(nut);
+    }
+  }
+  return { style, tireGeos, rimGeos, tireExtraGeos, glowGeos, brakeDiscGeos, caliperGeos, rimMetalness, rimRoughness, rimColorOverride };
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -545,7 +755,7 @@ export interface TopperRig {
   geometries: THREE.BufferGeometry[];
 }
 
-export function buildTopper(topperId: string, teamColor: number): TopperRig | null {
+export function buildTopper(topperId: string, teamColor: number, envMap: THREE.Texture | null = null): TopperRig | null {
   const kind: TopperKind = (TOPPERS[topperId] ?? TOPPERS.none).kind;
   if (kind === 'none') return null;
   const root = new THREE.Group();
@@ -585,6 +795,36 @@ export function buildTopper(topperId: string, teamColor: number): TopperRig | nu
         ball.position.y = 31;
         pivot.add(ball);
       }
+      root.add(pivot);
+      swayPivot = pivot;
+      break;
+    }
+    case 'goldNugget': {
+      // Whip antenna (same mount as the pennant) topped with a sculpted gold nugget instead of a flag
+      const pivot = new THREE.Group();
+      pivot.position.set(10, 0, 18);
+      const rod = mesh(new THREE.CylinderGeometry(0.32, 0.5, 30, 8), std(0x1f2937, 0.4, 0.6));
+      rod.position.y = 15;
+      pivot.add(rod);
+      const collar = mesh(new THREE.CylinderGeometry(0.9, 0.7, 1.4, 12), std(0x9ca3af, 0.3, 0.9));
+      collar.position.y = 29.6;
+      pivot.add(collar);
+      const goldMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffc94a,
+        metalness: 1.0,
+        roughness: 0.28,
+        clearcoat: 0.4,
+        clearcoatRoughness: 0.2,
+        vertexColors: true,
+        envMap,
+        envMapIntensity: 1.6,
+        emissive: 0x3a2200,
+        emissiveIntensity: 0.6,
+      });
+      const nugget = mesh(buildGoldNuggetGeometry(4.4), goldMat);
+      nugget.position.y = 34.2;
+      nugget.rotation.set(0.3, 0.8, -0.2);
+      pivot.add(nugget);
       root.add(pivot);
       swayPivot = pivot;
       break;
@@ -684,4 +924,65 @@ export function fitPaintMaterialToGeometry(mat: THREE.Material, geo: THREE.Buffe
     (u.uObjOffset.value as THREE.Vector3).copy(objOffset);
   }
   return box;
+}
+
+/** Deterministic smooth 3D value noise used to sculpt the nugget */
+function hash3(x: number, y: number, z: number): number {
+  const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
+  return h - Math.floor(h);
+}
+function noise3(x: number, y: number, z: number): number {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const s = (t: number) => t * t * (3 - 2 * t);
+  const ux = s(fx), uy = s(fy), uz = s(fz);
+  let v = 0;
+  for (let dz = 0; dz < 2; dz++)
+    for (let dy = 0; dy < 2; dy++)
+      for (let dx = 0; dx < 2; dx++) {
+        const w = (dx ? ux : 1 - ux) * (dy ? uy : 1 - uy) * (dz ? uz : 1 - uz);
+        v += w * hash3(ix + dx, iy + dy, iz + dz);
+      }
+  return v * 2 - 1;
+}
+
+/**
+ * High-detail gold nugget: a subdivided sphere squashed into an irregular lump, then displaced by
+ * several octaves of noise (big lobes, dents, fine pitting). Crevices are darkened via vertex colours
+ * so the metal reads with depth even under flat lighting.
+ */
+export function buildGoldNuggetGeometry(size: number): THREE.BufferGeometry {
+  const base = new THREE.IcosahedronGeometry(1, 24);
+  base.deleteAttribute('normal');
+  base.deleteAttribute('uv');
+  // polyhedra are non-indexed: weld so the displaced surface gets smooth normals
+  const geo = mergeVertices(base);
+  base.dispose();
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).normalize();
+    // irregular overall lump
+    const lobes = noise3(v.x * 1.3 + 3.1, v.y * 1.3 + 7.7, v.z * 1.3 + 1.9) * 0.32;
+    const dents = noise3(v.x * 3.4, v.y * 3.4, v.z * 3.4) * 0.14;
+    // sharp creases (ridged noise)
+    const ridge = (1 - Math.abs(noise3(v.x * 5.5 + 11, v.y * 5.5, v.z * 5.5 - 4))) ** 3 * -0.07;
+    const pits = noise3(v.x * 14, v.y * 14, v.z * 14) * 0.025;
+    const r = 1 + lobes + dents + ridge + pits;
+    v.multiplyScalar(r);
+    v.x *= 1.25;
+    v.y *= 0.82;
+    v.z *= 1.0;
+    pos.setXYZ(i, v.x * size, v.y * size, v.z * size);
+    // cavity shading: lower radius -> darker, pits slightly darker still
+    const cav = Math.max(0, Math.min(1, 0.55 + (r - 1) * 1.6 + pits * 4));
+    const shade = 0.55 + 0.45 * cav;
+    colors[i * 3] = shade;
+    colors[i * 3 + 1] = shade * (0.92 + 0.08 * cav);
+    colors[i * 3 + 2] = shade * (0.8 + 0.2 * cav);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
 }

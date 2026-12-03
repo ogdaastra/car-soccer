@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { CAR_BODIES, CAR_PAINT_PRESETS, CarBodySpec, CarPaintPreset } from '../physics/constants';
+import { BOSS_BODY_INDEX, getCarBodySpec, CAR_PAINT_PRESETS, CarBodySpec, CarPaintPreset } from '../physics/constants';
 import { MultiCarState, SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 import { FennecTemplate, getFennecTemplateSync, loadFennecTemplate } from './fennecAsset';
-import { BOOST_TRAILS, BoostTrailStyle, DEFAULT_LOADOUT, Loadout, PAINTS, TEAM_RGB } from '../cosmetics/catalog';
+import { BOSS_BACK_WHEEL_W, BOSS_FRONT_WHEEL_W, buildBossCar } from './bossCar';
+import { BOOST_TRAILS, BoostTrailStyle, DEFAULT_LOADOUT, Loadout, PAINTS, RIM_COLORS, TEAM_RGB } from '../cosmetics/catalog';
 import {
   TopperRig,
   buildTopper,
@@ -154,6 +155,8 @@ export class CarRenderer {
   private backVisualTrackX = 29.5;
   private fennecAssetPending = false;
   private fennecLoadedMeshActive = false;
+  /** 2 for the boss body: scales boost flames and the contact shadow */
+  private fxScale = 1;
   private brakeLightMat!: THREE.MeshBasicMaterial;
   private ballArrowGroup = new THREE.Group();
   private contactShadow!: THREE.Mesh;
@@ -203,6 +206,33 @@ export class CarRenderer {
     this.rebuildBody(0);
     scene.add(this.group);
     scene.add(this.debugGroup);
+  }
+
+  private readonly tmpWheelV = new THREE.Vector3();
+
+  /**
+   * World-space tyre contact patches for the four wheels, written as (x, y, z, width) quads into
+   * `out` starting at `at`. Returns how many were written (0 while the car is hidden).
+   */
+  public getWheelContacts(out: Float32Array, at: number): number {
+    if (!this.group.visible) return 0;
+    let n = 0;
+    for (let i = 0; i < 4 && at + n * 4 + 3 < out.length; i++) {
+      const w = this.wheelMeshes[i];
+      if (!w) continue;
+      const r = i < 2 ? this.frontVisualRadius : this.backVisualRadius;
+      this.tmpWheelV
+        .set(w.position.x, w.position.y - r, w.position.z)
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      const o = at + n * 4;
+      out[o] = this.tmpWheelV.x;
+      out[o + 1] = this.tmpWheelV.y;
+      out[o + 2] = this.tmpWheelV.z;
+      out[o + 3] = r * (this.currentBodyIndex === BOSS_BODY_INDEX ? 1.5 : 1.15);
+      n++;
+    }
+    return n;
   }
 
   public setVisible(visible: boolean): void {
@@ -437,6 +467,7 @@ export class CarRenderer {
       prev.decal !== loadout.decal ||
       prev.finish !== loadout.finish ||
       prev.wheels !== loadout.wheels ||
+      prev.rimColor !== loadout.rimColor ||
       prev.topper !== loadout.topper;
     this.loadout = { ...loadout };
     this.team = team;
@@ -509,8 +540,9 @@ export class CarRenderer {
     this.suspensionArms = [];
     this.envMaterials = [];
     this.fennecLoadedMeshActive = false;
+    this.fxScale = bodyIndex === BOSS_BODY_INDEX ? 2 : 1;
 
-    const spec: CarBodySpec = CAR_BODIES[bodyIndex] ?? CAR_BODIES[0];
+    const spec: CarBodySpec = getCarBodySpec(bodyIndex);
     const basePaint: CarPaintPreset = CAR_PAINT_PRESETS[this.currentPaintIndex] ?? CAR_PAINT_PRESETS[0];
     const chosen = PAINTS[this.loadout.paint];
     const paint: CarPaintPreset = !chosen
@@ -520,6 +552,11 @@ export class CarRenderer {
         : { ...basePaint, primary: chosen.primary, secondary: chosen.secondary, accent: chosen.accent };
     this.frontVisualTrackX = spec.frontWheelOffset[1];
     this.backVisualTrackX = spec.backWheelOffset[1];
+
+    if (bodyIndex === BOSS_BODY_INDEX) {
+      this.buildBossBody(spec, paint);
+      return;
+    }
 
     // Use the authentic 3D Fennec model (converted from USDZ -> optimized GLB) under the Fennec section!
     if (bodyIndex === 6) {
@@ -1188,34 +1225,13 @@ export class CarRenderer {
     this.backVisualRadius = bodyIndex === 0 ? 18.8 : Math.max(spec.backWheelRadius * 1.2, 17.6);
 
     const buildWheelGeos = (rad: number, wheelW: number) => {
-      const tireParts: THREE.BufferGeometry[] = [];
-      // Main chunky rubber barrel + slightly chamfered shoulder treads
-      const tireCore = new THREE.CylinderGeometry(rad, rad, wheelW * 0.78, 18);
-      tireCore.rotateZ(Math.PI / 2);
-      tireParts.push(tireCore);
-      for (const s of [-1, 1]) {
-        const shoulder = new THREE.CylinderGeometry(
-          s > 0 ? rad * 0.94 : rad,
-          s > 0 ? rad : rad * 0.94,
-          wheelW * 0.14,
-          18
-        );
-        shoulder.rotateZ(Math.PI / 2);
-        shoulder.translate(s * wheelW * 0.45, 0, 0);
-        tireParts.push(shoulder);
-      }
-      // Deep recessed inner brake drum
-      const dish = new THREE.CylinderGeometry(rad * 0.56, rad * 0.56, wheelW * 0.85, 14);
-      dish.rotateZ(Math.PI / 2);
-      tireParts.push(dish);
-
       const look = buildWheelLook(this.loadout.wheels, rad, wheelW);
-      tireParts.push(...look.tireExtraGeos);
-      const rimParts: THREE.BufferGeometry[] = look.rimGeos;
       return {
-        tireGeo: mergeCarGeos(tireParts)!,
-        rimGeo: mergeCarGeos(rimParts)!,
+        tireGeo: mergeCarGeos([...look.tireGeos, ...look.tireExtraGeos])!,
+        rimGeo: mergeCarGeos(look.rimGeos)!,
         glowGeo: mergeCarGeos(look.glowGeos),
+        discGeo: mergeCarGeos(look.brakeDiscGeos),
+        caliperGeo: mergeCarGeos(look.caliperGeos),
         look,
       };
     };
@@ -1225,6 +1241,16 @@ export class CarRenderer {
     rimMat.metalness = frontGeos.look.rimMetalness;
     rimMat.roughness = frontGeos.look.rimRoughness;
     if (frontGeos.look.rimColorOverride !== null) rimMat.color.setHex(frontGeos.look.rimColorOverride);
+    // Rim colour slot overrides the style's own colour
+    const rimCol = RIM_COLORS[this.loadout.rimColor];
+    if (rimCol && rimCol.hex !== null) {
+      rimMat.color.setHex(rimCol.hex === 'team' ? (this.team === 0 ? 0x2f8bff : 0xff7a1a) : rimCol.hex);
+      rimMat.metalness = rimCol.metalness;
+      rimMat.roughness = rimCol.roughness;
+    }
+    tireMat.side = THREE.DoubleSide;
+    const brakeDiscMat = new THREE.MeshStandardMaterial({ color: 0x8b929c, metalness: 0.9, roughness: 0.42, envMap: this.envMap, envMapIntensity: 0.6 });
+    const caliperMat = new THREE.MeshStandardMaterial({ color: 0xd61f26, metalness: 0.35, roughness: 0.35 });
 
     for (let i = 0; i < 4; i++) {
       const isFront = i < 2;
@@ -1239,6 +1265,8 @@ export class CarRenderer {
       const rimMesh = new THREE.Mesh(geos.rimGeo, rimMat);
       spinGroup.add(tireMesh, rimMesh);
       if (geos.glowGeo) spinGroup.add(new THREE.Mesh(geos.glowGeo, accentGlowMat));
+      if (geos.discGeo) spinGroup.add(new THREE.Mesh(geos.discGeo, brakeDiscMat));
+      if (geos.caliperGeo) steerGroup.add(new THREE.Mesh(geos.caliperGeo, caliperMat));
       steerGroup.add(spinGroup);
 
       const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
@@ -1411,10 +1439,91 @@ export class CarRenderer {
     }
   }
 
+  /** RuofanGPT's Juggernaut: detailed original body + monster tyres on the doubled Octane chassis. */
+  private buildBossBody(spec: CarBodySpec, paint: CarPaintPreset): void {
+    const [len, wid, hgt] = spec.hitboxSize;
+    const [ox, oy, oz] = spec.hitboxOffset;
+    const c = new THREE.Vector3(oy, oz, -ox);
+    const paintMat = createPaintMaterial({
+      primary: paint.primary,
+      secondary: paint.secondary,
+      accent: paint.accent,
+      finishId: this.loadout.finish,
+      decalId: this.loadout.decal,
+      envMap: this.envMap,
+      boundsMin: new THREE.Vector3(-80, 0, -150),
+      boundsSize: new THREE.Vector3(160, 110, 265),
+      objOffset: new THREE.Vector3(),
+    });
+    const trimMat = new THREE.MeshStandardMaterial({ color: paint.secondary, roughness: 0.4, metalness: 0.45, envMap: this.envMap, envMapIntensity: 0.8 });
+    this.brakeLightMat = new THREE.MeshBasicMaterial({ color: this.brakeIdleColor.clone() });
+    const parts = buildBossCar({ paintMat, trimMat, envMap: this.envMap, accent: paint.accent, brakeMat: this.brakeLightMat });
+    fitPaintMaterialToGeometry(paintMat, parts.paintGeo, new THREE.Vector3());
+    this.envMaterials.push(paintMat, trimMat);
+    for (const m of parts.materials) if (m instanceof THREE.MeshStandardMaterial) this.envMaterials.push(m);
+    this.bodyMeshGroup.add(parts.group);
+    this.topperAnchor.copy(parts.topperAnchor);
+    this.attachTopper();
+    this.exhaustLocalLeft.copy(parts.exhaustLeft);
+    this.exhaustLocalRight.copy(parts.exhaustRight);
+    this.boostFlameL.position.copy(this.exhaustLocalLeft);
+    this.boostFlameR.position.copy(this.exhaustLocalRight);
+
+    const boxGeo = new THREE.BoxGeometry(wid, hgt, len);
+    const edges = new THREE.EdgesGeometry(boxGeo);
+    boxGeo.dispose();
+    this.hitboxWireframe = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.92, depthTest: false }));
+    this.hitboxWireframe.position.copy(c);
+    this.hitboxWireframe.visible = this.debugGroup.visible;
+    this.hitboxWireframe.renderOrder = 997;
+    this.bodyMeshGroup.add(this.hitboxWireframe);
+
+    // Monster tyres: true physics radius, knobbly off-road tread, rims in the accent colour
+    this.frontVisualRadius = spec.frontWheelRadius;
+    this.backVisualRadius = spec.backWheelRadius;
+    this.frontVisualTrackX = spec.frontWheelOffset[1];
+    this.backVisualTrackX = spec.backWheelOffset[1];
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x1f2329, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
+    const rimMat = new THREE.MeshStandardMaterial({ color: paint.accent, roughness: 0.25, metalness: 0.75, envMap: this.envMap, envMapIntensity: 1.0 });
+    const discMat = new THREE.MeshStandardMaterial({ color: 0x8b929c, metalness: 0.9, roughness: 0.42, envMap: this.envMap, envMapIntensity: 0.6 });
+    const caliperMat = new THREE.MeshStandardMaterial({ color: 0xd61f26, metalness: 0.35, roughness: 0.35 });
+    this.envMaterials.push(rimMat, discMat);
+    const build = (rad: number, w: number) => {
+      const look = buildWheelLook('offroad', rad, w);
+      return {
+        tire: mergeCarGeos([...look.tireGeos, ...look.tireExtraGeos])!,
+        rim: mergeCarGeos(look.rimGeos)!,
+        disc: mergeCarGeos(look.brakeDiscGeos),
+        cal: mergeCarGeos(look.caliperGeos),
+      };
+    };
+    const front = build(spec.frontWheelRadius, BOSS_FRONT_WHEEL_W);
+    const back = build(spec.backWheelRadius, BOSS_BACK_WHEEL_W);
+    for (let i = 0; i < 4; i++) {
+      const isFront = i < 2;
+      const isLeft = i % 2 === 1;
+      const g = isFront ? front : back;
+      const steerGroup = new THREE.Group();
+      const spinGroup = new THREE.Group();
+      const tire = new THREE.Mesh(g.tire, tireMat);
+      tire.castShadow = true;
+      spinGroup.add(tire, new THREE.Mesh(g.rim, rimMat));
+      if (g.disc) spinGroup.add(new THREE.Mesh(g.disc, discMat));
+      if (g.cal) steerGroup.add(new THREE.Mesh(g.cal, caliperMat));
+      steerGroup.add(spinGroup);
+      const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
+      const trackX = isFront ? this.frontVisualTrackX : this.backVisualTrackX;
+      steerGroup.position.set(isLeft ? -trackX : trackX, offset[2] - 64, -offset[0]);
+      this.bodyMeshGroup.add(steerGroup);
+      this.wheelMeshes.push(steerGroup);
+      this.wheelSpins.push(spinGroup);
+    }
+  }
+
   private attachTopper(): void {
     disposeTopper(this.topperRig);
     const teamHex = this.team === 0 ? 0x2f80ff : 0xff7a1a;
-    this.topperRig = buildTopper(this.loadout.topper, teamHex);
+    this.topperRig = buildTopper(this.loadout.topper, teamHex, this.envMap);
     if (!this.topperRig) return;
     this.topperRig.root.position.copy(this.topperAnchor);
     this.bodyMeshGroup.add(this.topperRig.root);
@@ -1473,7 +1582,7 @@ export class CarRenderer {
 
     // Animate 4 wheels using exact live Bullet suspension lengths & steer angles
     // Bottom of visual tire stays 1:1 locked to Bullet wheel contact point (no clipping, no floating!)
-    const spec = CAR_BODIES[state.carBodyIndex] ?? CAR_BODIES[0];
+    const spec = getCarBodySpec(state.carBodyIndex);
     this.wheelSpinAngle += (state.forwardSpeedUU / Math.max(this.backVisualRadius, 12)) * dt;
     this.animateTopper(state.forwardSpeedUU, dt);
 
@@ -1536,8 +1645,9 @@ export class CarRenderer {
       const lenL = 1.02 + w1 * 0.16 + w2 * 0.10;
       const lenR = 1.02 - w1 * 0.14 + w2 * 0.12;
       const tl = this.boostTrail.length;
-      this.boostFlameL.scale.set(rL, rL, lenL * tl);
-      this.boostFlameR.scale.set(rR, rR, lenR * tl);
+      const fx = this.fxScale;
+      this.boostFlameL.scale.set(rL * fx, rL * fx, lenL * tl * fx);
+      this.boostFlameR.scale.set(rR * fx, rR * fx, lenR * tl * fx);
     }
 
     // Deep, crisp grounded contact shadow directly under car when near turf
@@ -1549,7 +1659,7 @@ export class CarRenderer {
       const yaw = Math.atan2(-state.carFwdRL[0], -state.carFwdRL[1]);
       this.contactShadow.rotation.y = yaw;
       const spread = 1 + heightAboveFloor / 260;
-      this.contactShadow.scale.set(spread, 1, spread);
+      this.contactShadow.scale.set(spread * this.fxScale, 1, spread * this.fxScale);
       (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowAlpha;
     }
 
@@ -1623,7 +1733,7 @@ export class CarRenderer {
     this.exhaustWorldLeft.copy(this.exhaustLocalLeft).applyQuaternion(this.group.quaternion).add(this.tmpPos);
     this.exhaustWorldRight.copy(this.exhaustLocalRight).applyQuaternion(this.group.quaternion).add(this.tmpPos);
 
-    const spec = CAR_BODIES[car.bodyIndex] ?? CAR_BODIES[0];
+    const spec = getCarBodySpec(car.bodyIndex);
     this.wheelSpinAngle += (car.forwardSpeedUU / Math.max(this.backVisualRadius, 12)) * dt;
     this.animateTopper(car.forwardSpeedUU, dt);
     for (let i = 0; i < 4; i++) {
@@ -1661,8 +1771,9 @@ export class CarRenderer {
       const rL = 0.94 + w1 * 0.08 + w2 * 0.05;
       const rR = 0.94 - w1 * 0.08 + w2 * 0.05;
       const tl = this.boostTrail.length;
-      this.boostFlameL.scale.set(rL, rL, (1.02 + w1 * 0.16 + w2 * 0.10) * tl);
-      this.boostFlameR.scale.set(rR, rR, (1.02 - w1 * 0.14 + w2 * 0.12) * tl);
+      const fx = this.fxScale;
+      this.boostFlameL.scale.set(rL * fx, rL * fx, (1.02 + w1 * 0.16 + w2 * 0.10) * tl * fx);
+      this.boostFlameR.scale.set(rR * fx, rR * fx, (1.02 - w1 * 0.14 + w2 * 0.12) * tl * fx);
     }
 
     const heightAboveFloor = Math.max(0, car.posRL[2] - 17);
@@ -1672,7 +1783,7 @@ export class CarRenderer {
       this.contactShadow.position.set(this.tmpPos.x, 1.8, this.tmpPos.z);
       this.contactShadow.rotation.y = Math.atan2(-car.fwdRL[0], -car.fwdRL[1]);
       const spread = 1 + heightAboveFloor / 260;
-      this.contactShadow.scale.set(spread, 1, spread);
+      this.contactShadow.scale.set(spread * this.fxScale, 1, spread * this.fxScale);
       (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowAlpha;
     }
 

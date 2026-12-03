@@ -31,6 +31,7 @@ import { AccountPanel } from './ui/accountPanel';
 import { TabScoreboard } from './ui/tabScoreboard';
 import { PointPopups, PointEvent } from './ui/pointPopups';
 import { fetchAccount } from './account/account';
+import { BotPause } from './ui/botPause';
 import { claimBeta } from './account/beta';
 import {
   ENGINES,
@@ -190,6 +191,7 @@ async function bootstrap(): Promise<void> {
 
   const carRenderer = new CarRenderer(scene, activeEnvMap);
   const remoteCarRenderers: CarRenderer[] = [];
+  const snowContactBuf = new Float32Array(16);
   const ballRenderer = new BallRenderer(scene, activeEnvMap);
   const vfxManager = new VFXManager(scene);
   let loadout: Loadout = loadLoadout();
@@ -528,6 +530,17 @@ async function bootstrap(): Promise<void> {
       sunLight.intensity = 2.15;
       sunLight.position.set(-2800, 4400, -2400);
       renderer.toneMappingExposure = 1.06;
+    } else if (theme === 'snow') {
+      // overcast winter afternoon: soft cool sky light, low haze, gentle sun
+      scene.background = new THREE.Color(0xc4d1df);
+      scene.fog = new THREE.Fog(0xd3dde9, 7000, 26000);
+      hemiLight.color.setHex(0xe4eeff);
+      hemiLight.groundColor.setHex(0x8696a8);
+      hemiLight.intensity = 1.3;
+      sunLight.color.setHex(0xfff3e6);
+      sunLight.intensity = 1.55;
+      sunLight.position.set(-2600, 3600, -2900);
+      renderer.toneMappingExposure = 0.98;
     } else if (theme === 'neon') {
       scene.background = new THREE.Color(0x0a0420);
       scene.fog = new THREE.FogExp2(0x1a0b33, 0.000022);
@@ -607,6 +620,7 @@ async function bootstrap(): Promise<void> {
   };
 
   let prevUiLocked = false;
+  const botPause = new BotPause(document.body);
   const syncControlsLock = () => {
     // "UI lock" = a menu, modal or chat input has focus: keys pressed there must not leak into driving.
     const uiLocked =
@@ -616,6 +630,7 @@ async function bootstrap(): Promise<void> {
       !!garage?.isOpen ||
       !!playMenu?.isOpen ||
       !!accountPanel?.isOpen ||
+      botPause.isPaused() ||
       !!training?.showingSummary;
     // Replays also lock driving, but (like RL) keep tracking held keys/buttons so a player can hold
     // boost/throttle through the replay + kickoff countdown and launch instantly at GO.
@@ -919,7 +934,7 @@ async function bootstrap(): Promise<void> {
     onToggleInfiniteBoost: () => setInfiniteBoostMode(!labState.infiniteBoost),
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
     onToggleTheme: () =>
-      applyMapTheme(labState.mapTheme === 'day' ? 'night' : labState.mapTheme === 'night' ? 'neon' : 'day'),
+      applyMapTheme(labState.mapTheme === 'day' ? 'night' : labState.mapTheme === 'night' ? 'neon' : labState.mapTheme === 'neon' ? 'snow' : 'day'),
     onOpenReplayTheater: openReplayTheater,
     onToggleDrawer: toggleDrawer,
     onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
@@ -1178,11 +1193,17 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  botPause.onLeave = () => {
+    online.disconnect();
+    syncControlsLock();
+  };
+  botPause.onChange = () => syncControlsLock();
+
   playMenu = new PlayMenu(document.body, {
-    onStartBotMatch: (format, mode, difficulty) => {
+    onStartBotMatch: (format, mode, difficulty, boss) => {
       training?.stop();
       if (replayManager.isPlaying) replayManager.stop();
-      online.startBotMatch(format, mode, getLocalProfile(onlineModal.playerName || 'You'), difficulty, encodeLoadout(loadout));
+      online.startBotMatch(format, mode, getLocalProfile(onlineModal.playerName || 'You'), difficulty, encodeLoadout(loadout), boss);
       syncControlsLock();
     },
     onStartTraining: startTraining,
@@ -1241,7 +1262,8 @@ async function bootstrap(): Promise<void> {
     if (e.code === 'KeyG' && !playMenu?.isOpen) {
       garage?.toggle();
       e.preventDefault();
-    } else if (e.code === 'KeyP' && !garage?.isOpen) {
+    } else if (e.code === 'KeyP' && !garage?.isOpen && !(online.isBotMatch && online.isInMatch)) {
+      // (in a bot match P pauses instead; see BotPause)
       playMenu?.setOpen(!playMenu.isOpen);
       e.preventDefault();
     }
@@ -1617,8 +1639,10 @@ async function bootstrap(): Promise<void> {
     const isReplayActive = replayManager.isPlaying;
     const effectiveTimeScale = isOnlineMatch ? 1.0 : timeScale;
     const slomo = sim.state.goalScoredTeam !== -1 ? sim.state.postGoalTimeDilation : 1.0;
+    botPause.setAvailable(online.isBotMatch && online.isInMatch);
+    const botPausedNow = botPause.isPaused();
     const simPaused =
-      !isOnlineMatch && (drawer.isOpen || onlineModal.isOpen || isReplayActive || !!garage?.isOpen || !!playMenu?.isOpen || !!training?.showingSummary);
+      botPausedNow || (!isOnlineMatch && (drawer.isOpen || onlineModal.isOpen || isReplayActive || !!garage?.isOpen || !!playMenu?.isOpen || !!training?.showingSummary));
     const worldDt = simPaused ? 0 : rawDt * effectiveTimeScale * slomo;
 
     let usedLocalSim = false;
@@ -1668,6 +1692,9 @@ async function bootstrap(): Promise<void> {
         cameraController.snapToState(sim.state, camera);
       }
       if (prevSnap) prevRemoteSnapPhase = prevSnap.phase;
+    } else if (botPausedNow) {
+      // Bot match paused: nothing advances (sim, match clock, bots)
+      accumulator = 0;
     } else if (online.mode === 'p2p_host' && online.roomState && online.roomState.phase !== 'lobby') {
       const hostRealDt = Math.max(0, Math.min(frameSec, 0.35));
       if (online.roomState.phase === 'goal_replay' || online.roomState.phase === 'countdown') {
@@ -1872,6 +1899,11 @@ async function bootstrap(): Promise<void> {
           resetFreePlay(5);
         }
       }
+    } else if (botPausedNow) {
+      // hush the car while the bot match is frozen
+      sound.setBoosting(false);
+      sound.updateEngine(0, 0, false, true, rawDt);
+      sound.setTireSqueal(0);
     }
     fpPrevBall.pos = [st.ballPosRL[0], st.ballPosRL[1], st.ballPosRL[2]];
     fpPrevBall.vel = [st.ballVelRL[0], st.ballVelRL[1], st.ballVelRL[2]];
@@ -2088,6 +2120,22 @@ async function bootstrap(): Promise<void> {
         overtime: clk.overtime,
         pingMs: online.pingMs,
       });
+    }
+
+    // Snowfall theme: tyres and the rolling ball carve tracks through the snow
+    if (arenaRenderer.snow.active) {
+      const snow = arenaRenderer.snow;
+      snow.stampBuffer(0, snowContactBuf, carRenderer.getWheelContacts(snowContactBuf, 0));
+      for (let i = 0; i < remoteCarRenderers.length; i++) {
+        snow.stampBuffer((i + 1) * 8, snowContactBuf, remoteCarRenderers[i].getWheelContacts(snowContactBuf, 0));
+      }
+      const bp = ballRenderer.ballMesh.position;
+      if (ballRenderer.ballMesh.visible) {
+        const isPuck = labState.gameMode === 'snowday';
+        const r = isPuck ? 31.25 : 92.75 * ballRenderer.ballMesh.scale.x;
+        snow.stamp(1000, bp.x, bp.y - r, bp.z, isPuck ? 104 : r * 0.62, isPuck ? 1 : 0.85);
+      }
+      arenaRenderer.updateSnow(renderer, camera, rawDt);
     }
 
     renderer.render(scene, camera);

@@ -495,6 +495,14 @@ void Arena::_BtCallback_OnCarCarCollision(Car* car1, Car* car2, btManifoldPoint&
 			demoOnly = true;
 		}
 
+		// car-soccer: an always-demo car wrecks any opponent it touches, regardless of speed or angle
+		if (car1->alwaysDemo && !state.isDemoed && !otherState.isDemoed && car1->team != car2->team) {
+			car2->Demolish(_mutatorConfig.respawnDelay);
+			car2->_demoTick = tickCount;
+			car2->_demoerID = car1->id;
+			continue;
+		}
+
 		// Going towards the other car faster than it is going away, with both cars' start-of-tick velocities
 		Vec vel = car1->_startVel * BT_TO_UU;
 		float speed = vel.Length();

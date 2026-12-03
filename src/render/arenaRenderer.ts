@@ -7,7 +7,9 @@ import {
   rlPosToThree,
 } from '../physics/simClient';
 import { GameModeId, MapLightingTheme, RL_CONST } from '../physics/constants';
+import { SnowField } from './snowField';
 import { NeonSkyline } from './neonSkyline';
+import { buildHoopsArena } from './hoopsArena';
 
 /**
  * Normalizes and merges a batch of static geometries into a single draw call,
@@ -40,16 +42,17 @@ export function buildStadiumEnvironmentMap(
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  const isDay = theme === 'day';
+  const isSnow = theme === 'snow';
+  const isDay = theme === 'day' || isSnow;
 
   const skyGeo = new THREE.SphereGeometry(50, 20, 14);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     uniforms: {
-      topColor: { value: new THREE.Color(isDay ? 0x256be0 : 0x0a1a35) },
-      midColor: { value: new THREE.Color(isDay ? 0x7bc2fa : 0x1e3c66) },
-      horizonColor: { value: new THREE.Color(isDay ? 0xeef8ff : theme === 'neon' ? 0xd06ad8 : 0x86a8cc) },
-      groundColor: { value: new THREE.Color(isDay ? 0x2e7d4b : 0x163526) },
+      topColor: { value: new THREE.Color(isSnow ? 0x8ea2bb : isDay ? 0x256be0 : 0x0a1a35) },
+      midColor: { value: new THREE.Color(isSnow ? 0xb9c7d8 : isDay ? 0x7bc2fa : 0x1e3c66) },
+      horizonColor: { value: new THREE.Color(isSnow ? 0xeef3f8 : isDay ? 0xeef8ff : theme === 'neon' ? 0xd06ad8 : 0x86a8cc) },
+      groundColor: { value: new THREE.Color(isSnow ? 0xe2e9f2 : isDay ? 0x2e7d4b : 0x163526) },
     },
     vertexShader: `
       varying vec3 vPos;
@@ -936,6 +939,8 @@ export class ArenaRenderer {
   public readonly group = new THREE.Group();
   private soccarGroup = new THREE.Group();
   private dropshotGroup = new THREE.Group();
+  private padGroup = new THREE.Group();
+  private hoopsGroup = buildHoopsArena();
 
   private wireframeOverlay: THREE.LineSegments | null = null;
   private dsWireframeOverlay: THREE.LineSegments | null = null;
@@ -946,6 +951,8 @@ export class ArenaRenderer {
   private currentTheme: MapLightingTheme = 'day';
   /** Original neon city backdrop shown only in the 'neon' theme */
   public readonly neonSkyline = new NeonSkyline();
+  /** Snow layer with drivable tracks, shown in the 'snow' theme on soccar-shaped arenas */
+  public readonly snow = new SnowField();
   private turfTex: THREE.CanvasTexture | null = null;
   private tarmacTex: THREE.CanvasTexture | null = null;
   private groundDetail: { value: THREE.Texture | null } = { value: null };
@@ -992,6 +999,7 @@ export class ArenaRenderer {
   private padsInitialized = false;
   private padCoordsThree = new Float32Array(34 * 2); // [x, z]
   private padActiveCache = new Uint8Array(34);
+  private padUnused = new Uint8Array(34);
   private dummy = new THREE.Object3D();
   private tmpPos = new THREE.Vector3();
   private tmpColor = new THREE.Color();
@@ -1002,6 +1010,9 @@ export class ArenaRenderer {
   constructor(bundle: ArenaBundleData, initialTheme: MapLightingTheme = 'day') {
     this.group.add(this.soccarGroup);
     this.group.add(this.dropshotGroup);
+    this.group.add(this.padGroup);
+    this.group.add(this.hoopsGroup);
+    this.group.add(this.snow.group);
     this.dropshotGroup.visible = false;
 
     this.buildSkyDome();
@@ -1021,14 +1032,27 @@ export class ArenaRenderer {
   public setGameMode(mode: GameModeId): void {
     this.currentMode = mode;
     const isDropshot = mode === 'dropshot';
-    this.soccarGroup.visible = !isDropshot;
+    const isHoops = mode === 'hoops';
+    this.soccarGroup.visible = !isDropshot && !isHoops;
     this.dropshotGroup.visible = isDropshot;
+    this.hoopsGroup.visible = isHoops;
+    this.padGroup.visible = !isDropshot;
+    // pad layout differs per arena (Hoops has 20 pads), so re-place them on the next update
+    this.padsInitialized = false;
+    this.neonSkyline.setFloorDecorVisible(!isDropshot && !isHoops);
+    this.syncSnow();
+    this.snow.clearTracks();
     this.applySkyTheme();
+  }
+
+  private syncSnow(): void {
+    this.snow.setEnabled(this.currentTheme === 'snow' && this.currentMode !== 'dropshot' && this.currentMode !== 'hoops');
   }
 
   public setTheme(theme: MapLightingTheme): void {
     this.currentTheme = theme;
-    const isDay = theme === 'day';
+    const isDay = theme === 'day' || theme === 'snow';
+    this.syncSnow();
 
     this.applySkyTheme();
     if (!this.neonSkyline.group.parent) this.group.add(this.neonSkyline.group);
@@ -1088,12 +1112,40 @@ export class ArenaRenderer {
       this.standTierMat.color.setHex(0x22163d);
       this.steelMat.color.setHex(0x3a2a5c);
     }
+    if (theme === 'snow') {
+      // frozen turf shows through the tracks; frosted glass and pale winter concrete around it
+      this.pitchMat.color.setHex(0x66756d);
+      this.wallMat.color.setHex(0xf1f7ff);
+      this.wallMat.opacity = 0.7;
+      this.ceilingMat.color.setHex(0xf3f8ff);
+      this.lipMat.color.setHex(0xe9f0f8);
+      this.concreteMat.color.setHex(0x6f7d8d);
+      this.standTierMat.color.setHex(0x8494a6);
+      this.steelMat.color.setHex(0xa9b6c5);
+      this.pylonGlowMat.opacity = 0.32;
+      if (this.cueMat) this.cueMat.color.setHex(0xffffff);
+    }
   }
+
+  /** Per-frame snow upkeep: paint this frame's tyre/ball stamps into the track mask. */
+  public updateSnow(renderer: THREE.WebGLRenderer, camera: THREE.Camera, dt: number): void {
+    this.pulseSnowT += dt;
+    this.snow.flush(renderer, camera, dt, this.pulseSnowT);
+  }
+  private pulseSnowT = 0;
 
   private applySkyTheme(): void {
     const isDay = this.currentTheme === 'day';
     const u = this.skyMat.uniforms;
-    if (isDay) {
+    if (this.currentTheme === 'snow') {
+      u.zenithColor.value.setHex(0x8397b0);
+      u.midSkyColor.value.setHex(0xb3c2d4);
+      u.horizonColor.value.setHex(0xe9eff6);
+      u.sunGlowColor.value.setHex(0xfffaf0);
+      u.groundColor.value.setHex(0xc9d3de);
+      u.sunDir.value.set(-0.46, 0.38, -0.80).normalize();
+      u.isDay.value = 1.0;
+    } else if (isDay) {
       u.zenithColor.value.setHex(this.currentMode === 'dropshot' ? 0x1856c8 : 0x1b64dc);
       u.midSkyColor.value.setHex(this.currentMode === 'dropshot' ? 0x5ea8f5 : 0x67b6f8);
       u.horizonColor.value.setHex(0xdff3ff);
@@ -2428,7 +2480,7 @@ export class ArenaRenderer {
     this.smallRingInst.frustumCulled = false;
     this.haloInst.frustumCulled = false;
 
-    this.soccarGroup.add(
+    this.padGroup.add(
       this.bigBaseInst,
       this.smallBaseInst,
       this.bigOrbInst,
@@ -2454,15 +2506,19 @@ export class ArenaRenderer {
       // Skip init if pad coordinates are not yet populated (e.g. booted in Dropshot)
       if (Math.abs(pads[0].x) < 1 && Math.abs(pads[0].y) < 1) return;
       this.padsInitialized = true;
+      this.padActiveCache.fill(255);
       for (let i = 0; i < count; i++) {
         const p = pads[i];
+        const unused = i > 0 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1;
+        this.padUnused[i] = unused ? 1 : 0;
         rlPosToThree(p.x, p.y, 0, this.tmpPos);
         this.padCoordsThree[i * 2 + 0] = this.tmpPos.x;
         this.padCoordsThree[i * 2 + 1] = this.tmpPos.z;
 
         const isBig = i < 6;
+        const sc = unused ? 0 : 1;
         this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(1, 1, 1);
+        this.dummy.scale.set(sc, sc, sc);
         this.dummy.position.set(this.tmpPos.x, isBig ? 3 : 2, this.tmpPos.z);
         this.dummy.updateMatrix();
         if (isBig) this.bigBaseInst.setMatrixAt(i, this.dummy.matrix);
@@ -2472,7 +2528,15 @@ export class ArenaRenderer {
         this.dummy.updateMatrix();
         if (isBig) this.bigRingInst.setMatrixAt(i, this.dummy.matrix);
         else this.smallRingInst.setMatrixAt(i - 6, this.dummy.matrix);
+        if (unused) {
+          if (isBig) this.bigOrbInst.setMatrixAt(i, this.dummy.matrix);
+          else this.smallOrbInst.setMatrixAt(i - 6, this.dummy.matrix);
+          this.haloInst.setMatrixAt(i, this.dummy.matrix);
+        }
       }
+      this.bigOrbInst.instanceMatrix.needsUpdate = true;
+      this.smallOrbInst.instanceMatrix.needsUpdate = true;
+      this.haloInst.instanceMatrix.needsUpdate = true;
       this.bigBaseInst.instanceMatrix.needsUpdate = true;
       this.smallBaseInst.instanceMatrix.needsUpdate = true;
       this.bigRingInst.instanceMatrix.needsUpdate = true;
@@ -2486,6 +2550,7 @@ export class ArenaRenderer {
     let halosDirty = false;
 
     for (let i = 0; i < count; i++) {
+      if (this.padUnused[i]) continue;
       const px = this.padCoordsThree[i * 2 + 0];
       const pz = this.padCoordsThree[i * 2 + 1];
       const active = pads[i].cooldown <= 0.001 ? 1 : 0;

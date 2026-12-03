@@ -478,7 +478,7 @@ export class ReplayManager {
 
     out.tickCount = fb.tick;
     out.gameMode = fb.gameMode;
-    out.ballRadius = fb.gameMode === 'dropshot' ? 100.2565 : 91.24999;
+    out.ballRadius = fb.gameMode === 'dropshot' ? 100.2565 : fb.gameMode === 'hoops' ? 96.3831 : fb.gameMode === 'snowday' ? 114.25 : 91.24999;
     out.hsTargetSpeed = fb.hsTargetSpeed;
     out.hsTargetDir = fb.hsTargetDir;
     out.dsChargeLevel = fb.dsChargeLevel;

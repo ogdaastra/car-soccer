@@ -2711,3 +2711,63 @@ kbd {
 }
 .garage-upload { cursor: pointer; } .garage-upload-msg { font-size: 11px; color: var(--text-secondary); }
 .fill-bots-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+
+/* ---------- Bot match pause ---------- */
+.bot-pause-btn {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.bot-pause-icon {
+  width: 10px;
+  height: 12px;
+  border-left: 3px solid currentColor;
+  border-right: 3px solid currentColor;
+  box-sizing: border-box;
+}
+.bot-pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(3px);
+}
+.bot-pause-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 260px;
+  padding: 24px 26px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+.bot-pause-title {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f8fafc;
+}
+.bot-pause-sub {
+  font-size: 13px;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+.bot-pause-card .hud-chip {
+  justify-content: center;
+  padding: 10px 14px;
+  font-size: 14px;
+}
+.bot-pause-resume {
+  border-color: rgba(56, 189, 248, 0.6) !important;
+}
+.play-boss-note{margin:4px 0 10px;font-size:12px;line-height:1.4;color:#fca5a5;max-width:46ch}

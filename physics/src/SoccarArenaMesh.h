@@ -37,4 +37,9 @@ std::vector<uint8_t> BuildSoccarCMFBuffer(const ArenaMeshData& meshData);
 // excludes ceiling handled by btStaticPlaneShape and omits tile interiors so ball falls through broken tiles).
 std::vector<uint8_t> BuildDropshotCMFBuffer(const ArenaMeshData& meshData);
 
+// Hoops court collision (original geometry): perimeter ramps + one net/rim mesh per hoop.
+// Each net mesh has exactly 505 vertices, which RocketSim uses to give it the HOOPS_NET mask
+// (the ball collides with it, cars drive through it). Floor, ceiling and walls are planes.
+std::vector<std::vector<uint8_t>> BuildHoopsCMFBuffers();
+
 } // namespace CarSoccer

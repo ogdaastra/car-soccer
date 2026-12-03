@@ -200,6 +200,8 @@ export class BallRenderer {
   private debugVisible = false;
   private animTime = 0;
   private doomActive = false;
+  /** Snow Day puck (child of the ball mesh so it follows the physics transform) */
+  private puck: THREE.Group;
 
   constructor(scene: THREE.Scene, envMap: THREE.Texture | null = null) {
     // Original "Orbital" ball: six sculpted panels, glowing grooves and hubs (see buildOrbitalBallGeometry)
@@ -224,6 +226,9 @@ export class BallRenderer {
     this.ballMesh.castShadow = true;
     this.ballMesh.receiveShadow = false;
     scene.add(this.ballMesh);
+    this.puck = buildSnowPuck(envMap);
+    this.puck.visible = false;
+    this.ballMesh.add(this.puck);
 
     // Mode-specific energy shell (hidden in Soccar; glows purple/white in Heatseeker & electric team color in Dropshot!)
     const shellGeo = new THREE.IcosahedronGeometry(101, 2);
@@ -356,8 +361,13 @@ export class BallRenderer {
     }
 
     // Scale visual shell to match exact mode ball radius (92.75 Soccar/Heatseeker vs 101.7 Dropshot)
-    const radiusScale = state.gameMode === 'dropshot' ? 101.7 / 92.75 : 1.0;
+    const radiusScale = state.gameMode === 'dropshot' ? 101.7 / 92.75 : state.gameMode === 'hoops' ? 96.3831 / 92.75 : 1.0;
     this.ballMesh.scale.setScalar(radiusScale);
+    const isPuck = state.gameMode === 'snowday';
+    if (this.puck.visible !== isPuck) {
+      this.puck.visible = isPuck;
+      this.ballMat.visible = !isPuck;
+    }
 
     rlPosToThree(state.ballPosRL[0], state.ballPosRL[1], state.ballPosRL[2], this.tmpPos);
     this.ballMesh.position.copy(this.tmpPos);
@@ -429,7 +439,7 @@ export class BallRenderer {
     // shift to a pulsing crimson and it trembles harder the closer it is to going in (visual only).
     const ax = Math.abs(state.ballPosRL[0]);
     const ay = Math.abs(state.ballPosRL[1]);
-    const inMouth = ax < 893 + 60 && state.ballPosRL[2] < 642 + 60 && state.gameMode !== 'dropshot';
+    const inMouth = ax < 893 + 60 && state.ballPosRL[2] < 642 + 60 && state.gameMode !== 'dropshot' && state.gameMode !== 'hoops';
     const doom = inMouth ? Math.max(0, Math.min(1, (ay - 4960) / (5215 - 4960))) : 0;
     if (doom > 0.001) {
       const pulse = 0.5 + 0.5 * Math.sin(this.animTime * (14 + doom * 26));
@@ -483,4 +493,86 @@ export class BallRenderer {
       }
     }
   }
+}
+
+/**
+ * Snow Day puck: RocketSim's puck is a cylinder of radius 114.25 UU and height 62.5 UU (local Y = RL up).
+ * Original look: dark rubber body, a frosted ice-blue band and a snowflake emblem on both faces.
+ */
+function buildSnowPuck(envMap: THREE.Texture | null): THREE.Group {
+  const R = 114.25;
+  const H = 62.5;
+  const g = new THREE.Group();
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 512;
+  const c = cv.getContext('2d')!;
+  const grad = c.createRadialGradient(256, 256, 20, 256, 256, 256);
+  grad.addColorStop(0, '#1e293b');
+  grad.addColorStop(0.75, '#0f172a');
+  grad.addColorStop(1, '#020617');
+  c.fillStyle = grad;
+  c.fillRect(0, 0, 512, 512);
+  c.strokeStyle = '#7dd3fc';
+  c.lineCap = 'round';
+  c.translate(256, 256);
+  for (let k = 0; k < 6; k++) {
+    c.rotate(Math.PI / 3);
+    c.lineWidth = 16;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(0, -150);
+    c.stroke();
+    c.lineWidth = 11;
+    for (const d of [70, 115]) {
+      c.beginPath();
+      c.moveTo(0, -d);
+      c.lineTo(-34, -d - 32);
+      c.moveTo(0, -d);
+      c.lineTo(34, -d - 32);
+      c.stroke();
+    }
+  }
+  c.lineWidth = 10;
+  c.beginPath();
+  c.arc(0, 0, 222, 0, Math.PI * 2);
+  c.stroke();
+  const faceTex = new THREE.CanvasTexture(cv);
+  faceTex.colorSpace = THREE.SRGBColorSpace;
+  faceTex.anisotropy = 8;
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: faceTex,
+    emissive: 0x38bdf8,
+    emissiveMap: faceTex,
+    emissiveIntensity: 0.6,
+    roughness: 0.55,
+    metalness: 0.1,
+    envMap,
+  });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.7, metalness: 0.05, envMap });
+  const band = new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x38bdf8, emissiveIntensity: 1.1, roughness: 0.25, metalness: 0.4, envMap });
+  // body: rubber side with rounded edges via a lathe profile
+  const pts: THREE.Vector2[] = [];
+  const bevel = 9;
+  pts.push(new THREE.Vector2(0, -H / 2));
+  for (let i = 0; i <= 6; i++) {
+    const a = (Math.PI / 2) * (i / 6);
+    pts.push(new THREE.Vector2(R - bevel + Math.sin(a) * bevel, -H / 2 + bevel - Math.cos(a) * bevel));
+  }
+  for (let i = 0; i <= 6; i++) {
+    const a = (Math.PI / 2) * (i / 6);
+    pts.push(new THREE.Vector2(R - bevel + Math.cos(a) * bevel, H / 2 - bevel + Math.sin(a) * bevel));
+  }
+  pts.push(new THREE.Vector2(0, H / 2));
+  const body = new THREE.Mesh(new THREE.LatheGeometry(pts, 72), rubber);
+  body.castShadow = true;
+  g.add(body);
+  for (const sy of [1, -1]) {
+    const face = new THREE.Mesh(new THREE.CircleGeometry(R - bevel - 1, 72), faceMat);
+    face.rotation.x = -sy * Math.PI / 2;
+    face.position.y = sy * (H / 2 + 0.3);
+    g.add(face);
+  }
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(R + 0.8, R + 0.8, H * 0.28, 72, 1, true), band);
+  g.add(ring);
+  return g;
 }

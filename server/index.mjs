@@ -24,12 +24,14 @@ const FORMAT_MAX_PER_TEAM = { '1v1': 1, '2v2': 2, '3v3': 3, '4v4': 4 };
 const DROPSHOT_PACKED_BYTES = 35;
 
 function sanitizeGameMode(raw) {
-  return raw === 'heatseeker' || raw === 'dropshot' ? raw : 'soccar';
+  return raw === 'heatseeker' || raw === 'dropshot' || raw === 'snowday' || raw === 'hoops' ? raw : 'soccar';
 }
 
 function gameModeToInt(mode) {
   if (mode === 'heatseeker') return 1;
   if (mode === 'dropshot') return 2;
+  if (mode === 'snowday') return 3;
+  if (mode === 'hoops') return 4;
   return 0;
 }
 

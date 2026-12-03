@@ -12,7 +12,8 @@ export type CosmeticSlot =
   | 'topper'
   | 'engine'
   | 'goalHorn'
-  | 'paint';
+  | 'paint'
+  | 'rimColor';
 
 export interface CosmeticItem {
   id: string;
@@ -121,13 +122,14 @@ export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
 };
 
 // ---------- Goal explosions ----------
-export type GoalExplosionKind = 'classic' | 'fireworks' | 'dome' | 'confetti' | 'lightning' | 'implode';
+export type GoalExplosionKind = 'classic' | 'fireworks' | 'dome' | 'confetti' | 'lightning' | 'implode' | 'shapes';
 export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosionKind }> = {
   classic: { id: 'classic', kind: 'classic', name: 'Standard Blast', blurb: 'Team-coloured flash and sparks.', swatch: ['#fde68a', '#f97316'] },
   fireworks: { id: 'fireworks', kind: 'fireworks', name: 'Finale', blurb: 'Rockets burst into a fireworks show.', swatch: ['#f472b6', '#facc15', '#60a5fa'] },
   dome: { id: 'dome', kind: 'dome', name: 'Shock Dome', blurb: 'A crackling energy dome expands from the net.', swatch: ['#e0f2fe', '#38bdf8'] },
   confetti: { id: 'confetti', kind: 'confetti', name: 'Party Cannon', blurb: 'Confetti everywhere.', swatch: ['#f43f5e', '#22c55e', '#eab308'] },
   lightning: { id: 'lightning', kind: 'lightning', name: 'Thunderclap', blurb: 'Lightning bolts strike the goal.', swatch: ['#f8fafc', '#a78bfa'] },
+  shapes: { id: 'shapes', kind: 'shapes', name: 'Shape Storm', blurb: 'A blue plasma blast that hurls glowing triangles, squares, circles and crosses everywhere.', swatch: ['#e0f2fe', '#38bdf8', '#1d4ed8'] },
   implode: { id: 'implode', kind: 'implode', name: 'Singularity', blurb: 'Everything collapses into a black hole, then pops.', swatch: ['#0f172a', '#7c3aed'] },
 };
 
@@ -159,23 +161,78 @@ export const FINISHES: Record<string, CosmeticItem & { kind: FinishKind }> = {
 };
 
 // ---------- Wheels ----------
-export type WheelStyle = 'star5' | 'mesh' | 'turbine' | 'dish' | 'tri' | 'neon' | 'offroad';
+export type WheelStyle =
+  | 'star5'
+  | 'split'
+  | 'mesh'
+  | 'turbine'
+  | 'dish'
+  | 'tri'
+  | 'neon'
+  | 'offroad'
+  | 'deepdish'
+  | 'honeycomb'
+  | 'gear'
+  | 'blade';
 export const WHEELS: Record<string, CosmeticItem & { style: WheelStyle }> = {
   star5: { id: 'star5', style: 'star5', name: 'Five Star', blurb: 'Classic five-spoke alloy.', swatch: ['#cbd5e1'] },
+  split: { id: 'split', style: 'split', name: 'Split Ten', blurb: 'Five pairs of slim twin spokes.', swatch: ['#e2e8f0', '#475569'] },
   mesh: { id: 'mesh', style: 'mesh', name: 'Lattice', blurb: 'Fine cross-spoke mesh.', swatch: ['#e5e7eb', '#9ca3af'] },
   turbine: { id: 'turbine', style: 'turbine', name: 'Turbofan', blurb: 'Curved fan blades.', swatch: ['#fbbf24', '#78350f'] },
-  dish: { id: 'dish', style: 'dish', name: 'Moon Disc', blurb: 'Smooth solid disc.', swatch: ['#f8fafc'] },
+  dish: { id: 'dish', style: 'dish', name: 'Moon Disc', blurb: 'Smooth solid disc with vents.', swatch: ['#f8fafc'] },
   tri: { id: 'tri', style: 'tri', name: 'Tri-Blade', blurb: 'Three chunky blades.', swatch: ['#ef4444', '#111827'] },
   neon: { id: 'neon', style: 'neon', name: 'Neon Rim', blurb: 'Glowing ring around the tyre.', swatch: ['#22d3ee', '#0f172a'] },
   offroad: { id: 'offroad', style: 'offroad', name: 'Mud Plugger', blurb: 'Fat knobbly tyres, steel rims.', swatch: ['#57534e', '#a8a29e'] },
+  deepdish: { id: 'deepdish', style: 'deepdish', name: 'Deep Dish', blurb: 'Wide polished lip, eight slim spokes.', swatch: ['#f1f5f9', '#94a3b8'] },
+  honeycomb: { id: 'honeycomb', style: 'honeycomb', name: 'Honeycomb', blurb: 'Hexagonal cut-outs.', swatch: ['#facc15', '#1f2937'] },
+  gear: { id: 'gear', style: 'gear', name: 'Cogwheel', blurb: 'Machined gear teeth around the face.', swatch: ['#a1a1aa', '#3f3f46'] },
+  blade: { id: 'blade', style: 'blade', name: 'Razor', blurb: 'Twelve thin swept blades.', swatch: ['#c4b5fd', '#312e81'] },
+};
+
+// ---------- Rim colours ----------
+export interface RimColorDef extends CosmeticItem {
+  /** null = the rim style's own colour; 'team' = your team colour */
+  hex: number | null | 'team';
+  metalness: number;
+  roughness: number;
+}
+const rim = (id: string, name: string, hex: number | null | 'team', swatch: string, metalness = 0.85, roughness = 0.22, blurb = ''): RimColorDef => ({
+  id,
+  name,
+  hex,
+  metalness,
+  roughness,
+  swatch: [swatch],
+  blurb: blurb || `${name} rims.`,
+});
+export const RIM_COLORS: Record<string, RimColorDef> = {
+  stock: rim('stock', 'Stock', null, '#cbd5e1', 0.85, 0.22, "The wheel's own colour."),
+  team: rim('team', 'Team Colour', 'team', '#38bdf8', 0.7, 0.25, 'Blue or orange to match your team.'),
+  silver: rim('silver', 'Silver', 0xd4d9e0, '#d4d9e0'),
+  chrome: rim('chrome', 'Chrome', 0xf8fafc, '#f8fafc', 1.0, 0.05, 'Mirror-polished.'),
+  gunmetal: rim('gunmetal', 'Gunmetal', 0x3f4650, '#3f4650', 0.8, 0.3),
+  black: rim('black', 'Satin Black', 0x15171c, '#15171c', 0.5, 0.45),
+  white: rim('white', 'White', 0xf1f5f9, '#f1f5f9', 0.2, 0.35),
+  gold: rim('gold', 'Gold', 0xe5b33a, '#e5b33a', 1.0, 0.18),
+  bronze: rim('bronze', 'Bronze', 0xa8662f, '#a8662f', 0.95, 0.28),
+  red: rim('red', 'Red', 0xdc2626, '#dc2626', 0.6, 0.3),
+  orange: rim('orange', 'Orange', 0xf97316, '#f97316', 0.6, 0.3),
+  yellow: rim('yellow', 'Yellow', 0xfacc15, '#facc15', 0.6, 0.3),
+  lime: rim('lime', 'Lime', 0x84cc16, '#84cc16', 0.6, 0.3),
+  green: rim('green', 'Racing Green', 0x166534, '#166534', 0.7, 0.3),
+  cyan: rim('cyan', 'Cyan', 0x06b6d4, '#06b6d4', 0.6, 0.3),
+  blue: rim('blue', 'Blue', 0x2563eb, '#2563eb', 0.6, 0.3),
+  purple: rim('purple', 'Purple', 0x7c3aed, '#7c3aed', 0.6, 0.3),
+  pink: rim('pink', 'Pink', 0xec4899, '#ec4899', 0.6, 0.3),
 };
 
 // ---------- Toppers / antennas ----------
-export type TopperKind = 'none' | 'antennaFlag' | 'antennaBall' | 'cone' | 'halo' | 'crown' | 'shark' | 'propeller';
+export type TopperKind = 'none' | 'antennaFlag' | 'antennaBall' | 'goldNugget' | 'cone' | 'halo' | 'crown' | 'shark' | 'propeller';
 export const TOPPERS: Record<string, CosmeticItem & { kind: TopperKind }> = {
   none: { id: 'none', kind: 'none', name: 'None', blurb: 'Nothing on top.', swatch: ['#64748b'] },
   antennaFlag: { id: 'antennaFlag', kind: 'antennaFlag', name: 'Team Pennant', blurb: 'Whip antenna with a team flag.', swatch: ['#38bdf8', '#f97316'] },
   antennaBall: { id: 'antennaBall', kind: 'antennaBall', name: 'Bobble Ball', blurb: 'Antenna with a bouncy ball on top.', swatch: ['#facc15'] },
+  goldNugget: { id: 'goldNugget', kind: 'goldNugget', name: 'Gold Nugget', blurb: 'A lumpy solid-gold nugget flying on your antenna.', swatch: ['#fde68a', '#b45309'] },
   cone: { id: 'cone', kind: 'cone', name: 'Traffic Cone', blurb: 'Safety first.', swatch: ['#f97316', '#ffffff'] },
   halo: { id: 'halo', kind: 'halo', name: 'Halo', blurb: 'A floating golden ring.', swatch: ['#fde047'] },
   crown: { id: 'crown', kind: 'crown', name: 'Crown', blurb: 'For the MVP.', swatch: ['#facc15', '#b45309'] },
@@ -246,6 +303,7 @@ export const SLOTS: SlotDef[] = [
   { id: 'decal', label: 'Decal', items: Object.values(DECALS) },
   { id: 'finish', label: 'Paint Finish', items: Object.values(FINISHES) },
   { id: 'wheels', label: 'Wheels', items: Object.values(WHEELS) },
+  { id: 'rimColor', label: 'Rim Colour', items: Object.values(RIM_COLORS) },
   { id: 'topper', label: 'Topper', items: Object.values(TOPPERS) },
   { id: 'engine', label: 'Engine Audio', items: Object.values(ENGINES) },
   { id: 'goalHorn', label: 'Goal Horn', items: Object.values(GOAL_HORNS) },
@@ -264,6 +322,7 @@ export const DEFAULT_LOADOUT: Loadout = {
   engine: 'v8',
   goalHorn: 'stadium',
   paint: 'cobalt',
+  rimColor: 'stock',
 };
 
 const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
@@ -276,6 +335,7 @@ const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
   engine: ENGINES,
   goalHorn: GOAL_HORNS,
   paint: PAINTS,
+  rimColor: RIM_COLORS,
 };
 
 /** Look up any item by slot + id */

@@ -80,8 +80,8 @@ export interface PersistedLabSettingsV1 {
     carBodyIndex: number;
     carPaintIndex: number;
     graphicsQuality: GraphicsQuality;
-    mapTheme: 'day' | 'night' | 'neon';
-    gameMode: 'soccar' | 'heatseeker' | 'dropshot';
+    mapTheme: 'day' | 'night' | 'neon' | 'snow';
+    gameMode: 'soccar' | 'heatseeker' | 'dropshot' | 'snowday' | 'hoops';
     autoGoalReplay: boolean;
     infiniteBoost: boolean;
     soundEnabled: boolean;
@@ -456,10 +456,10 @@ export function loadPersistedSettings(defaults: PersistedLabSettingsV1): Persist
       if (p.graphicsQuality === 'performance' || p.graphicsQuality === 'balanced' || p.graphicsQuality === 'high') {
         result.practice.graphicsQuality = p.graphicsQuality;
       }
-      if (p.mapTheme === 'day' || p.mapTheme === 'night' || p.mapTheme === 'neon') {
+      if (p.mapTheme === 'day' || p.mapTheme === 'night' || p.mapTheme === 'neon' || p.mapTheme === 'snow') {
         result.practice.mapTheme = p.mapTheme;
       }
-      if (p.gameMode === 'soccar' || p.gameMode === 'heatseeker' || p.gameMode === 'dropshot') {
+      if (p.gameMode === 'soccar' || p.gameMode === 'heatseeker' || p.gameMode === 'dropshot' || p.gameMode === 'snowday' || p.gameMode === 'hoops') {
         result.practice.gameMode = p.gameMode;
       }
       if (typeof p.autoGoalReplay === 'boolean') result.practice.autoGoalReplay = p.autoGoalReplay;

@@ -60,6 +60,8 @@ GameMode ToRocketSimGameMode(int mode) {
     switch (mode) {
         case 1: return GameMode::HEATSEEKER;
         case 2: return GameMode::DROPSHOT;
+        case 3: return GameMode::SNOWDAY;
+        case 4: return GameMode::HOOPS;
         default: return GameMode::SOCCAR;
     }
 }
@@ -87,6 +89,22 @@ const CarConfig& GetCarConfigByIndex(int idx) {
         case 4: return CAR_CONFIG_HYBRID;
         case 5: return CAR_CONFIG_MERC;
         case 6: return CAR_CONFIG_OCTANE; // Fennec uses the exact Octane hitbox in Rocket League
+        case 7: {
+            // "Juggernaut" boss body: every length of the Octane doubled (hitbox, wheels, suspension)
+            static CarConfig big = [] {
+                CarConfig c = CAR_CONFIG_OCTANE;
+                const float k = 2.0f;
+                c.hitboxSize = c.hitboxSize * k;
+                c.hitboxPosOffset = c.hitboxPosOffset * k;
+                for (WheelPairConfig* w : { &c.frontWheels, &c.backWheels }) {
+                    w->wheelRadius *= k;
+                    w->suspensionRestLength *= k;
+                    w->connectionPointOffset = w->connectionPointOffset * k;
+                }
+                return c;
+            }();
+            return big;
+        }
         default: return CAR_CONFIG_OCTANE;
     }
 }
@@ -552,7 +570,7 @@ void RebuildArenaForCurrentMode(bool preserveCars) {
     g_arena = Arena::Create(ToRocketSimGameMode(g_gameMode), arenaCfg, 120.0f);
 
     for (size_t i = 0; i < saved.size() && i < MAX_CARS; ++i) {
-        int clampedBody = std::clamp(saved[i].body, 0, 6);
+        int clampedBody = std::clamp(saved[i].body, 0, 7);
         CarConfig cfg = GetCarConfigByIndex(clampedBody);
         cfg.dodgeDeadzone = g_dodgeDeadzone;
         cfg.steeringSensitivity = g_steerSensitivity;
@@ -589,6 +607,7 @@ EXPORT_FN int sim_init() {
         std::map<GameMode, std::vector<FileData>> meshMap;
         meshMap[GameMode::SOCCAR].push_back(std::move(soccarCmf));
         meshMap[GameMode::DROPSHOT].push_back(std::move(dropshotCmf));
+        for (auto& cmf : CarSoccer::BuildHoopsCMFBuffers()) meshMap[GameMode::HOOPS].push_back(std::move(cmf));
         RocketSim::InitFromMem(meshMap, true);
 
         CacheDropshotTilePositions();
@@ -603,7 +622,7 @@ EXPORT_FN int sim_init() {
 }
 
 EXPORT_FN void sim_set_game_mode(int mode) {
-    int clamped = std::clamp(mode, 0, 2);
+    int clamped = std::clamp(mode, 0, 4);
     if (g_arena && g_gameMode == clamped) return;
     g_gameMode = clamped;
     RebuildArenaForCurrentMode(true);
@@ -647,7 +666,7 @@ EXPORT_FN int sim_add_car(int team, int bodyIndex) {
     if (!g_arena) return -1;
     if (static_cast<int>(g_cars.size()) >= MAX_CARS) return -1;
     int slot = static_cast<int>(g_cars.size());
-    int clampedBody = std::clamp(bodyIndex, 0, 6);
+    int clampedBody = std::clamp(bodyIndex, 0, 7);
     Team rlTeam = (team == 1) ? Team::ORANGE : Team::BLUE;
     CarConfig cfg = GetCarConfigByIndex(clampedBody);
     cfg.dodgeDeadzone = g_dodgeDeadzone;
@@ -702,7 +721,7 @@ EXPORT_FN void sim_set_car_config(
     int slot, int bodyIndex, float dodgeDeadzone, float steerSens, float aerialSens
 ) {
     if (!g_arena || slot < 0 || slot >= static_cast<int>(g_cars.size())) return;
-    int clampedBody = std::clamp(bodyIndex, 0, 6);
+    int clampedBody = std::clamp(bodyIndex, 0, 7);
     float dz = std::clamp(dodgeDeadzone, 0.1f, 1.0f);
     float ss = std::clamp(steerSens, 1.0f, 10.0f);
     float as = std::clamp(aerialSens, 1.0f, 10.0f);
@@ -733,6 +752,11 @@ EXPORT_FN void sim_set_car_config(
         oldCar->config.airControlSensitivity = as;
     }
     SyncStateBuffer();
+}
+
+EXPORT_FN void sim_set_car_always_demo(int slot, int on) {
+    if (slot < 0 || slot >= static_cast<int>(g_cars.size()) || !g_cars[slot]) return;
+    g_cars[slot]->alwaysDemo = on != 0;
 }
 
 EXPORT_FN void sim_set_cars_frozen(int frozen) {

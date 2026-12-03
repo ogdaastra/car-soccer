@@ -246,6 +246,7 @@ export class SettingsDrawer {
           <button class="seg-btn ${this.state.mapTheme === 'day' ? 'active' : ''}" data-map-theme="day">Daytime DFH</button>
           <button class="seg-btn ${this.state.mapTheme === 'night' ? 'active' : ''}" data-map-theme="night">Nighttime DFH</button>
           <button class="seg-btn ${this.state.mapTheme === 'neon' ? 'active' : ''}" data-map-theme="neon">Neon City</button>
+          <button class="seg-btn ${this.state.mapTheme === 'snow' ? 'active' : ''}" data-map-theme="snow">Snowfall</button>
         </div>
       </section>
 
