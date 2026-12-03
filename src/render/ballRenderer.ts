@@ -3,19 +3,27 @@ import { RL_CONST } from '../physics/constants';
 import { SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 
 /**
- * Original "Orbital" ball (modelled geometry, no textures):
- * a cube-sphere split into six rounded panels separated by deep grooves. Each panel has a sculpted
- * bevel down into the groove, an inset ring and a raised centre hub, so spin reads clearly.
- * Light strips sit in the grooves and in each hub; their colour/intensity follows the material's
- * emissive (cool white in Soccar, goal colour in Heatseeker, team colour in Dropshot).
+ * "Carbon Claw" ball (modelled geometry, no textures):
+ * a cube-sphere with six big grey domed caps, each scored with a claw mark and hairline cracks,
+ * ringed by a ribbed black carbon-fibre band and a raised grey collar. Triangular wedge pieces
+ * fill the eight corners between the collars. A few faint lights sit in the gaps around the caps
+ * and on the wedges; their colour/intensity follows the material's emissive (cool white in Soccar,
+ * goal colour in Heatseeker, team colour in Dropshot).
  *
- * The geometry carries each vertex's panel-local coordinates (`aFace` = u, v, light/dark flag);
- * the grooves' light strips, inset rings and hub lenses are drawn per pixel from those, so they stay crisp.
+ * The geometry carries each vertex's cube-face coordinates (`aFace` = u, v, face index);
+ * the claw marks, carbon weave, seams and lights are drawn per pixel from those, so they stay crisp.
  */
-const BALL_R = 92.75; // visual shell over the 91.25 UU collision sphere
-const GROOVE_DEPTH = 5.2;
 
-function buildOrbitalBallGeometry(segments = 64): THREE.BufferGeometry {
+const BALL_R = 92.75; // visual shell over the 91.25 UU collision sphere
+
+// Radial zones on each cube face (gnomonic face coordinates, 1.0 = middle of a cube edge)
+const CAP_R = 0.6;
+const GAP_R = 0.645;
+const CARBON_R = 0.8;
+const COLLAR_R = 0.955;
+const SEAM_R = 0.985;
+
+function buildOrbitalBallGeometry(segments = 120): THREE.BufferGeometry {
   const positions: number[] = [];
   const faceCoords: number[] = [];
   const indices: number[] = [];
@@ -32,28 +40,44 @@ function buildOrbitalBallGeometry(segments = 64): THREE.BufferGeometry {
     const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
     return t * t * (3 - 2 * t);
   };
+  // Height profile across one face (uu above/below the base radius)
+  const profile = (fu: number, fv: number) => {
+    const rad = Math.hypot(fu, fv);
+    const edge = Math.max(Math.abs(fu), Math.abs(fv));
+    const w = 0.012;
+    // domed cap
+    let h = 1.4 - (rad / CAP_R) * (rad / CAP_R) * 0.9;
+    // cap edge drops into the dark gap
+    const gap = smooth(CAP_R - w, CAP_R + w, rad) * (1 - smooth(GAP_R - w, GAP_R + w, rad));
+    // carbon band: slightly recessed, rounded
+    const inCarbon = smooth(GAP_R - w, GAP_R + w, rad) * (1 - smooth(CARBON_R - w, CARBON_R + w, rad));
+    const ct = (rad - GAP_R) / (CARBON_R - GAP_R);
+    const carbonH = -0.6 + Math.sin(Math.min(1, Math.max(0, ct)) * Math.PI) * 1.4;
+    // collar: raised, rounded band
+    const inCollar = smooth(CARBON_R - w, CARBON_R + w * 0.5, rad) * (1 - smooth(COLLAR_R - w, COLLAR_R + w, rad));
+    const kt = (rad - CARBON_R) / (COLLAR_R - CARBON_R);
+    const collarH = 0.9 + Math.sin(Math.min(1, Math.max(0, kt)) * Math.PI) * 1.6;
+    // outside the collar: groove, then the wedge pieces
+    const outside = smooth(COLLAR_R - w, COLLAR_R + w, rad);
+    const seamDip = 1 - smooth(COLLAR_R + w, SEAM_R + w, rad);
+    const wedgeH = 0.3 - seamDip * 3.2;
+    const capW = 1 - smooth(CAP_R - w, CAP_R + w, rad);
+    h = h * capW + gap * -3.6 + inCarbon * carbonH + inCollar * collarH + outside * wedgeH;
+    // seams where two faces meet (the corners keep a wedge each side of it)
+    h -= smooth(0.975, 0.999, edge) * 2.6;
+    return h;
+  };
   const p = new THREE.Vector3();
   faces.forEach(([n, u, v], fi) => {
     const base = positions.length / 3;
     for (let j = 0; j <= segments; j++) {
       for (let i = 0; i <= segments; i++) {
-        // Bias samples toward the edges so the grooves get extra resolution
-        const lin = (k: number) => (k / segments) * 2 - 1;
-        const bias = (t: number) => Math.sign(t) * (1 - Math.pow(1 - Math.abs(t), 1.35));
-        const fu = bias(lin(i));
-        const fv = bias(lin(j));
+        const fu = (i / segments) * 2 - 1;
+        const fv = (j / segments) * 2 - 1;
         p.copy(n).addScaledVector(u, fu).addScaledVector(v, fv).normalize();
-        // Distance toward the panel border (rounded-square metric)
-        const edge = Math.pow(Math.pow(Math.abs(fu), 6) + Math.pow(Math.abs(fv), 6), 1 / 6);
-        const radial = Math.hypot(fu, fv);
-        // Groove: bevel from 0.86 down to the floor at the border
-        const groove = smooth(0.84, 0.985, edge);
-        // Soft dish around the hub and a gently raised hub boss (crisp details are drawn in the shader)
-        const dish = smooth(0.38, 0.52, radial) * (1 - smooth(0.58, 0.74, radial));
-        const hub = 1 - smooth(0.12, 0.3, radial);
-        const r = BALL_R - groove * GROOVE_DEPTH - dish * 0.9 + hub * 1.0;
+        const r = BALL_R - 1.2 + profile(fu, fv);
         positions.push(p.x * r, p.y * r, p.z * r);
-        faceCoords.push(fu, fv, fi % 2);
+        faceCoords.push(fu, fv, fi);
       }
     }
     for (let j = 0; j < segments; j++) {
@@ -85,14 +109,32 @@ function applyOrbitalBallShading(mat: THREE.MeshPhysicalMaterial): void {
         '#include <common>',
         `#include <common>
 varying vec3 vFace;
-float obGroove;
-float obRing;
-float obHub;
-float obDark;
-float obMetal;
-float obBand(float x, float a, float b) {
+float ccCarbon;
+float ccDark;
+float ccLight;
+float ccCap;
+float ccBand(float x, float a, float b) {
   float w = fwidth(x) * 1.2 + 1e-4;
   return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x));
+}
+float ccSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+// tapered stroke: thick in the middle, sharp at both ends
+float ccStroke(vec2 p, vec2 a, vec2 b, float wid) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  float d = length(pa - ba * h);
+  float t = wid * (0.5 + 0.5 * sin(h * 3.14159));
+  float aa = fwidth(d) * 1.2 + 1e-4;
+  return 1.0 - smoothstep(t - aa, t + aa, d);
+}
+float ccLine(vec2 p, vec2 a, vec2 b, float wid) {
+  float d = ccSeg(p, a, b);
+  float aa = fwidth(d) * 1.0 + 1e-4;
+  return 1.0 - smoothstep(wid - aa, wid + aa, d);
 }`
       )
       .replace(
@@ -100,63 +142,93 @@ float obBand(float x, float a, float b) {
         `#include <color_fragment>
 {
   vec2 uv = vFace.xy;
-  float edge = pow(pow(abs(uv.x), 6.0) + pow(abs(uv.y), 6.0), 1.0 / 6.0);
-  float radial = length(uv);
+  float fi = vFace.z;
+  float rad = length(uv);
+  float edge = max(abs(uv.x), abs(uv.y));
+  float ang = atan(uv.y, uv.x);
+  float wr = fwidth(rad) * 1.2 + 1e-4;
+  ccCap = 1.0 - smoothstep(${CAP_R.toFixed(3)} - wr, ${CAP_R.toFixed(3)} + wr, rad);
+  float gap = ccBand(rad, ${CAP_R.toFixed(3)}, ${GAP_R.toFixed(3)});
+  ccCarbon = ccBand(rad, ${GAP_R.toFixed(3)}, ${CARBON_R.toFixed(3)});
+  float collar = ccBand(rad, ${CARBON_R.toFixed(3)}, ${COLLAR_R.toFixed(3)});
+  float seamRing = ccBand(rad, ${COLLAR_R.toFixed(3)}, ${SEAM_R.toFixed(3)});
+  float wedge = smoothstep(${SEAM_R.toFixed(3)} - wr, ${SEAM_R.toFixed(3)} + wr, rad);
   float we = fwidth(edge) * 1.2 + 1e-4;
-  obGroove = smoothstep(0.935 - we, 0.95 + we, edge);
-  float bevel = smoothstep(0.82, 0.93, edge) * (1.0 - obGroove);
-  obRing = obBand(radial, 0.5, 0.55);
-  float wr = fwidth(radial) * 1.2 + 1e-4;
-  obHub = 1.0 - smoothstep(0.15 - wr, 0.15 + wr, radial);
-  float hubRim = obBand(radial, 0.15, 0.2);
-  // Brushed-metal trim strip running along each groove lip, metal rivets around the panel,
-  // and a metal collar around the hub lens
-  float lip = obBand(edge, 0.885, 0.93);
-  vec2 au = abs(uv);
-  float rv = 1.0;
-  rv = min(rv, length(au - vec2(0.8, 0.8)));
-  rv = min(rv, length(au - vec2(0.0, 0.875)));
-  rv = min(rv, length(au - vec2(0.875, 0.0)));
-  rv = min(rv, length(au - vec2(0.45, 0.86)));
-  rv = min(rv, length(au - vec2(0.86, 0.45)));
-  float wrv = fwidth(rv) * 1.2 + 1e-4;
-  float rivet = 1.0 - smoothstep(0.032 - wrv, 0.032 + wrv, rv);
-  obMetal = clamp(lip + rivet + hubRim, 0.0, 1.0);
-  obDark = step(0.5, vFace.z);
-  vec3 lightPanel = vec3(0.9, 0.91, 0.94);
-  vec3 darkPanel = vec3(0.08, 0.09, 0.12);
-  vec3 col = mix(lightPanel, darkPanel, obDark);
-  col *= 1.0 - bevel * 0.35;                                         // shading down into the groove
-  col = mix(col, mix(vec3(0.18, 0.2, 0.26), vec3(0.7, 0.73, 0.78), obDark), obRing);
-  col = mix(col, vec3(0.3, 0.32, 0.36), hubRim);
-  col = mix(col, vec3(0.04, 0.045, 0.06), obGroove);                 // groove floor under the light
-  col = mix(col, vec3(0.95), obHub * 0.5);                           // hub lens
-  // Brushed steel: fine streaks along the strip
-  float streak = 0.86 + 0.14 * sin((uv.x + uv.y) * 420.0);
-  col = mix(col, vec3(0.78, 0.8, 0.84) * streak, obMetal);
-  col *= 1.0 - rivet * smoothstep(0.0, 0.032, rv) * 0.35;             // domed rivet shading
+  float faceSeam = smoothstep(0.982 - we, 0.99 + we, edge);
+
+  vec3 capGrey = vec3(0.4, 0.415, 0.445);
+  vec3 collarGrey = vec3(0.46, 0.475, 0.5);
+  vec3 wedgeGrey = vec3(0.38, 0.395, 0.42);
+  vec3 col = capGrey;
+
+  // claw mark + hairline cracks on the cap, turned differently on every face
+  float rot = fi * 1.17 + 0.4;
+  mat2 R = mat2(cos(rot), -sin(rot), sin(rot), cos(rot));
+  vec2 q = R * uv;
+  float claw = 0.0;
+  claw = max(claw, ccStroke(q, vec2(-0.30, 0.24), vec2(0.02, -0.04), 0.05));
+  claw = max(claw, ccStroke(q, vec2(-0.04, -0.03), vec2(0.30, 0.0), 0.042));
+  claw = max(claw, ccStroke(q, vec2(-0.04, 0.27), vec2(0.24, 0.13), 0.036));
+  claw = max(claw, ccStroke(q, vec2(-0.18, -0.12), vec2(0.06, -0.2), 0.03));
+  float crack = 0.0;
+  crack = max(crack, ccLine(q, vec2(0.58, 0.16), vec2(0.40, 0.24), 0.0045));
+  crack = max(crack, ccLine(q, vec2(0.40, 0.24), vec2(0.30, 0.20), 0.0035));
+  crack = max(crack, ccLine(q, vec2(-0.12, -0.58), vec2(-0.06, -0.40), 0.004));
+  crack = max(crack, ccLine(q, vec2(-0.06, -0.40), vec2(-0.14, -0.30), 0.003));
+  crack = max(crack, ccLine(q, vec2(-0.57, 0.1), vec2(-0.44, 0.02), 0.0035));
+  col = mix(col, vec3(0.1, 0.105, 0.12), claw * ccCap);
+  col = mix(col, vec3(0.32, 0.33, 0.36), crack * ccCap);
+  // faint scuffs on the dome
+  float scuff = fract(sin(dot(floor(q * 90.0), vec2(12.9898, 78.233))) * 43758.5453);
+  col *= 1.0 - ccCap * step(0.985, scuff) * 0.12;
+
+  // dark gap, carbon band (ribs + diagonal weave), collar, seams, wedges
+  float ribs = 0.5 + 0.5 * sin(rad * 260.0);
+  float wv = sin(ang * 90.0 + rad * 220.0) * sin(ang * 90.0 - rad * 220.0);
+  vec3 carbon = vec3(0.035, 0.037, 0.042) + vec3(0.05) * smoothstep(0.0, 0.9, wv) + vec3(0.03) * ribs;
+  col = mix(col, vec3(0.02, 0.021, 0.025), gap);
+  col = mix(col, carbon, ccCarbon);
+  col = mix(col, collarGrey, collar);
+  col = mix(col, vec3(0.06, 0.065, 0.075), seamRing);
+  col = mix(col, wedgeGrey, wedge);
+  // panel line scored into each corner wedge
+  vec2 cu = abs(uv);
+  float wedgeLine = ccLine(cu, vec2(0.86, 0.86), vec2(0.99, 0.99), 0.006) * wedge;
+  col = mix(col, vec3(0.2, 0.21, 0.24), wedgeLine);
+  col = mix(col, vec3(0.03, 0.032, 0.036), faceSeam);
+
+  ccDark = clamp(gap + seamRing + faceSeam, 0.0, 1.0);
+  // a few faint lights: dashes in the gap around each cap and a tiny lamp in every corner wedge
+  float dash = smoothstep(0.55, 0.75, sin(ang * 6.0 + fi * 0.8));
+  float gapLight = ccBand(rad, ${((CAP_R + GAP_R) / 2 - 0.007).toFixed(4)}, ${((CAP_R + GAP_R) / 2 + 0.007).toFixed(4)}) * dash;
+  float dl = length(cu - vec2(0.9, 0.9));
+  float wl = fwidth(dl) * 1.2 + 1e-4;
+  float lamp = (1.0 - smoothstep(0.025 - wl, 0.025 + wl, dl)) * wedge;
+  ccLight = gapLight * 0.4 + lamp * 0.32;
+  col = mix(col, vec3(0.8, 0.85, 0.9), ccLight * 0.35);
   diffuseColor.rgb *= col;
 }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-roughnessFactor = mix(roughnessFactor, 0.6, obDark * (1.0 - obGroove));
-roughnessFactor = mix(roughnessFactor, 0.15, obHub);
-roughnessFactor = mix(roughnessFactor, 0.24, obMetal);`
+roughnessFactor = mix(roughnessFactor, 0.5, ccCap);
+roughnessFactor = mix(roughnessFactor, 0.3, ccCarbon);
+roughnessFactor = mix(roughnessFactor, 0.85, ccDark);`
       )
       .replace(
         '#include <metalnessmap_fragment>',
         `#include <metalnessmap_fragment>
-metalnessFactor = mix(metalnessFactor, 1.0, obMetal);`
+metalnessFactor = mix(metalnessFactor, 0.15, ccCap);
+metalnessFactor = mix(metalnessFactor, 0.55, ccCarbon);`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-totalEmissiveRadiance *= clamp(obGroove * 1.15 + obHub * 0.85, 0.0, 1.4);`
+totalEmissiveRadiance *= ccLight;`
       );
   };
-  mat.customProgramCacheKey = () => 'orbital-ball-v3';
+  mat.customProgramCacheKey = () => 'carbon-claw-ball-v1';
 }
 
 function createSoftShadowTex(): THREE.CanvasTexture {
@@ -215,12 +287,12 @@ export class BallRenderer {
       color: 0xffffff,
       emissive: 0xffffff,
       emissiveIntensity: 1.2,
-      roughness: 0.38,
-      metalness: 0.3,
-      clearcoat: 0.6,
-      clearcoatRoughness: 0.18,
+      roughness: 0.42,
+      metalness: 0.25,
+      clearcoat: 0.35,
+      clearcoatRoughness: 0.28,
       envMap,
-      envMapIntensity: 0.6,
+      envMapIntensity: 0.35,
       transparent: false,
       opacity: 1.0,
     });
