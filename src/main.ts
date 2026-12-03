@@ -2396,6 +2396,7 @@ async function bootstrap(): Promise<void> {
         camera.position.set(dbg.cam[0], dbg.cam[1], dbg.cam[2]);
         camera.lookAt(dbg.cam[3], dbg.cam[4], dbg.cam[5]);
       }
+      (dbg as { carPos?: number[] }).carPos = [carRenderer.group.position.x, carRenderer.group.position.y, carRenderer.group.position.z];
       const dw = dbg as { celWave?: number[]; celWaveDt?: number };
       if (dw.celWave) {
         vfxManager.celWave.trigger(new THREE.Vector3(dw.celWave[0], dw.celWave[1], dw.celWave[2]));

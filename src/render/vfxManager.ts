@@ -5,6 +5,7 @@ import { GoalExplosionKind } from '../cosmetics/catalog';
 import { ShapeBurst } from './shapeBurst';
 import { CelWave } from './celWave';
 import { GoalSpotlights } from './goalSpotlights';
+import { SupersonicTrail } from './supersonicTrail';
 
 interface Particle {
   active: boolean;
@@ -327,8 +328,8 @@ export class VFXManager {
   private dustPoints: THREE.Points;
   private dustMat: THREE.ShaderMaterial;
 
-  private supersonicTrailL: RibbonTrail;
-  private supersonicTrailR: RibbonTrail;
+  private supersonicTrailL: SupersonicTrail;
+  private supersonicTrailR: SupersonicTrail;
   private ballTrail: RibbonTrail;
 
   private shockwaves: Shockwave[] = [];
@@ -514,8 +515,8 @@ export class VFXManager {
     this.dustPoints.renderOrder = 5;
     scene.add(this.dustPoints);
 
-    this.supersonicTrailL = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85, false);
-    this.supersonicTrailR = new RibbonTrail(scene, 26, 6.2, 0x38bdf8, 0.85, false);
+    this.supersonicTrailL = new SupersonicTrail(scene, 22, 12);
+    this.supersonicTrailR = new SupersonicTrail(scene, 22, 12);
     this.ballTrail = new RibbonTrail(scene, 28, 36, 0xf8fafc, 0.52, true);
 
     // Thinner, crisper RL-style shockwave ring
@@ -1315,9 +1316,14 @@ export class VFXManager {
     let nozzleCounter = this.nozzleFlip.get(car) ?? 0;
     const nextNozzle = () => ((nozzleCounter++ & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight);
 
-    // Billowing clouds behind every trail (more for the super-poofy trails)
-    const poof = trail.poof ?? 1;
-    const cloudCol = trail.cloud ?? [cA[0] * 0.5 + 0.35, cA[1] * 0.5 + 0.35, cA[2] * 0.5 + 0.38];
+    // Every trail billows big Cumulus-style clouds, tinted with its own colours; its special
+    // particles (gold dust, embers, rings, pixels, bubbles, ribbon...) still pour out on top.
+    const poof = Math.max(trail.poof ?? 3.0, 3.0);
+    const cloudCol = trail.cloud ?? [
+      (cA[0] * 0.6 + cB[0] * 0.4) * 0.72 + 0.24,
+      (cA[1] * 0.6 + cB[1] * 0.4) * 0.72 + 0.24,
+      (cA[2] * 0.6 + cB[2] * 0.4) * 0.72 + 0.26,
+    ];
     const puffAcc = (this.boostPuffAccum.get(car) ?? 0) + dt * 30 * poof * density;
     let puffs = Math.floor(puffAcc);
     this.boostPuffAccum.set(car, puffAcc - puffs);
@@ -1646,8 +1652,8 @@ export class VFXManager {
     }
 
     // 4. Dual Supersonic Rear-Wheel Ribbons
-    this.supersonicTrailL.push(carRenderer.rearWheelWorldLeft, state.isSupersonic && !state.isDemoed);
-    this.supersonicTrailR.push(carRenderer.rearWheelWorldRight, state.isSupersonic && !state.isDemoed);
+    this.supersonicTrailL.push(carRenderer.rearWheelWorldLeft, state.isSupersonic && !state.isDemoed, dt);
+    this.supersonicTrailR.push(carRenderer.rearWheelWorldRight, state.isSupersonic && !state.isDemoed, dt);
 
     // 5. Ball Motion Ribbon Trail (Heatseeker purple-magenta 3D homing trail, Dropshot electric charge trail, or fast Soccar!)
     if (state.ballExploded) {
