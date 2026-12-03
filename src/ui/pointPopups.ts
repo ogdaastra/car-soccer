@@ -43,8 +43,20 @@ const EVENTS: Record<PointEvent, { title: string; points: number; color: string;
   },
 };
 
+/** Seconds before the same reward can pop again (each reward has its own timer). */
+const COOLDOWN_SEC: Record<PointEvent, number> = {
+  goal: 0,
+  save: 3,
+  epicSave: 3,
+  shot: 5,
+  clear: 4,
+  demo: 1,
+  assist: 3,
+};
+
 export class PointPopups {
   private root: HTMLElement;
+  private lastShown = new Map<PointEvent, number>();
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div');
@@ -54,6 +66,10 @@ export class PointPopups {
   }
 
   show(kind: PointEvent): void {
+    const now = performance.now();
+    const last = this.lastShown.get(kind) ?? -Infinity;
+    if (now - last < COOLDOWN_SEC[kind] * 1000) return;
+    this.lastShown.set(kind, now);
     const e = EVENTS[kind];
     const card = document.createElement('div');
     card.className = `pp-card pp-${kind}`;

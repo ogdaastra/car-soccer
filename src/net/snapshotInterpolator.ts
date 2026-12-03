@@ -171,7 +171,7 @@ export class SnapshotInterpolator {
     out.ballAngVelRL[2] = snap.ballAngVel[2];
     quatToRotMat(snap.ballQuat, out.ballFwdRL, out.ballRightRL, out.ballUpRL);
 
-    const count = Math.min(snap.cars.length, 6);
+    const count = Math.min(snap.cars.length, 8);
     out.carCount = count;
     for (let i = 0; i < count; i++) {
       const src = snap.cars[i];
@@ -199,7 +199,7 @@ export class SnapshotInterpolator {
     slerpQuat(sa.ballQuat, sb.ballQuat, t, _tmpQuat);
     quatToRotMat(_tmpQuat, out.ballFwdRL, out.ballRightRL, out.ballUpRL);
 
-    const count = Math.min(sb.cars.length, 6);
+    const count = Math.min(sb.cars.length, 8);
     out.carCount = count;
     for (let i = 0; i < count; i++) {
       const cb = sb.cars[i];

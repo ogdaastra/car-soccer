@@ -7,6 +7,7 @@ import { BOT_NAMES, BotBrain, BotDifficulty, BotWorldView } from '../bots/botBra
 import {
   AzurePublicRoom,
   ChatMessagePayload,
+  FORMAT_MAX_PER_TEAM,
   ClientControlMsg,
   DemoEventPayload,
   GoalEventPayload,
@@ -551,7 +552,7 @@ export class OnlineManager {
 
     this.mode = 'p2p_guest';
     this.interpolator.reset();
-    this.interpolator.setRenderDelay(forceRelay ? 105 : 36);
+    this.interpolator.setRenderDelay(forceRelay ? 105 : 28);
     this.azureGuestProfile = { ...profile, name: cleanName };
     this.setStatus(`Joining Azure room ${code}...`);
 
@@ -1363,7 +1364,7 @@ export class OnlineManager {
         this.azureGuestOfferResendTimer = null;
       }
       this.azureGuestTransport = 'rtc';
-      this.interpolator.setRenderDelay(36);
+      this.interpolator.setRenderDelay(28);
       this.setStatus(`Connected to Azure room ${sess.roomCode} (Direct WebRTC)`);
 
       if (this.azureGuestProfile) {
@@ -1887,7 +1888,7 @@ export class OnlineManager {
 
     this.mode = 'p2p_guest';
     this.interpolator.reset();
-    this.interpolator.setRenderDelay(36);
+    this.interpolator.setRenderDelay(28);
     this.setStatus(`Connecting to P2P room ${code}...`);
 
     let PeerCtor: typeof Peer;
@@ -2111,7 +2112,7 @@ export class OnlineManager {
 
     this.mode = 'ws_client';
     this.interpolator.reset();
-    this.interpolator.setRenderDelay(36);
+    this.interpolator.setRenderDelay(28);
     this.setStatus(`Connecting to ${cleaned}...`);
 
     let ws: WebSocket;
@@ -2360,25 +2361,49 @@ export class OnlineManager {
     engine.addPlayer(localId, sanitizePlayerName(profile.name), profile.bodyIndex, profile.paintIndex,
       profile.dodgeDeadzone, profile.steerSens, profile.aerialSens, true);
     if (loadoutCode) engine.updatePlayerProfile(localId, { cosmetics: loadoutCode });
-    const perTeam = format === '3v3' ? 3 : format === '2v2' ? 2 : 1;
+    const perTeam = FORMAT_MAX_PER_TEAM[format] ?? 1;
     const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
     for (let i = 0; i < perTeam * 2 - 1; i++) {
       engine.addPlayer(`bot-${i}`, names[i % names.length], [0, 1, 2, 3, 4, 5, 6][Math.floor(Math.random() * 7)], 1);
     }
     this.hostEngine = engine;
     engine.startMatch();
-    this.botBrains = engine.players
-      .filter((p) => p.id.startsWith('bot-') && p.slot >= 0)
-      .map((p) => new BotBrain(p.slot, p.team, difficulty));
+    this.botDifficulty = difficulty;
+    this.botBrains = [];
+    this.syncBotBrains();
     this.botKickoffT = 0;
     this.broadcastP2PRoomState();
     this.setStatus(`Offline ${format} vs bots (${difficulty})`);
   }
 
   /** Feed every bot a fresh view of the world and apply its controls (called before each host step). */
+  private botDifficulty: BotDifficulty = 'pro';
+
+  /** Keep one brain per bot player (bots come and go as people join/leave mid-match). */
+  private syncBotBrains(): void {
+    const engine = this.hostEngine;
+    if (!engine) {
+      this.botBrains = [];
+      return;
+    }
+    const bots = engine.players.filter((p) => p.id.startsWith('bot-') && p.slot >= 0);
+    const keep: BotBrain[] = [];
+    for (const p of bots) {
+      const existing = this.botBrains.find((b) => b.slot === p.slot && b.team === p.team);
+      keep.push(existing ?? new BotBrain(p.slot, p.team, this.botDifficulty));
+    }
+    this.botBrains = keep;
+  }
+
+  setFillWithBots(v: boolean): void {
+    if (this.mode === 'p2p_host' && this.hostEngine) this.hostEngine.setFillWithBots(v);
+  }
+
   private driveBots(realDt: number): void {
     const engine = this.hostEngine;
-    if (!engine || !this.isBotMatch || this.botBrains.length === 0) return;
+    if (!engine) return;
+    this.syncBotBrains();
+    if (this.botBrains.length === 0) return;
     const phase = engine.phase;
     if (phase === 'countdown' && this.botPrevPhase !== 'countdown') {
       this.botKickoffT = 0;
@@ -2412,6 +2437,7 @@ export class OnlineManager {
   }
 
   setBotDifficulty(d: BotDifficulty): void {
+    this.botDifficulty = d;
     for (const b of this.botBrains) b.setDifficulty(d);
   }
 
@@ -2463,7 +2489,7 @@ export class OnlineManager {
       handbrake: localControls.handbrake,
       airPitchSafety,
     });
-    if (this.isBotMatch) this.driveBots(realDt > 0 ? realDt : steps / 120);
+    this.driveBots(realDt > 0 ? realDt : steps / 120);
     this.hostEngine.stepFixedTicks(steps, realDt);
 
     const hasGuests = this.azureGuests.size > 0 || this.guestChannels.size > 0;
@@ -2495,7 +2521,8 @@ export class OnlineManager {
       (airPitchSafety ? 8 : 0);
 
     const digitalChanged = digitalMask !== this.lastDigitalMask;
-    const shouldSend = digitalChanged || nowMs - this.lastInputSentAt >= 16.0;
+    // 125 Hz input stream (12-byte packets) - halves worst-case input delay vs 60 Hz
+    const shouldSend = digitalChanged || nowMs - this.lastInputSentAt >= 8.0;
     if (shouldSend) {
       this.lastDigitalMask = digitalMask;
       this.lastInputSentAt = nowMs;
@@ -2635,7 +2662,7 @@ export class OnlineManager {
     this.queueStatus = null;
     this.lastRemoteSnapMeta = null;
     this.interpolator.reset();
-    this.interpolator.setRenderDelay(36);
+    this.interpolator.setRenderDelay(28);
     this.mode = 'offline';
     this.pingMs = 0;
   }

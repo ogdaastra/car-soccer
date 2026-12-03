@@ -195,7 +195,7 @@ export const ENGINES: Record<string, CosmeticItem & { voice: EngineVoice }> = {
 };
 
 // ---------- Goal horns ----------
-export type HornVoice = 'stadium' | 'airhorn' | 'synth' | 'bell' | 'choir' | 'retro' | 'duck';
+export type HornVoice = 'stadium' | 'airhorn' | 'synth' | 'bell' | 'choir' | 'retro' | 'duck' | 'custom';
 /** Goal songs. All are original compositions except "Fluffing a Duck" (Kevin MacLeod, CC BY 4.0). */
 export const GOAL_HORNS: Record<string, CosmeticItem & { voice: HornVoice }> = {
   stadium: { id: 'stadium', voice: 'stadium', name: 'Victory Lap', blurb: 'Stadium rock anthem: power chords and big drums.', swatch: ['#f97316'] },
@@ -205,6 +205,7 @@ export const GOAL_HORNS: Record<string, CosmeticItem & { voice: HornVoice }> = {
   choir: { id: 'choir', voice: 'choir', name: 'Glory', blurb: 'Orchestral brass swell with timpani rolls.', swatch: ['#f8fafc'] },
   retro: { id: 'retro', voice: 'retro', name: '8-Bit Champion', blurb: 'Chiptune victory tune.', swatch: ['#22c55e'] },
   duck: { id: 'duck', voice: 'duck', name: 'Fluffing a Duck', blurb: 'Kevin MacLeod (incompetech.com), CC BY 4.0.', swatch: ['#fde68a', '#a3e635'] },
+  custom: { id: 'custom', voice: 'custom', name: 'Your Own Horn', blurb: 'Pick any audio file from your device. Only you hear it.', swatch: ['#94a3b8', '#f8fafc'] },
 };
 
 // ---------- Paint ----------

@@ -13,6 +13,7 @@ export interface OnlineModalCallbacks {
   onSwitchTeam: (team: 0 | 1) => void;
   onSetFormat: (format: MatchFormat) => void;
   onSetGameMode: (mode: GameModeId) => void;
+  onSetFillBots?: (fill: boolean) => void;
   onStartMatch: () => void;
   onRematch: () => void;
   onReturnLobby: () => void;
@@ -56,7 +57,7 @@ function loadOnlinePrefs(): OnlinePrefs {
             ? p.name.trim().slice(0, 16)
             : `Player${Math.floor(100 + Math.random() * 899)}`,
         wsUrl: typeof p.wsUrl === 'string' && p.wsUrl.trim() ? p.wsUrl.trim() : defaultWs,
-        format: p.format === '2v2' || p.format === '3v3' ? p.format : '1v1',
+        format: p.format === '2v2' || p.format === '3v3' || p.format === '4v4' ? p.format : '1v1',
         gameMode: p.gameMode === 'heatseeker' || p.gameMode === 'dropshot' ? p.gameMode : 'soccar',
         connPref: p.connPref === 'relay' ? 'relay' : 'auto',
       };
@@ -309,7 +310,7 @@ export class OnlineModal {
     const isHost = st.hostId === st.yourId;
     const bluePlayers = st.players.filter((p) => p.team === 0);
     const orangePlayers = st.players.filter((p) => p.team === 1);
-    const maxPerTeam = st.format === '3v3' ? 3 : st.format === '2v2' ? 2 : 1;
+    const maxPerTeam = st.format === '4v4' ? 4 : st.format === '3v3' ? 3 : st.format === '2v2' ? 2 : 1;
     const myPlayer = st.players.find((p) => p.id === st.yourId);
     const inviteUrl = this.buildInviteLink(st);
     const copied = performance.now() < this.copiedUntil;
@@ -346,7 +347,7 @@ export class OnlineModal {
       return rows + empties;
     };
 
-    const formatBtns = (['1v1', '2v2', '3v3'] as MatchFormat[])
+    const formatBtns = (['1v1', '2v2', '3v3', '4v4'] as MatchFormat[])
       .map(
         (fmt) =>
           `<button class="seg-btn ${st.format === fmt ? 'active' : ''}" data-room-fmt="${fmt}" ${
@@ -428,7 +429,8 @@ export class OnlineModal {
               ${isHost ? `<button class="online-btn secondary" id="btn-return-lobby">Lobby</button>` : ''}
             `
             : isHost
-            ? `<button class="online-btn primary" id="btn-start-match">Start ${modeLabel(curMode)} ${st.format.toUpperCase()} (${winCond})</button>`
+            ? `${st.transport !== 'ws' ? `<label class="fill-bots-row"><input type="checkbox" id="chk-fill-bots" ${st.fillWithBots ? 'checked' : ''}/> Fill empty spots with bots (they hand over when people join)</label>` : ''}
+               <button class="online-btn primary" id="btn-start-match">Start ${modeLabel(curMode)} ${st.format.toUpperCase()} (${winCond})</button>`
             : `<span class="wait-note">Waiting for Host to start ${modeLabel(curMode)} match...</span>`
         }
         <button class="online-btn danger" id="btn-leave-room">Leave to Free Play</button>
@@ -449,6 +451,7 @@ export class OnlineModal {
     el.querySelector('#btn-join-blue')?.addEventListener('click', () => this.cb.onSwitchTeam(0));
     el.querySelector('#btn-join-orange')?.addEventListener('click', () => this.cb.onSwitchTeam(1));
     el.querySelector('#btn-start-match')?.addEventListener('click', () => this.cb.onStartMatch());
+    el.querySelector<HTMLInputElement>('#chk-fill-bots')?.addEventListener('change', (e) => this.cb.onSetFillBots?.((e.target as HTMLInputElement).checked));
     el.querySelector('#btn-room-rematch')?.addEventListener('click', () => this.cb.onRematch());
     el.querySelector('#btn-return-lobby')?.addEventListener('click', () => this.cb.onReturnLobby());
     el.querySelector('#btn-resume-match')?.addEventListener('click', () => this.cb.onClose());
@@ -529,7 +532,7 @@ export class OnlineModal {
   }
 
   private renderConnectView(el: Element): void {
-    const fmtBtns = (['1v1', '2v2', '3v3'] as MatchFormat[])
+    const fmtBtns = (['1v1', '2v2', '3v3', '4v4'] as MatchFormat[])
       .map(
         (fmt) =>
           `<button class="seg-btn ${this.prefs.format === fmt ? 'active' : ''}" data-pick-fmt="${fmt}">${fmt.toUpperCase()}</button>`

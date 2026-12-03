@@ -200,34 +200,45 @@ export class NeonSkyline {
         varying vec2 vLocal;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
         void main() {
-          // irregular edge: radial falloff wobbled by angle
           float ang = atan(vLocal.y, vLocal.x);
           float r = length(vLocal);
-          float edgeR = 1.0 + 0.12 * sin(ang * 3.0 + vWorld.x * 0.01) + 0.08 * sin(ang * 7.0);
-          float mask = 1.0 - smoothstep(edgeR * 0.82, edgeR, r);
+          float edgeR = 1.0 + 0.14 * sin(ang * 3.0 + vWorld.x * 0.01) + 0.09 * sin(ang * 7.0 + vWorld.z * 0.02) + 0.05 * sin(ang * 13.0);
+          float mask = 1.0 - smoothstep(edgeR * 0.86, edgeR, r);
           if (mask < 0.01) discard;
           vec3 V = normalize(cameraPosition - vWorld);
-          vec3 R = reflect(-V, vec3(0.0, 1.0, 0.0));
-          // raindrop ripples perturb the reflection
-          vec2 cell = floor(vWorld.xz / 60.0);
+          // raindrop ripples bend the mirror
+          vec2 cell = floor(vWorld.xz / 45.0);
           float ph = hash(cell);
-          float rt = fract(uTime * 0.6 + ph);
-          float dd = length(fract(vWorld.xz / 60.0) - 0.5) * 60.0;
-          float ring = sin(dd * 0.5 - rt * 18.0) * (1.0 - rt) * step(0.7, hash(cell + 3.1));
-          float az = atan(R.z, R.x) + ring * 0.05;
-          float el = clamp(R.y, 0.0, 1.0);
-          // neon city streaks: bands of colour around the horizon, brighter low down
-          vec3 pink = vec3(1.0, 0.18, 0.66);
-          vec3 cyan = vec3(0.13, 0.89, 1.0);
-          vec3 violet = vec3(0.66, 0.33, 0.97);
-          float b = 0.5 + 0.5 * sin(az * 9.0);
-          float b2 = 0.5 + 0.5 * sin(az * 23.0 + 1.3);
-          vec3 neon = mix(mix(pink, cyan, b), violet, b2 * 0.5);
-          float horizon = smoothstep(0.55, 0.0, el);
-          float fres = pow(1.0 - clamp(V.y, 0.0, 1.0), 2.0);
-          vec3 col = vec3(0.01, 0.012, 0.025) + neon * horizon * (0.25 + 0.75 * fres) * (0.6 + 0.4 * b2);
-          col += vec3(0.6, 0.7, 1.0) * max(ring, 0.0) * 0.15;
-          gl_FragColor = vec4(col, mask * (0.55 + 0.35 * fres));
+          float rt = fract(uTime * 0.7 + ph);
+          float dd = length(fract(vWorld.xz / 45.0) - 0.5) * 45.0;
+          float ring = sin(dd * 0.6 - rt * 20.0) * (1.0 - rt) * step(0.6, hash(cell + 3.1));
+          vec3 N = normalize(vec3(ring * 0.06, 1.0, ring * 0.04));
+          vec3 R = reflect(-V, N);
+          float az = atan(R.z, R.x);
+          float el = R.y;
+          // Mirror of the neon skyline: tall vertical light streaks (like wet asphalt at night)
+          vec3 pink = vec3(1.0, 0.16, 0.66);
+          vec3 cyan = vec3(0.1, 0.9, 1.0);
+          vec3 violet = vec3(0.68, 0.3, 1.0);
+          vec3 amber = vec3(1.0, 0.62, 0.15);
+          float s1 = pow(0.5 + 0.5 * sin(az * 14.0), 6.0);
+          float s2 = pow(0.5 + 0.5 * sin(az * 31.0 + 2.1), 10.0);
+          float s3 = pow(0.5 + 0.5 * sin(az * 57.0 + 0.7), 16.0);
+          vec3 streaks = pink * s1 + cyan * s2 + amber * s3 * 0.8 + violet * (0.5 + 0.5 * sin(az * 5.0)) * 0.35;
+          // streaks are brightest just above the reflected horizon and stretch upward
+          float band = smoothstep(0.75, 0.05, el) * smoothstep(-0.05, 0.12, el);
+          // dark sky gradient between the streaks
+          vec3 sky = mix(vec3(0.16, 0.04, 0.22), vec3(0.02, 0.01, 0.06), clamp(el * 1.6, 0.0, 1.0));
+          float fres = 0.35 + 0.65 * pow(1.0 - clamp(V.y, 0.0, 1.0), 3.0);
+          vec3 col = sky * 0.6 + streaks * band * 2.4;
+          col *= fres;
+          // sharp specular glints from overhead lights + sparkle on ripple crests
+          float glint = pow(max(0.0, sin(az * 3.0 + 1.0) * el), 40.0) * 3.0;
+          col += vec3(1.0, 0.95, 1.0) * (glint + max(ring, 0.0) * 0.35);
+          // bright wet rim around each puddle
+          float rim = smoothstep(edgeR * 0.7, edgeR * 0.88, r) * mask;
+          col += (pink * 0.5 + cyan * 0.5) * rim * 0.25 * fres;
+          gl_FragColor = vec4(col, mask * (0.82 + 0.18 * fres));
         }`,
       transparent: true,
       depthWrite: false,
@@ -240,14 +251,14 @@ export class NeonSkyline {
       return seed / 2147483647;
     };
     const geo = new THREE.CircleGeometry(1, 40);
-    for (let i = 0; i < 34; i++) {
-      const x = (rnd() * 2 - 1) * 3500;
-      const z = (rnd() * 2 - 1) * 4600;
-      if (Math.hypot(x, z) < 650) continue; // keep the kickoff circle clear
+    for (let i = 0; i < 140; i++) {
+      const x = (rnd() * 2 - 1) * 3700;
+      const z = (rnd() * 2 - 1) * 4900;
+      if (Math.hypot(x, z) < 520) continue; // keep the kickoff spot clear
       const m = new THREE.Mesh(geo, this.puddleMat);
       m.rotation.x = -Math.PI / 2;
       m.rotation.z = rnd() * Math.PI;
-      const rx = 120 + rnd() * 320;
+      const rx = 90 + rnd() * rnd() * 520;
       m.scale.set(rx, rx * (0.4 + rnd() * 0.5), 1);
       m.position.set(x, 1.4, z);
       m.renderOrder = 1;

@@ -20,7 +20,7 @@ const DT = 1 / 120;
 const BIN_TYPE_INPUT = 0x01;
 const BIN_TYPE_SNAPSHOT = 0x02;
 const PHASE_TO_ID = { lobby: 0, countdown: 1, playing: 2, goal_scored: 3, post_match: 4, goal_replay: 5 };
-const FORMAT_MAX_PER_TEAM = { '1v1': 1, '2v2': 2, '3v3': 3 };
+const FORMAT_MAX_PER_TEAM = { '1v1': 1, '2v2': 2, '3v3': 3, '4v4': 4 };
 const DROPSHOT_PACKED_BYTES = 35;
 
 function sanitizeGameMode(raw) {
@@ -141,7 +141,7 @@ class MatchRoom {
     this.replayElapsedSec = 0;
     this.replaySkipVotes = new Set();
     this.chatSeq = 1;
-    this.prevDemoed = [false, false, false, false, false, false];
+    this.prevDemoed = [false, false, false, false, false, false, false, false];
     this.accumulator = 0;
     this.lastTickAt = performance.now();
     this.lastSnapAt = 0;
@@ -177,6 +177,14 @@ class MatchRoom {
         jump: false, boost: false, handbrake: false, airPitchSafety: false,
       },
     };
+    // Joining a match already in progress: drop straight in with a new car instead of spectating
+    if (this.phase !== 'lobby' && this.phase !== 'post_match') {
+      const slot = this.mod._sim_add_car(team, p.bodyIndex);
+      if (slot >= 0) {
+        p.slot = slot;
+        this.mod._sim_set_car_config(slot, p.bodyIndex, p.dodgeDeadzone, p.steerSens, p.aerialSens);
+      }
+    }
     this.players.push(p);
     client.room = this;
     this.broadcastRoomState();
@@ -335,7 +343,7 @@ class MatchRoom {
     this.goalHandledForCurrent = false;
     this.replayElapsedSec = 0;
     this.replaySkipVotes.clear();
-    this.prevDemoed = [false, false, false, false, false, false];
+    this.prevDemoed = [false, false, false, false, false, false, false, false];
     this.accumulator = 0;
     this.broadcastRoomState();
     this.broadcastSnapshot();
@@ -609,7 +617,7 @@ class MatchRoom {
     const o = this.statePtr;
     const mo = this.multiCarPtr;
     const stride = this.multiCarStride;
-    const n = Math.min(this.mod._sim_get_car_count(), 6);
+    const n = Math.min(this.mod._sim_get_car_count(), 8);
     const modeNum = gameModeToInt(this.gameMode);
     const includeTiles = modeNum === 2 && this.dropshotTilesPtr > 0;
 
@@ -751,7 +759,7 @@ class MatchRoom {
 }
 
 const rooms = new Map();
-const queues = { '1v1': [], '2v2': [], '3v3': [] };
+const queues = { '1v1': [], '2v2': [], '3v3': [], '4v4': [] };
 let nextClientSeq = 1;
 
 async function createRoomInstance(format, gameMode = 'soccar') {
@@ -764,7 +772,7 @@ async function createRoomInstance(format, gameMode = 'soccar') {
 }
 
 function removeFromQueues(client) {
-  for (const fmt of ['1v1', '2v2', '3v3']) {
+  for (const fmt of ['1v1', '2v2', '3v3', '4v4']) {
     const q = queues[fmt];
     const idx = q.findIndex((entry) => entry.client.id === client.id);
     if (idx !== -1) {
@@ -875,7 +883,7 @@ const server = http.createServer((req, res) => {
         ws: true,
         staticHosted: HAS_DIST,
         rooms: rooms.size,
-        queued: { '1v1': queues['1v1'].length, '2v2': queues['2v2'].length, '3v3': queues['3v3'].length },
+        queued: { '1v1': queues['1v1'].length, '2v2': queues['2v2'].length, '3v3': queues['3v3'].length, '4v4': queues['4v4'].length },
       })
     );
     return;
@@ -901,6 +909,8 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server });
 
 wss.on('connection', (ws) => {
+  // Send small packets immediately (no Nagle batching)
+  try { ws._socket?.setNoDelay(true); } catch { /* ignore */ }
   const client = {
     id: `c${nextClientSeq++}`,
     ws,
@@ -980,13 +990,23 @@ wss.on('connection', (ws) => {
   });
 });
 
-// High-precision 120Hz server tick scheduler across all active match rooms
-setInterval(() => {
+// Drift-corrected 120 Hz scheduler: aims every wake-up at the ideal tick time instead of a
+// free-running setInterval(8), which wanders by several ms and made 60 Hz snapshots arrive every
+// 16-24 ms. Each wake runs the rooms, then sleeps until just before the next tick is due.
+const TICK_MS = 1000 / 120;
+let nextTickAt = performance.now();
+function schedulerLoop() {
   const now = performance.now();
-  for (const room of rooms.values()) {
-    room.tick(now);
+  if (now >= nextTickAt) {
+    for (const room of rooms.values()) room.tick(now);
+    nextTickAt += TICK_MS;
+    if (now - nextTickAt > 100) nextTickAt = now + TICK_MS; // fell far behind (e.g. GC pause): resync
   }
-}, 8);
+  const wait = nextTickAt - performance.now();
+  if (wait > 1.5) setTimeout(schedulerLoop, wait - 1);
+  else setImmediate(schedulerLoop);
+}
+schedulerLoop();
 
 server.listen(PORT, () => {
   console.log(`[RL Physics Lab Server] Listening on port ${PORT} (120Hz RocketSim WASM)`);
