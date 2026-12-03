@@ -1708,6 +1708,7 @@ async function bootstrap(): Promise<void> {
         const impactSpd = -(prevCarVelRL[0] * gn[0] + prevCarVelRL[1] * gn[1] + prevCarVelRL[2] * gn[2]);
         if (impactSpd > 165) {
           vfxManager.triggerLandingDust(st, impactSpd);
+          sound.playLand(impactSpd);
           input.rumble(0.25, Math.min(1, impactSpd / 900), 70);
         }
       }
@@ -1716,7 +1717,7 @@ async function bootstrap(): Promise<void> {
         vfxManager.triggerSupersonicBurst(st);
       }
       sound.setBoosting(st.isBoosting && !st.isDemoed);
-      sound.updateEngine(st.forwardSpeedUU, controls.throttle, !st.isDemoed);
+      sound.updateEngine(st.forwardSpeedUU, st.isBoosting ? 1 : controls.throttle, !st.isDemoed, st.isOnGround, rawDt);
       sound.setTireSqueal(
         st.isOnGround && controls.handbrake && Math.abs(st.forwardSpeedUU) > 450 && !st.isDemoed
           ? Math.min(1, (Math.abs(st.forwardSpeedUU) - 450) / 1200)

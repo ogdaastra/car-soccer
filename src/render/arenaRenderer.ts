@@ -144,7 +144,76 @@ export function buildStadiumEnvironmentMap(
   return envRT.texture;
 }
 
-function createPitchTexture(): THREE.CanvasTexture {
+/** Street asphalt for the Neon City theme: aggregate speckle, patch repairs, tyre marks and faint wet sheen. */
+function drawTarmacBase(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  ctx.fillStyle = '#2a2c31';
+  ctx.fillRect(0, 0, w, h);
+  let seed = 9001;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  // Large-scale tonal variation
+  for (let i = 0; i < 60; i++) {
+    const x = rnd() * w;
+    const y = rnd() * h;
+    const r = 60 + rnd() * 200;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const dark = rnd() < 0.5;
+    g.addColorStop(0, dark ? 'rgba(10,10,14,0.22)' : 'rgba(90,92,100,0.12)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // Repaired patches (slightly darker rectangles with crisp edges)
+  for (let i = 0; i < 14; i++) {
+    ctx.fillStyle = `rgba(14,15,18,${0.18 + rnd() * 0.14})`;
+    ctx.fillRect(rnd() * w, rnd() * h, 40 + rnd() * 140, 30 + rnd() * 110);
+  }
+  // Aggregate speckle (stones in the asphalt)
+  for (let i = 0; i < 60000; i++) {
+    const v = rnd();
+    ctx.fillStyle = v < 0.5 ? 'rgba(150,152,160,0.16)' : v < 0.8 ? 'rgba(8,8,10,0.28)' : 'rgba(200,200,210,0.1)';
+    const sz = rnd() < 0.85 ? 1 : 2;
+    ctx.fillRect(rnd() * w, rnd() * h, sz, sz);
+  }
+  // Hairline cracks
+  ctx.strokeStyle = 'rgba(6,6,8,0.45)';
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 22; i++) {
+    let x = rnd() * w;
+    let y = rnd() * h;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    for (let k = 0; k < 6; k++) {
+      x += (rnd() - 0.5) * 50;
+      y += (rnd() - 0.5) * 50;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  // Tyre / skid marks
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 18; i++) {
+    const x = rnd() * w;
+    const y = rnd() * h;
+    const a = rnd() * Math.PI * 2;
+    const len = 80 + rnd() * 240;
+    const curve = (rnd() - 0.5) * 120;
+    ctx.strokeStyle = `rgba(5,5,7,${0.18 + rnd() * 0.18})`;
+    ctx.lineWidth = 5;
+    for (const off of [-7, 7]) {
+      ctx.beginPath();
+      const ox = Math.cos(a + Math.PI / 2) * off;
+      const oy = Math.sin(a + Math.PI / 2) * off;
+      ctx.moveTo(x + ox, y + oy);
+      ctx.quadraticCurveTo(x + ox + Math.cos(a) * len * 0.5 + curve, y + oy + Math.sin(a) * len * 0.5, x + ox + Math.cos(a) * len, y + oy + Math.sin(a) * len);
+      ctx.stroke();
+    }
+  }
+}
+
+function createPitchTexture(surface: 'turf' | 'tarmac' = 'turf'): THREE.CanvasTexture {
   const w = 1024;
   const h = 1280;
   const canvas = document.createElement('canvas');
@@ -152,6 +221,9 @@ function createPitchTexture(): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
+  if (surface === 'tarmac') {
+    drawTarmacBase(ctx, w, h);
+  } else {
   // Lush DFH Stadium alternating mowed grass bands (rich natural turf in both Day & Night)
   const stripeCount = 20;
   const stripeH = h / stripeCount;
@@ -175,6 +247,8 @@ function createPitchTexture(): THREE.CanvasTexture {
     ctx.fillRect(x, y, 2, 2);
   }
 
+  }
+  if (surface === 'turf') {
   // Subtle darkened ramp-transition apron along pitch edge right before the opaque kickboard lip
   const rampApronX = (280 / 8192) * w;
   const rampApronY = (200 / 10240) * h;
@@ -204,6 +278,8 @@ function createPitchTexture(): THREE.CanvasTexture {
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
+  }
+
   }
 
   // Subtle team-zone color washes near each goal mouth
@@ -670,6 +746,8 @@ export class ArenaRenderer {
   private currentTheme: MapLightingTheme = 'day';
   /** Original neon city backdrop shown only in the 'neon' theme */
   public readonly neonSkyline = new NeonSkyline();
+  private turfTex: THREE.CanvasTexture | null = null;
+  private tarmacTex: THREE.CanvasTexture | null = null;
   private currentMode: GameModeId = 'soccar';
 
   // Theme-controlled materials & sky shader uniforms (switched in O(1) without rebuilding!)
@@ -780,7 +858,14 @@ export class ArenaRenderer {
     }
     this.dsTileDirtyTheme = true;
 
+    // Neon City plays on street tarmac; other themes on turf
+    const wantTex = theme === 'neon' ? (this.tarmacTex ??= createPitchTexture('tarmac')) : this.turfTex;
+    if (wantTex && this.pitchMat.map !== wantTex) {
+      this.pitchMat.map = wantTex;
+      this.pitchMat.needsUpdate = true;
+    }
     if (theme === 'neon') {
+      this.pitchMat.color.setHex(0xd8d4e6);
       // Neon city: magenta-tinted glass and cue lines over the night palette
       this.wallMat.color.setHex(0xf2dcff);
       this.ceilingMat.color.setHex(0xe9d5ff);
@@ -1223,8 +1308,9 @@ export class ArenaRenderer {
     };
 
     // Fast Lambert turf (zero bump-map derivatives, zero PMREM IBL)
+    this.turfTex = createPitchTexture('turf');
     this.pitchMat = new THREE.MeshLambertMaterial({
-      map: createPitchTexture(),
+      map: this.turfTex,
     });
 
     // OPAQUE lower wall-pitch transition lip (0..256 side / 0..160 back): solid, crisp & shadowed!

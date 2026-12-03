@@ -525,15 +525,21 @@ kbd {
 
 .boost-track {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.1);
-  stroke-width: 8;
+  stroke: rgba(255, 255, 255, 0.12);
+  stroke-width: 10;
+}
+
+.boost-ticks {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.35);
+  stroke-width: 4;
 }
 
 .boost-arc {
   fill: none;
   stroke: var(--amber);
-  stroke-width: 8;
-  stroke-linecap: round;
+  stroke-width: 10;
+  stroke-linecap: butt;
   transition: stroke 0.15s ease;
 }
 

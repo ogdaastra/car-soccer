@@ -172,14 +172,16 @@ export const ENGINES: Record<string, CosmeticItem & { voice: EngineVoice }> = {
 };
 
 // ---------- Goal horns ----------
-export type HornVoice = 'stadium' | 'airhorn' | 'synth' | 'bell' | 'choir' | 'retro';
+export type HornVoice = 'stadium' | 'airhorn' | 'synth' | 'bell' | 'choir' | 'retro' | 'duck';
+/** Goal songs. All are original compositions except "Fluffing a Duck" (Kevin MacLeod, CC BY 4.0). */
 export const GOAL_HORNS: Record<string, CosmeticItem & { voice: HornVoice }> = {
-  stadium: { id: 'stadium', voice: 'stadium', name: 'Stadium Siren', blurb: 'Big arena horn.', swatch: ['#f97316'] },
-  airhorn: { id: 'airhorn', voice: 'airhorn', name: 'Air Horn', blurb: 'BWAAAP.', swatch: ['#ef4444'] },
-  synth: { id: 'synth', voice: 'synth', name: 'Synthwave', blurb: 'Rising synth arpeggio.', swatch: ['#a855f7'] },
-  bell: { id: 'bell', voice: 'bell', name: 'Victory Bells', blurb: 'Ringing chimes.', swatch: ['#facc15'] },
-  choir: { id: 'choir', voice: 'choir', name: 'Hallelujah', blurb: 'Angelic chord swell.', swatch: ['#f8fafc'] },
-  retro: { id: 'retro', voice: 'retro', name: 'Arcade', blurb: 'Chiptune fanfare.', swatch: ['#22c55e'] },
+  stadium: { id: 'stadium', voice: 'stadium', name: 'Victory Lap', blurb: 'Stadium rock anthem: power chords and big drums.', swatch: ['#f97316'] },
+  airhorn: { id: 'airhorn', voice: 'airhorn', name: 'Party Starter', blurb: 'Four-on-the-floor dance drop with air-horn stabs.', swatch: ['#ef4444'] },
+  synth: { id: 'synth', voice: 'synth', name: 'Neon Nights', blurb: 'Synthwave arpeggios over a driving beat.', swatch: ['#a855f7'] },
+  bell: { id: 'bell', voice: 'bell', name: 'Chime Time', blurb: 'Bright bell melody with a bouncy groove.', swatch: ['#facc15'] },
+  choir: { id: 'choir', voice: 'choir', name: 'Glory', blurb: 'Orchestral brass swell with timpani rolls.', swatch: ['#f8fafc'] },
+  retro: { id: 'retro', voice: 'retro', name: '8-Bit Champion', blurb: 'Chiptune victory tune.', swatch: ['#22c55e'] },
+  duck: { id: 'duck', voice: 'duck', name: 'Fluffing a Duck', blurb: 'Kevin MacLeod (incompetech.com), CC BY 4.0.', swatch: ['#fde68a', '#a3e635'] },
 };
 
 export const SLOTS: SlotDef[] = [

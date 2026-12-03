@@ -320,16 +320,27 @@ export class HudController {
         <button class="boost-mode-badge" id="boost-mode-badge" title="Toggle boost consumption (33.3/s + boost pads)">BOOST: ∞</button>
         <div class="boost-meter" aria-label="Boost gauge">
           <svg viewBox="0 0 124 124" class="boost-svg">
-            <circle cx="62" cy="62" r="52" class="boost-track" />
-            <circle
-              cx="62"
-              cy="62"
-              r="52"
-              class="boost-arc"
-              id="boost-arc"
-              stroke-dasharray="${this.boostCircumference.toFixed(2)}"
-              stroke-dashoffset="0"
-            />
+            <defs>
+              <!-- 10 boost sections: the ring is drawn through a dashed mask so it fills segment by segment -->
+              <mask id="boost-seg-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="124" height="124">
+                <circle cx="62" cy="62" r="52" fill="none" stroke="#fff" stroke-width="14"
+                  stroke-dasharray="${(this.boostCircumference / 10 - 2.6).toFixed(2)} 2.6" />
+              </mask>
+            </defs>
+            <g mask="url(#boost-seg-mask)">
+              <circle cx="62" cy="62" r="52" class="boost-track" />
+              <circle
+                cx="62"
+                cy="62"
+                r="52"
+                class="boost-arc"
+                id="boost-arc"
+                stroke-dasharray="${this.boostCircumference.toFixed(2)}"
+                stroke-dashoffset="0"
+              />
+            </g>
+            <circle cx="62" cy="62" r="59.5" class="boost-ticks"
+              stroke-dasharray="1.6 ${(2 * Math.PI * 59.5 / 10 - 1.6).toFixed(2)}" />
           </svg>
           <div class="boost-center">
             <div class="boost-value" id="boost-value">100</div>
