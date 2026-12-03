@@ -142,6 +142,9 @@ class Car {
 public:
 	// Configuration for this car
 	CarConfig config;
+
+	// car-soccer: demolish any opponent this car touches, at any speed (boss bot)
+	bool alwaysDemo = false;
 	Team team;
 
 	// Each car is given a unique ID when created by the arena

@@ -1,7 +1,7 @@
 // Authoritative Rocket League Match State Machine (1v1, 2v2, 3v3 · Soccar / Heatseeker / Dropshot)
 // Runs on the P2P Host browser against RocketSimClient (120Hz WASM) and mirrors the Dedicated Server rules 1:1.
 
-import { GameModeId } from '../physics/constants';
+import { BOSS_BODY_INDEX, GameModeId } from '../physics/constants';
 import { CarControlsInput, RocketSimClient } from '../physics/simClient';
 import {
   ChatMessagePayload,
@@ -42,6 +42,16 @@ const COUNTDOWN_SEC = 3.0;
 const POST_GOAL_TICKS = 360; // Exact 3.0 game seconds (ScoreSlomoCurve)
 const GOAL_REPLAY_SEC = 6.5; // Instant Goal Replay duration unless all players skip
 const HEATSEEKER_WIN_GOALS = 7;
+
+/** The RuofanGPT boss bot: the only player allowed the huge body (index 7); it demolishes on any contact. */
+export function isBossId(id: string): boolean {
+  return id.startsWith('bot-boss');
+}
+
+function clampBody(id: string, bodyIndex: number): number {
+  if (isBossId(id) && bodyIndex === BOSS_BODY_INDEX) return BOSS_BODY_INDEX;
+  return Math.max(0, Math.min(6, Math.round(bodyIndex) || 0));
+}
 
 function zeroControls(): CarControlsInput {
   return {
@@ -126,7 +136,7 @@ export class MatchHostEngine {
       name: sanitizePlayerName(name),
       team,
       slot: -1,
-      bodyIndex: Math.max(0, Math.min(6, bodyIndex)),
+      bodyIndex: clampBody(id, bodyIndex),
       paintIndex: team === 0 ? (paintIndex === 1 ? 0 : paintIndex) : 1,
       isHost,
       goals: 0,
@@ -146,7 +156,7 @@ export class MatchHostEngine {
     // Joining a match already in progress: take over a bot's car on our team, or get a fresh car
     const inMatch = this.phase !== 'lobby' && this.phase !== 'post_match';
     if (inMatch && !isBot) {
-      const bot = this.players.find((p) => p.id.startsWith('bot-') && p.team === team && p.slot >= 0);
+      const bot = this.players.find((p) => p.id.startsWith('bot-') && !isBossId(p.id) && p.team === team && p.slot >= 0);
       if (bot) {
         player.slot = bot.slot;
         this.players.splice(this.players.indexOf(bot), 1);
@@ -159,6 +169,7 @@ export class MatchHostEngine {
       }
       if (player.slot >= 0) {
         this.sim.setCarConfig(player.slot, player.bodyIndex, dodgeDeadzone, steerSens, aerialSens);
+        this.sim.setCarAlwaysDemo(player.slot, false);
       }
     }
     this.players.push(player);
@@ -240,7 +251,7 @@ export class MatchHostEngine {
     const p = this.players.find((x) => x.id === id);
     if (!p) return;
     if (patch.name !== undefined) p.name = sanitizePlayerName(patch.name);
-    if (patch.bodyIndex !== undefined) p.bodyIndex = Math.max(0, Math.min(6, patch.bodyIndex));
+    if (patch.bodyIndex !== undefined) p.bodyIndex = clampBody(p.id, patch.bodyIndex);
     if (patch.paintIndex !== undefined) p.paintIndex = Math.max(0, Math.min(4, patch.paintIndex));
     if (patch.dodgeDeadzone !== undefined) p.dodgeDeadzone = patch.dodgeDeadzone;
     if (patch.steerSens !== undefined) p.steerSens = patch.steerSens;
@@ -248,6 +259,7 @@ export class MatchHostEngine {
     if (typeof patch.cosmetics === 'string') p.cosmetics = patch.cosmetics.slice(0, 200);
     if (p.slot >= 0) {
       this.sim.setCarConfig(p.slot, p.bodyIndex, p.dodgeDeadzone, p.steerSens, p.aerialSens);
+      this.sim.setCarAlwaysDemo(p.slot, isBossId(p.id));
     }
     this.cb.onRoomStateChanged();
   }
@@ -381,6 +393,7 @@ export class MatchHostEngine {
       const slot = this.sim.addCar(p.team, p.bodyIndex);
       p.slot = slot;
       this.sim.setCarConfig(slot, p.bodyIndex, p.dodgeDeadzone, p.steerSens, p.aerialSens);
+      this.sim.setCarAlwaysDemo(slot, isBossId(p.id));
       p.latestInput = zeroControls();
     }
     const hostPlayer = this.players.find((p) => p.id === this.hostId);
@@ -610,7 +623,7 @@ export class MatchHostEngine {
       } else {
         this.matchTimeSec = Math.max(0, this.matchTimeSec - stepGameSec);
         if (this.matchTimeSec <= 0) {
-          const groundZ = this.gameMode === 'dropshot' ? 105.0 : 96.5;
+          const groundZ = this.gameMode === 'dropshot' ? 105.0 : this.gameMode === 'hoops' ? 101.0 : 96.5;
           const ballOnGround = st.ballPosRL[2] <= groundZ && Math.abs(st.ballVelRL[2]) < 45;
           if (ballOnGround) {
             if (this.blueScore === this.orangeScore) {

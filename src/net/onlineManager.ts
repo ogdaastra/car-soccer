@@ -1,8 +1,8 @@
 import type Peer from 'peerjs';
 import type { DataConnection, PeerOptions } from 'peerjs';
-import { GameModeId } from '../physics/constants';
+import { BOSS_BODY_INDEX, GameModeId } from '../physics/constants';
 import { CarControlsInput, RocketSimClient, SimSnapshot } from '../physics/simClient';
-import { MatchHostEngine } from './matchHost';
+import { MatchHostEngine, isBossId } from './matchHost';
 import { BOT_NAMES, BotBrain, BotDifficulty, BotWorldView } from '../bots/botBrain';
 import {
   AzurePublicRoom,
@@ -2344,7 +2344,8 @@ export class OnlineManager {
     gameMode: GameModeId,
     profile: LocalPlayerProfile,
     difficulty: BotDifficulty,
-    loadoutCode?: string
+    loadoutCode?: string,
+    boss = false
   ): void {
     this.teardownConnections();
     this.mode = 'p2p_host';
@@ -2363,7 +2364,9 @@ export class OnlineManager {
     if (loadoutCode) engine.updatePlayerProfile(localId, { cosmetics: loadoutCode });
     const perTeam = FORMAT_MAX_PER_TEAM[format] ?? 1;
     const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
-    for (let i = 0; i < perTeam * 2 - 1; i++) {
+    // RuofanGPT boss: joins first so it is the first bot on the other team (bots fill the shorter team)
+    if (boss) engine.addPlayer('bot-boss', 'RuofanGPT', BOSS_BODY_INDEX, 1);
+    for (let i = boss ? 1 : 0; i < perTeam * 2 - 1; i++) {
       engine.addPlayer(`bot-${i}`, names[i % names.length], [0, 1, 2, 3, 4, 5, 6][Math.floor(Math.random() * 7)], 1);
     }
     this.hostEngine = engine;
@@ -2390,7 +2393,9 @@ export class OnlineManager {
     const keep: BotBrain[] = [];
     for (const p of bots) {
       const existing = this.botBrains.find((b) => b.slot === p.slot && b.team === p.team);
-      keep.push(existing ?? new BotBrain(p.slot, p.team, this.botDifficulty));
+      const brain = existing ?? new BotBrain(p.slot, p.team, this.botDifficulty);
+      brain.setHunter(isBossId(p.id));
+      keep.push(brain);
     }
     this.botBrains = keep;
   }
@@ -2417,6 +2422,10 @@ export class OnlineManager {
     w.ballVelRL = st.ballVelRL;
     w.cars = st.cars.slice(0, st.carCount);
     w.isKickoff = phase === 'countdown' || this.botKickoffT < 2.2;
+    w.gameMode = engine.gameMode;
+    w.hsTargetDir = st.hsTargetDir;
+    w.hsTargetSpeed = st.hsTargetSpeed;
+    w.humanSlots = engine.players.filter((p) => !p.id.startsWith('bot-') && p.slot >= 0).map((p) => p.slot);
     for (const brain of this.botBrains) {
       const c = brain.update(w, Math.max(realDt, 1 / 240));
       const p = engine.players.find((x) => x.slot === brain.slot);

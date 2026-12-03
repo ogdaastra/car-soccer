@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SimSnapshot, rlPosToThree } from '../physics/simClient';
 import { CarRenderer } from './carRenderer';
 import { GoalExplosionKind } from '../cosmetics/catalog';
+import { ShapeBurst } from './shapeBurst';
 
 interface Particle {
   active: boolean;
@@ -376,8 +377,11 @@ export class VFXManager {
     return this.shockwaves.length;
   }
 
+  private shapeBurst = new ShapeBurst();
+
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+    scene.add(this.shapeBurst.group);
 
     for (let i = 0; i < this.maxParticles; i++) this.particles.push(makeEmptyParticle());
     for (let i = 0; i < this.maxDust; i++) this.dust.push(makeEmptyParticle());
@@ -945,6 +949,12 @@ export class VFXManager {
     };
 
     switch (kind) {
+      case 'shapes': {
+        this.goalFlashColor = 0x60a5fa;
+        this.goalFlashIntensity = 30;
+        this.shapeBurst.trigger(origin, fieldDir);
+        break;
+      }
       case 'fireworks': {
         this.goalFlashColor = 0xfff1c1;
         this.goalFlashIntensity = 12;
@@ -1531,6 +1541,12 @@ export class VFXManager {
     if (dt <= 0) return;
     this.elapsedTime += dt;
     this.updateStyledGoalEffects(dt);
+    this.shapeBurst.update(dt);
+    if (this.shapeBurst.flash > 0) {
+      // keep the arena lit blue while the storm rages
+      this.goalFlashColor = 0x60a5fa;
+      this.goalFlashIntensity = Math.max(this.goalFlashIntensity, this.shapeBurst.flash * 28);
+    }
 
     rlPosToThree(state.carPosRL[0], state.carPosRL[1], state.carPosRL[2], this.tmpCarPos);
     this.tmpCarVel.set(-state.carVelRL[0], state.carVelRL[2], -state.carVelRL[1]);

@@ -42,6 +42,8 @@ function escapeHtml(raw: string): string {
 function modeLabel(mode: GameModeId | undefined): string {
   if (mode === 'heatseeker') return 'Heatseeker';
   if (mode === 'dropshot') return 'Dropshot';
+  if (mode === 'snowday') return 'Snow Day';
+  if (mode === 'hoops') return 'Hoops';
   return 'Soccar';
 }
 
@@ -58,7 +60,7 @@ function loadOnlinePrefs(): OnlinePrefs {
             : `Player${Math.floor(100 + Math.random() * 899)}`,
         wsUrl: typeof p.wsUrl === 'string' && p.wsUrl.trim() ? p.wsUrl.trim() : defaultWs,
         format: p.format === '2v2' || p.format === '3v3' || p.format === '4v4' ? p.format : '1v1',
-        gameMode: p.gameMode === 'heatseeker' || p.gameMode === 'dropshot' ? p.gameMode : 'soccar',
+        gameMode: p.gameMode === 'heatseeker' || p.gameMode === 'dropshot' || p.gameMode === 'snowday' || p.gameMode === 'hoops' ? p.gameMode : 'soccar',
         connPref: p.connPref === 'relay' ? 'relay' : 'auto',
       };
     }

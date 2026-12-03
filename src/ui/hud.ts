@@ -526,8 +526,8 @@ export class HudController {
   }
 
   syncThemeButton(theme: MapLightingTheme): void {
-    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : theme === 'neon' ? 'Neon' : 'Night';
-    this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : theme === 'neon' ? 'Neon City' : 'Nighttime'} (click to cycle)`;
+    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : theme === 'neon' ? 'Neon' : theme === 'snow' ? 'Snow' : 'Night';
+    this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : theme === 'neon' ? 'Neon City' : theme === 'snow' ? 'Snowfall' : 'Nighttime'} (click to cycle)`;
   }
 
   isChatInputFocused(): boolean {
@@ -732,7 +732,7 @@ export class HudController {
     }
 
     // Mode Telemetry Pill (Heatseeker homing speed / Dropshot charge stage & tile counter)
-    if (state.gameMode === 'soccar') {
+    if (state.gameMode !== 'heatseeker' && state.gameMode !== 'dropshot') {
       if (this.lastModePillText !== '') {
         this.lastModePillText = '';
         this.modePillEl.classList.add('hidden');

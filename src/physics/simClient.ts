@@ -276,6 +276,7 @@ interface EmscriptenModule {
     aerialSens: number
   ) => void;
   _sim_set_cars_frozen?: (frozen: number) => void;
+  _sim_set_car_always_demo?: (slot: number, on: number) => void;
   _sim_reset_match_kickoff?: (seed: number) => void;
   _sim_get_car_count?: () => number;
   _sim_get_multi_car_ptr?: () => number;
@@ -524,6 +525,11 @@ export class RocketSimClient {
   ): void {
     this.mod._sim_set_car_config?.(slot, bodyIndex, dodgeDeadzone, steerSens, aerialSens);
     this.readState();
+  }
+
+  /** RuofanGPT boss: this car demolishes any opponent it touches, whatever the speed. */
+  setCarAlwaysDemo(slot: number, on: boolean): void {
+    this.mod._sim_set_car_always_demo?.(slot, on ? 1 : 0);
   }
 
   /** Training packs: place the ball (RL units). Returns false on an outdated WASM build. */

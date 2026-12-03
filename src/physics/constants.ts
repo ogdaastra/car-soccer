@@ -91,12 +91,12 @@ export interface CarBodySpec {
   restZ: number;
 }
 
-export type GameModeId = 'soccar' | 'heatseeker' | 'dropshot';
-export type MapLightingTheme = 'day' | 'night' | 'neon';
+export type GameModeId = 'soccar' | 'heatseeker' | 'dropshot' | 'snowday' | 'hoops';
+export type MapLightingTheme = 'day' | 'night' | 'neon' | 'snow';
 
 export const GAME_MODE_LIST: Array<{
   id: GameModeId;
-  num: 0 | 1 | 2;
+  num: 0 | 1 | 2 | 3 | 4;
   name: string;
   shortName: string;
   tagline: string;
@@ -126,17 +126,37 @@ export const GAME_MODE_LIST: Array<{
     tagline: 'Core 707 Hex Arena · 140 breakable tiles · 3-stage charge · Auto boost',
     winScore: 0,
   },
+  {
+    id: 'snowday',
+    num: 3,
+    name: 'Snow Day',
+    shortName: 'Snow Day',
+    tagline: 'Ice hockey on wheels · Slide a puck into the net',
+    winScore: 0,
+  },
+  {
+    id: 'hoops',
+    num: 4,
+    name: 'Hoops',
+    shortName: 'Hoops',
+    tagline: 'Basketball court · Score by dropping the ball through the ring',
+    winScore: 0,
+  },
 ];
 
-export function gameModeToInt(mode: GameModeId): 0 | 1 | 2 {
+export function gameModeToInt(mode: GameModeId): 0 | 1 | 2 | 3 | 4 {
   if (mode === 'heatseeker') return 1;
   if (mode === 'dropshot') return 2;
+  if (mode === 'snowday') return 3;
+  if (mode === 'hoops') return 4;
   return 0;
 }
 
 export function intToGameMode(num: number): GameModeId {
   if (num === 1) return 'heatseeker';
   if (num === 2) return 'dropshot';
+  if (num === 3) return 'snowday';
+  if (num === 4) return 'hoops';
   return 'soccar';
 }
 
@@ -226,6 +246,30 @@ export const CAR_BODIES: CarBodySpec[] = [
     restZ: 17.01,
   },
 ];
+
+/**
+ * Boss-only body (index 7, "Juggernaut", used by the RuofanGPT bot): the Octane with every length doubled
+ * (see physics/src/wasm_bridge.cpp GetCarConfigByIndex). Not in CAR_BODIES so players can't pick it.
+ */
+export const BOSS_BODY_INDEX = 7;
+export const BOSS_BODY: CarBodySpec = {
+  id: 7,
+  name: 'Juggernaut',
+  tagline: 'RuofanGPT boss · 2x Octane hitbox',
+  hitboxSize: [241.01476, 173.39882, 77.318146],
+  hitboxOffset: [27.75132, 0, 41.509976],
+  frontWheelRadius: 25,
+  backWheelRadius: 30,
+  frontWheelOffset: [102.5, 51.8, 41.509976],
+  backWheelOffset: [-67.5, 59, 41.509976],
+  restZ: 47.99,
+};
+
+/** Body spec lookup that also knows the boss body */
+export function getCarBodySpec(index: number): CarBodySpec {
+  if (index === BOSS_BODY_INDEX) return BOSS_BODY;
+  return CAR_BODIES[index] ?? CAR_BODIES[0];
+}
 
 export const PHYSICS_SPEC_ROWS: Array<{ group: string; param: string; value: string; note: string }> = [
   { group: 'Core Engine', param: 'Physics Solver', value: 'Bullet 3.24 + RL Replay Parity', note: 'Persistent non-warmstarted manifolds, Bullet 2.82 BVH order, front-face triangle culling, 0.01 UU / 0.0001 rad/s tick-start rounding' },

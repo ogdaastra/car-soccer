@@ -995,8 +995,8 @@ export class CameraController {
     }
 
     // Clamp cleanly inside arena bounds (Dropshot vs Soccar)
-    const maxX = state.gameMode === 'dropshot' ? 3500 : 3650;
-    const maxY = state.gameMode === 'dropshot' ? 3900 : 4750;
+    const maxX = state.gameMode === 'dropshot' ? 3500 : state.gameMode === 'hoops' ? 2700 : 3650;
+    const maxY = state.gameMode === 'dropshot' ? 3900 : state.gameMode === 'hoops' ? 3300 : 4750;
     desX = clamp(desX, -maxX, maxX);
     desY = clamp(desY, -maxY, maxY);
     desZ = clamp(desZ, 160, 1550);

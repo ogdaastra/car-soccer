@@ -7,6 +7,8 @@ import * as THREE from 'three';
  */
 export class NeonSkyline {
   public readonly group = new THREE.Group();
+  /** Pitch-surface decorations (puddles) that only fit the standard field */
+  private readonly floorDecor = new THREE.Group();
   private readonly towerMat: THREE.ShaderMaterial;
   private readonly signMats: THREE.MeshBasicMaterial[] = [];
   private time = 0;
@@ -22,6 +24,7 @@ export class NeonSkyline {
 
   constructor() {
     this.group.name = 'neon-skyline';
+    this.group.add(this.floorDecor);
     this.group.visible = false;
 
     // Deterministic layout so every player sees the same skyline
@@ -262,7 +265,7 @@ export class NeonSkyline {
       m.scale.set(rx, rx * (0.4 + rnd() * 0.5), 1);
       m.position.set(x, 1.4, z);
       m.renderOrder = 1;
-      this.group.add(m);
+      this.floorDecor.add(m);
     }
   }
 
@@ -417,6 +420,11 @@ export class NeonSkyline {
 
   setVisible(v: boolean): void {
     this.group.visible = v;
+  }
+
+  /** Hide the puddles when another arena layout (Hoops, Dropshot) is shown */
+  setFloorDecorVisible(v: boolean): void {
+    this.floorDecor.visible = v;
   }
 }
 

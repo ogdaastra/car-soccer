@@ -123,7 +123,7 @@ export class SnapshotInterpolator {
     out.dsChargeLevel = snap.dsChargeLevel ?? 1;
     out.dsTargetDir = snap.dsTargetDir ?? 0;
     out.dsAbsorbedForce = snap.dsAbsorbedForce ?? 0;
-    out.ballRadius = out.gameMode === 'dropshot' ? 100.2565 : 91.24999;
+    out.ballRadius = out.gameMode === 'dropshot' ? 100.2565 : out.gameMode === 'hoops' ? 96.3831 : out.gameMode === 'snowday' ? 114.25 : 91.24999;
     out.goalScoredTeam = snap.goalScoredTeam;
     out.goalSpeedKmh = snap.goalSpeedKmh;
     out.postGoalTicks = snap.postGoalTicks;
@@ -161,7 +161,7 @@ export class SnapshotInterpolator {
     out.ballPosRL[0] = snap.ballPos[0] + snap.ballVel[0] * ex;
     out.ballPosRL[1] = snap.ballPos[1] + snap.ballVel[1] * ex;
     // In Dropshot the ball can drop below z=0 through broken tiles to score!
-    const minBallZ = out.gameMode === 'dropshot' ? -300 : 91.25;
+    const minBallZ = out.gameMode === 'dropshot' ? -300 : out.gameMode === 'snowday' ? 30 : 91.25;
     out.ballPosRL[2] = Math.max(minBallZ, snap.ballPos[2] + snap.ballVel[2] * ex);
     out.ballVelRL[0] = snap.ballVel[0];
     out.ballVelRL[1] = snap.ballVel[1];
