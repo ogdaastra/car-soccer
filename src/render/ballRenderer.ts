@@ -183,6 +183,9 @@ const DOOM_COLOR = new THREE.Color(0xff1f4b);
 export class BallRenderer {
   public readonly ballMesh: THREE.Mesh;
   public readonly groundIndicator = new THREE.Group();
+  /** Faint vertical line from the ball's underside down to its ground marker (depth cue for aerials) */
+  private heightLine!: THREE.Mesh;
+  private heightLineMat!: THREE.ShaderMaterial;
   private ballMat: THREE.MeshPhysicalMaterial;
   private energyShell: THREE.Mesh;
   private energyShellMat: THREE.MeshBasicMaterial;
@@ -294,6 +297,52 @@ export class BallRenderer {
     this.innerDot.position.y = 0.2;
 
     this.groundIndicator.add(this.outerHalo, this.outerRing, this.innerDot);
+
+    // Height line: a cylindrical billboard (always faces the camera around the vertical axis),
+    // soft-edged and fading out at both ends so it reads as a faint guide rather than a pole.
+    const lineGeo = new THREE.PlaneGeometry(1, 1, 1, 1);
+    lineGeo.translate(0, 0.5, 0);
+    this.heightLineMat = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 0 }, uHeight: { value: 1 }, uColor: { value: new THREE.Color(0xffffff) } },
+      vertexShader: `
+        uniform float uHeight;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec3 base = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+          vec3 toCam = cameraPosition - base;
+          toCam.y = 0.0;
+          vec3 side = normalize(vec3(-toCam.z, 0.0, toCam.x) + 1e-5);
+          float dist = length(cameraPosition - base);
+          // keep roughly 1.5px wide at any distance (clamped so it never gets chunky up close)
+          float w = clamp(dist * 0.0021, 3.0, 26.0);
+          vec3 wp = base + side * position.x * w + vec3(0.0, position.y * uHeight, 0.0);
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+        }`,
+      fragmentShader: `
+        uniform float uOpacity;
+        uniform float uHeight;
+        uniform vec3 uColor;
+        varying vec2 vUv;
+        void main() {
+          float across = 1.0 - abs(vUv.x - 0.5) * 2.0;
+          across = smoothstep(0.0, 0.85, across);
+          float y = vUv.y * uHeight;
+          float ends = smoothstep(0.0, 60.0, y) * smoothstep(0.0, 70.0, uHeight - y);
+          // gentle fade toward the ball so the strongest part sits near the ground marker
+          float along = mix(1.0, 0.55, vUv.y);
+          float a = uOpacity * across * ends * along;
+          if (a < 0.003) discard;
+          gl_FragColor = vec4(uColor, a);
+        }`,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.heightLine = new THREE.Mesh(lineGeo, this.heightLineMat);
+    this.heightLine.frustumCulled = false;
+    this.heightLine.renderOrder = 3;
+    this.groundIndicator.add(this.heightLine);
     this.groundIndicator.renderOrder = 2;
     scene.add(this.groundIndicator);
 
@@ -475,6 +524,18 @@ export class BallRenderer {
     outerMat.opacity = Math.max(0.55, 0.96 - heightNorm * 0.36);
     const haloMat = this.outerHalo.material as THREE.MeshBasicMaterial;
     haloMat.opacity = Math.max(0.28, 0.56 - heightNorm * 0.24);
+
+    // Height line from the ball's underside to the ground marker, fading in once the ball is airborne
+    const lineTop = this.tmpPos.y - (state.gameMode === 'snowday' ? 32 : 92 * radiusScale) - this.groundIndicator.position.y;
+    const lineFade = Math.max(0, Math.min(1, (heightAboveRest - 70) / 220));
+    if (lineFade > 0.001 && lineTop > 20) {
+      this.heightLine.visible = true;
+      this.heightLineMat.uniforms.uHeight.value = lineTop;
+      this.heightLineMat.uniforms.uOpacity.value = 0.32 * lineFade;
+      this.heightLineMat.uniforms.uColor.value.copy(outerMat.color);
+    } else {
+      this.heightLine.visible = false;
+    }
 
     const shadowMat = this.groundShadow.material as THREE.MeshBasicMaterial;
     shadowMat.opacity = Math.max(0.12, 0.86 * (1 - heightAboveRest / 1600));

@@ -35,7 +35,8 @@ export async function fetchAccount(): Promise<AccountStatus> {
       available: true,
       account: {
         userId: String(p.userId),
-        name: String(p.userDetails ?? 'Player').slice(0, 32),
+        // Microsoft sign-ins report an email address here; never show that to other players
+        name: String(p.userDetails ?? 'Player').split('@')[0].slice(0, 32) || 'Player',
         provider: String(p.identityProvider ?? ''),
       },
     };

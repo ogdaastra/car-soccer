@@ -20,11 +20,16 @@ import { HudController } from './ui/hud';
 import { SettingsDrawer, LabState } from './ui/settingsDrawer';
 import { OnlineModal } from './ui/onlineModal';
 import { OnlineManager, LocalPlayerProfile } from './net/onlineManager';
+import { isBossId } from './net/matchHost';
 import { GoalEventPayload } from './net/protocol';
 import { ReplayCameraMode, ReplayManager, SerializedReplayFile } from './replay/replayManager';
 import { WindowLock } from './input/windowLock';
 import { SoundEngine } from './audio/soundEngine';
 import { Garage } from './ui/garage';
+import { tickCosmeticTime } from './cosmetics/carCosmetics';
+import { HornStudio } from './ui/hornStudio';
+import { clipIdFromHorn } from './audio/hornGallery';
+import { GarageCamera } from './render/garageCamera';
 import { PlayMenu } from './ui/playMenu';
 import { TrainingController } from './training/trainingController';
 import { AccountPanel } from './ui/accountPanel';
@@ -127,6 +132,7 @@ async function bootstrap(): Promise<void> {
   scene.add(fxLight);
 
   const cameraController = new CameraController();
+  const garageCam = new GarageCamera(renderer.domElement);
   const sound = new SoundEngine();
   const replayManager = new ReplayManager();
 
@@ -192,6 +198,7 @@ async function bootstrap(): Promise<void> {
   const carRenderer = new CarRenderer(scene, activeEnvMap);
   const remoteCarRenderers: CarRenderer[] = [];
   const snowContactBuf = new Float32Array(16);
+  const snowBodyBuf = new Float32Array(6);
   const ballRenderer = new BallRenderer(scene, activeEnvMap);
   const vfxManager = new VFXManager(scene);
   let loadout: Loadout = loadLoadout();
@@ -204,7 +211,6 @@ async function bootstrap(): Promise<void> {
   let hasBeta = false;
   // Beta items stay locked until an account check proves the player earned them
   loadout = enforceUnlocks(loadout, false);
-  let garageOrbit = 0;
   let prevLocalBoost = -1;
   let lastCrowdOohAt = 0;
   // Decoding a cosmetics string allocates; remote cars ask every frame, so memoise by string
@@ -214,6 +220,9 @@ async function bootstrap(): Promise<void> {
     let l = loadoutCache.get(key);
     if (!l) {
       l = decodeLoadout(code);
+      // someone's gallery horn: fetch it now so it's ready the moment they score
+      const clip = clipIdFromHorn(l.goalHorn);
+      if (clip) void sound.prefetchClip(clip);
       if (loadoutCache.size > 64) loadoutCache.clear();
       loadoutCache.set(key, l);
     }
@@ -229,6 +238,9 @@ async function bootstrap(): Promise<void> {
     const t = dy / vel[1];
     return { x: pos[0] + vel[0] * t, t };
   };
+  /** Shots only count when struck inside the opponent's penalty box (pitch markings: 3200 wide x 1280 deep, small grace margin). */
+  const inAttackBox = (pos: [number, number, number], enemyGoalY: number): boolean =>
+    Math.abs(pos[0]) < 1600 + 160 && Math.abs(pos[1]) > 5120 - 1280 - 220 && Math.sign(pos[1]) === Math.sign(enemyGoalY);
   /** Free Play / training: classify the local player's touch (Blue attacks +Y) */
   const classifyFreePlayTouch = (pos: [number, number, number], vel: [number, number, number]): PointEvent | null => {
     const before = crossing(fpPrevBall.pos, fpPrevBall.vel, -5120);
@@ -237,7 +249,7 @@ async function bootstrap(): Promise<void> {
       return Math.hypot(...fpPrevBall.vel) > 2500 || before.t < 0.35 ? 'epicSave' : 'save';
     }
     const after = crossing(pos, vel, 5120);
-    if (after && after.t < 2.5 && Math.abs(after.x) < 1000) return 'shot';
+    if (after && after.t < 2.5 && Math.abs(after.x) < 1000 && inAttackBox(pos, 5120)) return 'shot';
     if (fpPrevBall.pos[1] < -2600 && vel[1] > 1300) return 'clear';
     return null;
   };
@@ -255,6 +267,12 @@ async function bootstrap(): Promise<void> {
   let timeScale = 1.0;
   let lastHitTickSeen = 0;
   let lastSoftHitAudioAt = 0;
+  // Online / bot-match touch audio: the snapshot's hit tick isn't per-player, so detect
+  // touches from the ball's velocity impulse and attribute them to the nearest car.
+  const prevBallVelForHit: [number, number, number] = [0, 0, 0];
+  let prevBallVelValid = false;
+  let lastNetHitAudioAt = 0;
+  let prevBallVelAt = 0;
   let prevHasJumped = false;
   let prevHasSecond = false;
   let prevOnGround = true;
@@ -519,6 +537,9 @@ async function bootstrap(): Promise<void> {
     labState.mapTheme = theme;
     const isDay = theme === 'day';
     arenaRenderer.setTheme(theme);
+    // the winter valley's mountains sit up to ~25k uu out: see them from anywhere on the pitch
+    camera.far = theme === 'snow' ? 42000 : 24000;
+    camera.updateProjectionMatrix();
 
     if (isDay) {
       scene.background = new THREE.Color(0x8ec8f5);
@@ -533,7 +554,7 @@ async function bootstrap(): Promise<void> {
     } else if (theme === 'snow') {
       // overcast winter afternoon: soft cool sky light, low haze, gentle sun
       scene.background = new THREE.Color(0xc4d1df);
-      scene.fog = new THREE.Fog(0xd3dde9, 7000, 26000);
+      scene.fog = new THREE.Fog(0xd3dde9, 9000, 36000);
       hemiLight.color.setHex(0xe4eeff);
       hemiLight.groundColor.setHex(0x8696a8);
       hemiLight.intensity = 1.3;
@@ -596,6 +617,7 @@ async function bootstrap(): Promise<void> {
     sunLight.castShadow = useShadows;
     renderer.shadowMap.needsUpdate = useShadows;
     arenaRenderer.setPerformanceMode(isFast);
+    vfxManager.celWave.setQuality(!isFast);
     syncEnvMaps(useEnv);
     if (shadowsChanged) {
       scene.traverse((obj) => {
@@ -1048,7 +1070,11 @@ async function bootstrap(): Promise<void> {
       hud.setOnlineGoalEvent(ev);
     },
     onDemoEvent: (ev) => {
-      hud.showDemoEvent(ev);
+      const players = online.roomState?.players ?? [];
+      const attacker = players.find((p) => p.slot === ev.attackerSlot);
+      const byBoss = !!attacker && isBossId(attacker.id);
+      const victimIsMe = ev.victimSlot === (online.roomState?.yourSlot ?? -2);
+      hud.showDemoEvent(ev, performance.now(), byBoss, victimIsMe);
       vfxManager.triggerDemoExplosion(ev.posRL, ev.victimTeam);
       sound.playDemoBoom();
       sound.playCrowd('gasp', 0.8);
@@ -1118,13 +1144,33 @@ async function bootstrap(): Promise<void> {
     }
     return loadout;
   };
+  /** Gallery clips are heard by everyone; a device-only horn file only by its owner (others get the stadium song). */
+  const playHorn = (goalHorn: string, mine: boolean) => {
+    const clip = clipIdFromHorn(goalHorn);
+    if (clip) {
+      sound.playClipHorn(clip);
+      return;
+    }
+    const hv = GOAL_HORNS[goalHorn]?.voice ?? 'stadium';
+    sound.playGoalHorn(hv === 'custom' && !mine ? 'stadium' : hv);
+  };
+  let accountAvailable = false;
+  let signedIn = false;
+  const hornStudio = new HornStudio({
+    getContext: () => sound.getContext(),
+    previewSection: (buf, start, dur) => sound.previewSection(buf, start, dur),
+    playClip: (id) => sound.playClipHorn(id),
+    equip: (h) => garage?.equipHorn(h),
+    equipped: () => garage?.getLoadout().goalHorn ?? loadout.goalHorn,
+    account: () => ({ signedIn, available: accountAvailable }),
+    onSignIn: () => accountPanel?.setOpen(true),
+    displayName: () => onlineModal.playerName || 'Player',
+  });
   const celebrateGoal = (snap: typeof sim.state) => {
     const l = scorerLoadout();
     vfxManager.triggerGoalExplosion(snap, GOAL_EXPLOSIONS[l.goalExplosion]?.kind ?? 'classic');
     sound.playGoal();
-    // Someone else's "Your Own Horn" file isn't shared, so we play the stadium song for them
-    const hv = GOAL_HORNS[l.goalHorn]?.voice ?? 'stadium';
-    sound.playGoalHorn(hv === 'custom' && l !== loadout ? 'stadium' : hv);
+    playHorn(l.goalHorn, l === loadout);
     sound.playCrowd('cheer', 1);
     input.rumble(1, 0.8, 420);
   };
@@ -1147,7 +1193,8 @@ async function bootstrap(): Promise<void> {
     onPreviewGoalExplosion: (kind) => {
       vfxManager.triggerGoalExplosion(goalPreviewState(), kind);
     },
-    onPreviewHorn: (voice) => sound.playGoalHorn(voice),
+    onPreviewHorn: (h) => playHorn(h, true),
+    hornStudio,
     onPreviewEngine: () => sound.playJump(false),
     isUnlocked: (item) => item.exclusive !== 'beta' || hasBeta,
     onLockedClick: () => accountPanel?.setOpen(true),
@@ -1238,8 +1285,10 @@ async function bootstrap(): Promise<void> {
   // Equipped beta items saved before the account check finishes
   const savedLoadout = loadLoadout();
   void fetchAccount().then((status) => {
-    hasBeta = claimBeta(status.account);
+    hasBeta = claimBeta(status.account) || (import.meta.env.DEV && localStorage.getItem('rl_dbg_beta') === '1');
     accountPanel?.setStatus(status, hasBeta);
+    accountAvailable = status.available;
+    signedIn = !!status.account;
     if (status.account) {
       hud.setAccountLabel(status.account.name, hasBeta);
       onlineModal.adoptAccountName(status.account.name);
@@ -1606,6 +1655,7 @@ async function bootstrap(): Promise<void> {
 
   function frame(now: number): void {
     requestAnimationFrame(frame);
+    tickCosmeticTime(now / 1000);
 
     const frameSec = (now - lastTime) / 1000;
     const rawDt = Math.max(0, Math.min(frameSec, 0.0833));
@@ -1786,7 +1836,9 @@ async function bootstrap(): Promise<void> {
           st.lastBallHitExtraVel[2]
         );
         const intensity = Math.min(extraSpd / 1900, 1);
-        if (extraSpd >= 240) {
+        if (isOnlineMatch) {
+          // handled by the impulse detector below
+        } else if (extraSpd >= 240) {
           sound.playBallHit(intensity);
         } else if (now - lastSoftHitAudioAt >= 260) {
           // Gentle roof-dribble carry: quiet soft touch only, never machine-gun thuds
@@ -1798,6 +1850,45 @@ async function bootstrap(): Promise<void> {
         if (intensity > 0.55) {
           cameraController.triggerShake(intensity * 6.5);
         }
+      }
+      if (isOnlineMatch && st.carCount > 0) {
+        const bv = st.ballVelRL;
+        if (prevBallVelValid) {
+          const dvx = bv[0] - prevBallVelForHit[0];
+          const dvy = bv[1] - prevBallVelForHit[1];
+          const dvz = bv[2] - prevBallVelForHit[2];
+          const dv = Math.hypot(dvx, dvy, dvz);
+          if (dv > 260 && now - lastNetHitAudioAt > 110) {
+            const bp = st.ballPosRL;
+            const reach = (st.ballRadius ?? 92) + 190;
+            let bestD = Infinity;
+            let bestSlot = -1;
+            for (let ci = 0; ci < st.carCount; ci++) {
+              const c = st.cars[ci];
+              if (c.isDemoed) continue;
+              const d = Math.hypot(c.posRL[0] - bp[0], c.posRL[1] - bp[1], c.posRL[2] - bp[2]);
+              if (d < bestD) { bestD = d; bestSlot = c.slot; }
+            }
+            if (bestSlot >= 0 && bestD < reach + 140) {
+              lastNetHitAudioAt = now;
+              const mySlot = online.roomState?.yourSlot ?? 0;
+              const camD = Math.hypot(
+                camera.position.x + bp[0], camera.position.y - bp[2], camera.position.z + bp[1]
+              );
+              const dist01 = bestSlot === mySlot ? 0 : Math.min(1, camD / 6000);
+              sound.playBallHit(Math.min(1, (dv - 200) / 1900), dist01);
+            }
+          }
+        }
+        // Compare against a ~45ms-old reference so interpolated snapshots (which smear an
+        // impulse over several render frames) still register as one touch.
+        if (!prevBallVelValid || now - prevBallVelAt >= 45 || now - lastNetHitAudioAt < 1) {
+          prevBallVelForHit[0] = bv[0]; prevBallVelForHit[1] = bv[1]; prevBallVelForHit[2] = bv[2];
+          prevBallVelAt = now;
+        }
+        prevBallVelValid = true;
+      } else {
+        prevBallVelValid = false;
       }
       if (sawJumpBurstThisFrame) {
         sound.playJump(false);
@@ -2089,12 +2180,9 @@ async function bootstrap(): Promise<void> {
       );
 
       // Garage: slow showcase orbit around your car, with the boost trail running
+      garageCam.setActive(!!garage?.isOpen);
       if (garage?.isOpen) {
-        garageOrbit += rawDt * 0.35;
-        const cp = carRenderer.group.position;
-        const r = 360;
-        camera.position.set(cp.x + Math.sin(garageOrbit) * r, cp.y + 120, cp.z + Math.cos(garageOrbit) * r);
-        camera.lookAt(cp.x, cp.y + 25, cp.z);
+        garageCam.update(camera, carRenderer.group, rawDt);
         const preview = garage.previewBoost && !isOnlineMatch;
         carRenderer.forceBoostVisual = preview;
         vfxManager.previewBoost = preview;
@@ -2125,20 +2213,43 @@ async function bootstrap(): Promise<void> {
     // Snowfall theme: tyres and the rolling ball carve tracks through the snow
     if (arenaRenderer.snow.active) {
       const snow = arenaRenderer.snow;
-      snow.stampBuffer(0, snowContactBuf, carRenderer.getWheelContacts(snowContactBuf, 0));
-      for (let i = 0; i < remoteCarRenderers.length; i++) {
-        snow.stampBuffer((i + 1) * 8, snowContactBuf, remoteCarRenderers[i].getWheelContacts(snowContactBuf, 0));
-      }
+      const stampCar = (r: CarRenderer, key: number) => {
+        snow.stampBuffer(key, snowContactBuf, r.getWheelContacts(snowContactBuf, 0), r.trackSlip);
+        // turtling / lying on a side: the body itself ploughs through the snow
+        if (r.getBodyContact(snowBodyBuf)) {
+          snow.stampBody(snowBodyBuf[0], snowBodyBuf[1], snowBodyBuf[2], snowBodyBuf[3], snowBodyBuf[4], snowBodyBuf[5]);
+        }
+      };
+      stampCar(carRenderer, 0);
+      for (let i = 0; i < remoteCarRenderers.length; i++) stampCar(remoteCarRenderers[i], (i + 1) * 8);
       const bp = ballRenderer.ballMesh.position;
       if (ballRenderer.ballMesh.visible) {
         const isPuck = labState.gameMode === 'snowday';
         const r = isPuck ? 31.25 : 92.75 * ballRenderer.ballMesh.scale.x;
-        snow.stamp(1000, bp.x, bp.y - r, bp.z, isPuck ? 104 : r * 0.62, isPuck ? 1 : 0.85);
+        snow.stamp(1000, bp.x, bp.y - r, bp.z, isPuck ? 104 : r * 0.62, isPuck ? 1 : 0.85, 0, 0);
       }
       arenaRenderer.updateSnow(renderer, camera, rawDt);
     }
+    arenaRenderer.updateWinter(rawDt);
+    if (import.meta.env.DEV) {
+      // dev-only: window.__dbg.cam = [x, y, z, tx, ty, tz] pins the camera for visual checks
+      const dbg = ((window as unknown as { __dbg?: { cam?: number[] } }).__dbg ??= {});
+      if (dbg.cam) {
+        camera.position.set(dbg.cam[0], dbg.cam[1], dbg.cam[2]);
+        camera.lookAt(dbg.cam[3], dbg.cam[4], dbg.cam[5]);
+      }
+      const dw = dbg as { celWave?: number[]; celWaveDt?: number };
+      if (dw.celWave) {
+        vfxManager.celWave.trigger(new THREE.Vector3(dw.celWave[0], dw.celWave[1], dw.celWave[2]));
+        if (dw.celWaveDt) vfxManager.celWave.update(dw.celWaveDt);
+        dw.celWave = undefined;
+      }
+    }
 
-    renderer.render(scene, camera);
+    // Neon City puddles mirror the live scene (high graphics)
+    arenaRenderer.neonSkyline.renderReflection(renderer, scene, camera);
+    // Shape Storm toon wave renders the frame through its post-process; otherwise draw directly
+    if (!vfxManager.celWave.render(renderer, scene, camera)) renderer.render(scene, camera);
     perfStats.calls = renderer.info.render.calls;
     perfStats.triangles = renderer.info.render.triangles;
     perfStats.fps = smoothFps;

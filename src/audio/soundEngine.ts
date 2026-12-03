@@ -1,5 +1,6 @@
 import { EngineVoice, HornVoice } from '../cosmetics/catalog';
 import { loadCustomHorn } from './customHorn';
+import { fetchClipBytes } from './hornGallery';
 
 // Synthesized Web Audio cues (ball hit thud, jump/dodge pop, supersonic boom, boost thruster, pad pickup, goal fanfare, countdown, demo boom)
 export class SoundEngine {
@@ -64,21 +65,57 @@ export class SoundEngine {
     this.boostGain.gain.setTargetAtTime(boosting ? 0.095 : 0.0001, now, boosting ? 0.03 : 0.05);
   }
 
-  playBallHit(intensity01: number): void {
+  private lastBallHitAt = 0;
+
+  // Modest, measured ball touch: a short felt "thock" (band-passed noise click in the
+  // 0.9–2 kHz range so it reads on laptop speakers) over a soft pitched body thump.
+  // Volume scales gently with impact and distance; rapid repeats are ducked.
+  playBallHit(intensity01: number, distance01 = 0): void {
     const ctx = this.ensureCtx();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const i = Math.max(0, Math.min(1, intensity01));
+    const since = now - this.lastBallHitAt;
+    this.lastBallHitAt = now;
+    const duck = since < 0.09 ? 0.45 : 1;
+    const dist = 1 - Math.max(0, Math.min(1, distance01)) * 0.7;
+    const level = (0.045 + i * 0.11) * duck * dist;
+
+    const out = ctx.createGain();
+    out.gain.value = level;
+    const tone = ctx.createBiquadFilter();
+    tone.type = 'lowpass';
+    tone.frequency.value = 2600 + i * 2400;
+    out.connect(tone).connect(ctx.destination);
+
+    // Click / contact transient
+    const click = ctx.createBufferSource();
+    click.buffer = this.getNoise(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 950 + i * 900;
+    bp.Q.value = 1.3;
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.0001, now);
+    cg.gain.linearRampToValueAtTime(0.9, now + 0.002);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.035 + i * 0.02);
+    click.connect(bp).connect(cg).connect(out);
+    click.start(now, Math.random() * 1.5);
+    click.stop(now + 0.07);
+
+    // Body: a short rounded thump an octave above the laptop-speaker cutoff
     const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    const baseFreq = 88 + intensity01 * 155;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.13);
-    gain.gain.setValueAtTime(0.05 + intensity01 * 0.24, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.connect(gain).connect(ctx.destination);
+    osc.type = 'sine';
+    const f0 = 210 + i * 70;
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.exponentialRampToValueAtTime(f0 * 0.55, now + 0.09);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.0001, now);
+    og.gain.linearRampToValueAtTime(0.75, now + 0.004);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.11 + i * 0.05);
+    osc.connect(og).connect(out);
     osc.start(now);
-    osc.stop(now + 0.15);
+    osc.stop(now + 0.18);
   }
 
   playJump(isSecond: boolean): void {
@@ -617,6 +654,70 @@ export class SoundEngine {
         .catch(() => null);
     }
     return this.duckLoading;
+  }
+
+  /** Audio context for the horn editor (created on demand after a user gesture). */
+  getContext(): AudioContext | null {
+    return this.ensureCtx();
+  }
+
+  private clipBuffers = new Map<string, Promise<AudioBuffer | null>>();
+
+  /** Fetch + decode a gallery clip ahead of time (e.g. when a player with that horn joins). */
+  prefetchClip(id: string): Promise<AudioBuffer | null> {
+    const ctx = this.ensureCtx();
+    if (!ctx) return Promise.resolve(null);
+    let p = this.clipBuffers.get(id);
+    if (!p) {
+      p = fetchClipBytes(id)
+        .then((ab) => (ab ? ctx.decodeAudioData(ab.slice(0)) : null))
+        .catch(() => null);
+      this.clipBuffers.set(id, p);
+      void p.then((b) => {
+        if (!b) this.clipBuffers.delete(id);
+      });
+    }
+    return p;
+  }
+
+  private playBufferOnBus(ctx: AudioContext, bus: GainNode, buf: AudioBuffer, offset = 0, maxDur = 10): AudioBufferSourceNode {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const g = ctx.createGain();
+    const dur = Math.max(0.05, Math.min(buf.duration - offset, maxDur));
+    g.gain.value = 0.85;
+    g.gain.setValueAtTime(0.85, ctx.currentTime + Math.max(0, dur - 0.4));
+    g.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + dur);
+    src.connect(g).connect(bus);
+    src.start(ctx.currentTime, offset, dur);
+    return src;
+  }
+
+  /** A gallery horn clip (falls back to the stadium song if it can't be loaded). */
+  playClipHorn(id: string): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const bus = this.freshSongBus(ctx);
+    void this.prefetchClip(id).then((buf) => {
+      if (this.songBus !== bus) return;
+      if (!buf) playSong(ctx, bus, SONGS.stadium);
+      else this.playBufferOnBus(ctx, bus, buf);
+    });
+  }
+
+  /** Horn editor: audition a section of a decoded song. Returns a stop function. */
+  previewSection(buf: AudioBuffer, start: number, dur: number): () => void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return () => undefined;
+    const bus = this.freshSongBus(ctx);
+    const src = this.playBufferOnBus(ctx, bus, buf, start, dur);
+    return () => {
+      try {
+        src.stop();
+      } catch {
+        /* already stopped */
+      }
+    };
   }
 
   /** Fade out whatever goal song is playing (replay skipped, kickoff, reset). */

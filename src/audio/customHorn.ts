@@ -1,6 +1,7 @@
 /**
- * "Your Own Horn": an audio file the player picks from their device. It's stored only in this
- * browser (IndexedDB) and played only for them - it is never uploaded or sent to other players.
+ * "Your Own Horn" (device-only): the section of a song the player cut in the horn editor, stored
+ * only in this browser (IndexedDB) and played only for them. Signed-in players can instead save the
+ * clip to their account / the shared gallery (see hornGallery.ts) so everyone hears it.
  */
 
 const DB_NAME = 'rl-physics-lab';
@@ -17,20 +18,17 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveCustomHorn(file: File): Promise<{ ok: boolean; message: string }> {
-  if (!file.type.startsWith('audio/') && !/\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(file.name)) {
-    return { ok: false, message: 'That file is not an audio file.' };
-  }
+export async function saveCustomHorn(file: Blob, name: string): Promise<{ ok: boolean; message: string }> {
   if (file.size > MAX_BYTES) return { ok: false, message: 'Audio files must be under 8 MB.' };
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put({ name: file.name, blob: file }, KEY);
+      tx.objectStore(STORE).put({ name, blob: file }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    return { ok: true, message: `Saved "${file.name}" as your goal horn.` };
+    return { ok: true, message: `Saved "${name}" as your goal horn on this device.` };
   } catch {
     return { ok: false, message: 'Your browser blocked saving the file (private window?).' };
   }

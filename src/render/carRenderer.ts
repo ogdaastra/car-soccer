@@ -209,13 +209,113 @@ export class CarRenderer {
   }
 
   private readonly tmpWheelV = new THREE.Vector3();
+  private readonly tmpCorner = new THREE.Vector3();
+  private readonly cornerBuf = new Float32Array(8 * 3);
+  private readonly lastTrackPos = new THREE.Vector3();
+  private trackPosValid = false;
+  /** 0..1 sideways slide of the car, updated by getWheelContacts (drives drift-deep snow tracks) */
+  public trackSlip = 0;
+  private hitboxSpec: CarBodySpec | null = null;
+
+  /**
+   * When the car lies on its roof or side, the footprint of the hitbox face touching the floor as a
+   * capsule: out = [x0, z0, x1, z1, halfWidth, strength]. Returns false when upright or airborne.
+   */
+  public getBodyContact(out: Float32Array): boolean {
+    const spec = this.hitboxSpec;
+    if (!this.group.visible || !spec) return false;
+    const q = this.group.quaternion;
+    const upY = this.tmpCorner.set(0, 1, 0).applyQuaternion(q).y;
+    if (upY > 0.55) return false; // on its wheels: the tyres do the work
+    const [len, wid, hgt] = spec.hitboxSize;
+    const [ox, oy, oz] = spec.hitboxOffset;
+    let minY = Infinity;
+    for (let i = 0; i < 8; i++) {
+      this.tmpCorner
+        .set(oy + (i & 1 ? wid : -wid) * 0.5, oz + (i & 2 ? hgt : -hgt) * 0.5, -ox + (i & 4 ? len : -len) * 0.5)
+        .applyQuaternion(q)
+        .add(this.group.position);
+      this.cornerBuf[i * 3] = this.tmpCorner.x;
+      this.cornerBuf[i * 3 + 1] = this.tmpCorner.y;
+      this.cornerBuf[i * 3 + 2] = this.tmpCorner.z;
+      minY = Math.min(minY, this.tmpCorner.y);
+    }
+    if (minY > 11) return false;
+    // corners resting on the floor, then the farthest pair as the capsule axis
+    const idx: number[] = [];
+    for (let i = 0; i < 8; i++) if (this.cornerBuf[i * 3 + 1] < minY + 10) idx.push(i);
+    let a = idx[0];
+    let b = idx[0];
+    let best = -1;
+    for (let i = 0; i < idx.length; i++) {
+      for (let j = i + 1; j < idx.length; j++) {
+        const dx = this.cornerBuf[idx[i] * 3] - this.cornerBuf[idx[j] * 3];
+        const dz = this.cornerBuf[idx[i] * 3 + 2] - this.cornerBuf[idx[j] * 3 + 2];
+        const d = dx * dx + dz * dz;
+        if (d > best) {
+          best = d;
+          a = idx[i];
+          b = idx[j];
+        }
+      }
+    }
+    const ax = this.cornerBuf[a * 3];
+    const az = this.cornerBuf[a * 3 + 2];
+    const bx = this.cornerBuf[b * 3];
+    const bz = this.cornerBuf[b * 3 + 2];
+    const L = Math.hypot(bx - ax, bz - az);
+    // half width: farthest touching corner from the axis
+    let hw = 14;
+    if (L > 1e-3) {
+      const nx = -(bz - az) / L;
+      const nz = (bx - ax) / L;
+      for (const i of idx) {
+        const d = Math.abs((this.cornerBuf[i * 3] - ax) * nx + (this.cornerBuf[i * 3 + 2] - az) * nz);
+        hw = Math.max(hw, d * 0.5);
+      }
+    }
+    // the face is a rectangle: the capsule axis runs between the short-edge midpoints
+    const mx = (ax + bx) * 0.5;
+    const mz = (az + bz) * 0.5;
+    const half = Math.max(0, L * 0.5 - hw);
+    const ux = L > 1e-3 ? (bx - ax) / L : 1;
+    const uz = L > 1e-3 ? (bz - az) / L : 0;
+    out[0] = mx - ux * half;
+    out[1] = mz - uz * half;
+    out[2] = mx + ux * half;
+    out[3] = mz + uz * half;
+    out[4] = hw;
+    out[5] = Math.max(0.45, Math.min(1, 0.45 + (11 - minY) / 14));
+    return true;
+  }
 
   /**
    * World-space tyre contact patches for the four wheels, written as (x, y, z, width) quads into
    * `out` starting at `at`. Returns how many were written (0 while the car is hidden).
    */
   public getWheelContacts(out: Float32Array, at: number): number {
-    if (!this.group.visible) return 0;
+    if (!this.group.visible) {
+      this.trackPosValid = false;
+      return 0;
+    }
+    // sideways slide from frame-to-frame motion vs the car's facing (works for local and remote cars)
+    const gp = this.group.position;
+    if (this.trackPosValid) {
+      const dx = gp.x - this.lastTrackPos.x;
+      const dz = gp.z - this.lastTrackPos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 2.5 && d < 300) {
+        this.tmpWheelV.set(1, 0, 0).applyQuaternion(this.group.quaternion);
+        const rl = Math.hypot(this.tmpWheelV.x, this.tmpWheelV.z) || 1;
+        const lateral = Math.abs((dx * this.tmpWheelV.x + dz * this.tmpWheelV.z) / rl) / d;
+        const target = Math.max(0, Math.min(1, (lateral - 0.12) / 0.45));
+        this.trackSlip += (target - this.trackSlip) * 0.35;
+      } else {
+        this.trackSlip *= 0.8;
+      }
+    }
+    this.lastTrackPos.copy(gp);
+    this.trackPosValid = true;
     let n = 0;
     for (let i = 0; i < 4 && at + n * 4 + 3 < out.length; i++) {
       const w = this.wheelMeshes[i];
@@ -543,6 +643,7 @@ export class CarRenderer {
     this.fxScale = bodyIndex === BOSS_BODY_INDEX ? 2 : 1;
 
     const spec: CarBodySpec = getCarBodySpec(bodyIndex);
+    this.hitboxSpec = spec;
     const basePaint: CarPaintPreset = CAR_PAINT_PRESETS[this.currentPaintIndex] ?? CAR_PAINT_PRESETS[0];
     const chosen = PAINTS[this.loadout.paint];
     const paint: CarPaintPreset = !chosen

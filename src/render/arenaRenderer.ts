@@ -8,6 +8,7 @@ import {
 } from '../physics/simClient';
 import { GameModeId, MapLightingTheme, RL_CONST } from '../physics/constants';
 import { SnowField } from './snowField';
+import { WinterScenery } from './winterScenery';
 import { NeonSkyline } from './neonSkyline';
 import { buildHoopsArena } from './hoopsArena';
 
@@ -361,31 +362,7 @@ function drawTarmacTeamPaint(ctx: CanvasRenderingContext2D, w: number, h: number
     }
   }
 
-  // 3. Wet puddles reflecting the neon city (soft additive smears)
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.filter = 'blur(10px)';
-  const neon = ['255, 47, 168', '34, 227, 255', '168, 85, 247', '255, 140, 40', '60, 140, 255'];
-  for (let i = 0; i < 38; i++) {
-    const x = rnd() * w;
-    const y = rnd() * h;
-    const rx = 20 + rnd() * 70;
-    const ry = rx * (0.35 + rnd() * 0.5);
-    // Puddles near each end mostly pick up that team's colour
-    const c = y < h * 0.3 ? (rnd() < 0.6 ? neon[3] : neon[0]) : y > h * 0.7 ? (rnd() < 0.6 ? neon[4] : neon[1]) : neon[Math.floor(rnd() * neon.length)];
-    ctx.fillStyle = `rgba(${c}, ${0.08 + rnd() * 0.14})`;
-    ctx.beginPath();
-    ctx.ellipse(x, y, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-  // Dark wet sheen inside puddles
-  for (let i = 0; i < 26; i++) {
-    ctx.fillStyle = `rgba(4, 6, 12, ${0.12 + rnd() * 0.12})`;
-    ctx.beginPath();
-    ctx.ellipse(rnd() * w, rnd() * h, 15 + rnd() * 50, 8 + rnd() * 25, rnd() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // (rain puddles are drawn live by NeonSkyline: organic shapes + real reflections)
 }
 
 function createPitchTexture(surface: 'turf' | 'tarmac' = 'turf'): THREE.CanvasTexture {
@@ -953,6 +930,8 @@ export class ArenaRenderer {
   public readonly neonSkyline = new NeonSkyline();
   /** Snow layer with drivable tracks, shown in the 'snow' theme on soccar-shaped arenas */
   public readonly snow = new SnowField();
+  /** Alpine valley backdrop (mountains, forests, village, ski area...) for the 'snow' theme */
+  public readonly winter = new WinterScenery();
   private turfTex: THREE.CanvasTexture | null = null;
   private tarmacTex: THREE.CanvasTexture | null = null;
   private groundDetail: { value: THREE.Texture | null } = { value: null };
@@ -1013,6 +992,7 @@ export class ArenaRenderer {
     this.group.add(this.padGroup);
     this.group.add(this.hoopsGroup);
     this.group.add(this.snow.group);
+    this.group.add(this.winter.group);
     this.dropshotGroup.visible = false;
 
     this.buildSkyDome();
@@ -1055,6 +1035,9 @@ export class ArenaRenderer {
     this.syncSnow();
 
     this.applySkyTheme();
+    this.winter.setVisible(theme === 'snow');
+    if (this.skyMat) this.skyMat.uniforms.pinFar.value = theme === 'snow' ? 1 : 0;
+    this.setStadiumSnowCover(theme === 'snow');
     if (!this.neonSkyline.group.parent) this.group.add(this.neonSkyline.group);
     this.neonSkyline.setVisible(theme === 'neon');
 
@@ -1134,6 +1117,100 @@ export class ArenaRenderer {
   }
   private pulseSnowT = 0;
 
+  /** Animate the winter valley (trains, lifts, skaters...) while the snow theme is shown. */
+  public updateWinter(dt: number): void {
+    this.winter.update(dt);
+    if (this.icicles) this.icicles.visible = this.currentTheme === 'snow';
+  }
+
+  private icicles: THREE.InstancedMesh | null = null;
+  private readonly snowCover = { value: 0 };
+  private snowCoverPatched = false;
+
+  /**
+   * Snow theme: upward-facing stadium surfaces (stand tiers, roof decks, rafters) get a snow cap in
+   * their shaders, and icicles hang from the roof fascias.
+   */
+  private setStadiumSnowCover(on: boolean): void {
+    this.snowCover.value = on ? 1 : 0;
+    if (!this.snowCoverPatched) {
+      this.snowCoverPatched = true;
+      for (const m of [this.concreteMat, this.standTierMat, this.steelMat]) {
+        if (!m) continue;
+        m.onBeforeCompile = (shader) => {
+          shader.uniforms.uSnowCover = this.snowCover;
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying vec3 vSnowNW;\nvarying vec3 vSnowPW;')
+            .replace(
+              '#include <project_vertex>',
+              '#include <project_vertex>\nvSnowNW = normalize(mat3(modelMatrix) * objectNormal);\nvSnowPW = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              '#include <common>\nuniform float uSnowCover;\nvarying vec3 vSnowNW;\nvarying vec3 vSnowPW;\nfloat scH(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}'
+            )
+            .replace(
+              '#include <color_fragment>',
+              `#include <color_fragment>
+              if (uSnowCover > 0.5) {
+                float n = scH(floor(vSnowPW.xz / 40.0)) * 0.25;
+                float cap = smoothstep(0.55, 0.8, vSnowNW.y + n - 0.1);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 1.0), cap * 0.92);
+                // frosty rime on the vertical faces
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.86, 0.93), (1.0 - cap) * 0.18);
+              }`
+            );
+        };
+        m.needsUpdate = true;
+      }
+    }
+    if (on && !this.icicles) this.buildIcicles();
+    if (this.icicles) this.icicles.visible = on;
+  }
+
+  private buildIcicles(): void {
+    const geo = new THREE.ConeGeometry(1, 1, 5, 1);
+    geo.rotateX(Math.PI); // point down
+    geo.translate(0, -0.5, 0);
+    const mat = new THREE.MeshLambertMaterial({ color: 0xdff1ff, emissive: 0x1e3a5f, emissiveIntensity: 0.25, transparent: true, opacity: 0.88 });
+    const spots: Array<[number, number, number, number]> = []; // x, y, z, rotY of each fascia
+    // roof deck fascias of the four stands (front lip faces the pitch)
+    const banks: Array<[number, number, number, number]> = [
+      [8400, -4860, 0, -Math.PI / 2],
+      [8400, 4860, 0, Math.PI / 2],
+      [6600, 0, -6380, Math.PI],
+      [6600, 0, 6380, 0],
+    ];
+    for (const [len, bx, bz, ry] of banks) {
+      const n = Math.floor(len / 34);
+      for (let i = 0; i < n; i++) {
+        const along = -len / 2 + (i + 0.5) * (len / n);
+        // front lip of the cantilever (local z = 840 - 480 = 360 toward the pitch)
+        const lx = along;
+        const lz = 360;
+        const x = bx + Math.cos(ry) * lx + Math.sin(ry) * lz;
+        const z = bz - Math.sin(ry) * lx + Math.cos(ry) * lz;
+        spots.push([x, 1616, z, ry]);
+      }
+    }
+    const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+    const d = new THREE.Object3D();
+    let seed = 99;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    spots.forEach(([x, y, z], i) => {
+      const len = 20 + Math.pow(rnd(), 2.2) * 120;
+      d.position.set(x + (rnd() - 0.5) * 14, y, z + (rnd() - 0.5) * 14);
+      d.rotation.set((rnd() - 0.5) * 0.08, rnd() * 6.28, (rnd() - 0.5) * 0.08);
+      d.scale.set(3 + rnd() * 4, len, 3 + rnd() * 4);
+      d.updateMatrix();
+      mesh.setMatrixAt(i, d.matrix);
+    });
+    mesh.frustumCulled = false;
+    this.icicles = mesh;
+    this.group.add(mesh);
+  }
+
   private applySkyTheme(): void {
     const isDay = this.currentTheme === 'day';
     const u = this.skyMat.uniforms;
@@ -1177,6 +1254,9 @@ export class ArenaRenderer {
     if (this.crowdPoints) this.crowdPoints.visible = !fast;
     for (const h of this.pylonHalos) h.visible = !fast;
     if (this.haloInst) this.haloInst.visible = !fast;
+    this.snow.setQuality(!fast);
+    this.winter.setDetail(!fast);
+    this.neonSkyline.setReflections(!fast);
   }
 
   private buildSkyDome(): void {
@@ -1193,12 +1273,16 @@ export class ArenaRenderer {
         groundColor: { value: new THREE.Color(0x4b6376) },
         sunDir: { value: new THREE.Vector3(-0.46, 0.54, -0.70).normalize() },
         isDay: { value: 1.0 },
+        // 1 = sky sits on the far plane, so scenery beyond the dome radius (winter mountains) still shows
+        pinFar: { value: 0.0 },
       },
       vertexShader: `
+        uniform float pinFar;
         varying vec3 vDir;
         void main() {
           vDir = normalize(position);
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position.z = mix(gl_Position.z, gl_Position.w * 0.99999, pinFar);
         }
       `,
       fragmentShader: `

@@ -144,7 +144,7 @@ export const DECALS: Record<string, CosmeticItem & { pattern: DecalPattern }> = 
   tiger: { id: 'tiger', pattern: 'tiger', name: 'Prowler', blurb: 'Jagged tiger stripes.', swatch: ['#f59e0b', '#111827'] },
   checker: { id: 'checker', pattern: 'checker', name: 'Finish Line', blurb: 'Checkered flag fade.', swatch: ['#ffffff', '#000000'] },
   circuit: { id: 'circuit', pattern: 'circuit', name: 'Circuitry', blurb: 'Glowing circuit traces.', swatch: ['#0ea5e9', '#0f172a'] },
-  beta: { id: 'beta', pattern: 'beta', name: "Founder's Mark", blurb: 'Beta exclusive. Glowing gold chevrons and a beta badge.', swatch: ['#fde047', '#0f172a'], exclusive: 'beta' },
+  beta: { id: 'beta', pattern: 'beta', name: "Founder's Mark", blurb: 'Beta exclusive. A living galaxy infects your paint: deep space, spiral arms and glowing veins spreading from gold Founder chevrons.', swatch: ['#fde047', '#7c3aed', '#05030f'], exclusive: 'beta' },
 };
 
 // ---------- Paint finishes ----------
@@ -262,7 +262,7 @@ export const GOAL_HORNS: Record<string, CosmeticItem & { voice: HornVoice }> = {
   choir: { id: 'choir', voice: 'choir', name: 'Glory', blurb: 'Orchestral brass swell with timpani rolls.', swatch: ['#f8fafc'] },
   retro: { id: 'retro', voice: 'retro', name: '8-Bit Champion', blurb: 'Chiptune victory tune.', swatch: ['#22c55e'] },
   duck: { id: 'duck', voice: 'duck', name: 'Fluffing a Duck', blurb: 'Kevin MacLeod (incompetech.com), CC BY 4.0.', swatch: ['#fde68a', '#a3e635'] },
-  custom: { id: 'custom', voice: 'custom', name: 'Your Own Horn', blurb: 'Pick any audio file from your device. Only you hear it.', swatch: ['#94a3b8', '#f8fafc'] },
+  custom: { id: 'custom', voice: 'custom', name: 'Your Own Horn (device)', blurb: 'The section you cut from a song, saved on this device only. Only you hear it.', swatch: ['#94a3b8', '#f8fafc'] },
 };
 
 // ---------- Paint ----------
@@ -361,6 +361,8 @@ export function sanitizeLoadout(raw: unknown): Loadout {
   for (const slot of Object.keys(DEFAULT_LOADOUT) as CosmeticSlot[]) {
     const v = r[slot];
     if (typeof v === 'string' && Object.prototype.hasOwnProperty.call(SLOT_TABLES[slot], v)) out[slot] = v;
+    // gallery horn clips: "clip:<id>"
+    else if (slot === 'goalHorn' && typeof v === 'string' && /^clip:[a-z0-9]{6,16}$/.test(v)) out[slot] = v;
   }
   return out;
 }
