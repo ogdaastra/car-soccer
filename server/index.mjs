@@ -27,6 +27,9 @@ function sanitizeGameMode(raw) {
   return raw === 'heatseeker' || raw === 'dropshot' || raw === 'snowday' || raw === 'hoops' ? raw : 'soccar';
 }
 
+const MAP_THEMES = ['day', 'night', 'neon', 'snow'];
+const TIMES_OF_DAY = ['dawn', 'day', 'sunset', 'night'];
+
 function gameModeToInt(mode) {
   if (mode === 'heatseeker') return 1;
   if (mode === 'dropshot') return 2;
@@ -229,6 +232,16 @@ class MatchRoom {
     if (clientId !== this.hostId || this.phase !== 'lobby') return;
     if (!FORMAT_MAX_PER_TEAM[format]) return;
     this.format = format;
+    this.broadcastRoomState();
+  }
+
+  setMap(clientId, theme, tod) {
+    if (clientId !== this.hostId) return;
+    const t = MAP_THEMES.includes(theme) ? theme : undefined;
+    const d = TIMES_OF_DAY.includes(tod) ? tod : undefined;
+    if (!t || (this.mapTheme === t && this.timeOfDay === d)) return;
+    this.mapTheme = t;
+    this.timeOfDay = d;
     this.broadcastRoomState();
   }
 
@@ -594,6 +607,8 @@ class MatchRoom {
           transport: 'ws',
           format: this.format,
           gameMode: this.gameMode,
+          mapTheme: this.mapTheme,
+          timeOfDay: this.timeOfDay,
           phase: this.phase,
           hostId: this.hostId,
           yourId: p.id,
@@ -950,6 +965,7 @@ wss.on('connection', (ws) => {
       const fmt = FORMAT_MAX_PER_TEAM[msg.format] ? msg.format : '1v1';
       const room = await createRoomInstance(fmt, sanitizeGameMode(msg.gameMode));
       room.addClient(client, msg);
+      room.setMap(client.id, msg.mapTheme, msg.timeOfDay);
     } else if (msg.type === 'join_room') {
       removeFromQueues(client);
       const code = String(msg.roomCode || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
@@ -972,6 +988,7 @@ wss.on('connection', (ws) => {
       if (msg.type === 'switch_team') client.room.switchTeam(client.id, msg.team);
       else if (msg.type === 'set_format') client.room.setFormat(client.id, msg.format);
       else if (msg.type === 'set_mode') client.room.setGameMode(client.id, msg.gameMode);
+      else if (msg.type === 'set_map') client.room.setMap(client.id, msg.mapTheme, msg.timeOfDay);
       else if (msg.type === 'update_profile') client.room.updateProfile(client.id, msg);
       else if (msg.type === 'chat') client.room.handleChat(client.id, msg.text, !!msg.isQuick);
       else if (msg.type === 'skip_replay') client.room.voteSkipReplay(client.id);

@@ -22,13 +22,17 @@ import {
   formatInputToken,
 } from '../input/keybinds';
 
-export type GraphicsQuality = 'performance' | 'balanced' | 'high';
+import type { GraphicsDetail, TimeOfDay } from '../render/graphicsSettings';
+
+export type GraphicsQuality = 'performance' | 'balanced' | 'high' | 'custom';
 
 export interface LabState {
   carBodyIndex: number;
   carPaintIndex: number;
   graphicsQuality: GraphicsQuality;
+  graphicsDetail: GraphicsDetail;
   mapTheme: MapLightingTheme;
+  timeOfDay: TimeOfDay;
   gameMode: GameModeId;
   autoGoalReplay: boolean;
   infiniteBoost: boolean;
@@ -47,7 +51,9 @@ export interface DrawerCallbacks {
   onSelectBody: (idx: number) => void;
   onSelectPaint: (idx: number) => void;
   onQualityChange: (quality: GraphicsQuality) => void;
+  onGraphicsDetailChange: (detail: GraphicsDetail) => void;
   onMapThemeChange: (theme: MapLightingTheme) => void;
+  onTimeOfDayChange: (tod: TimeOfDay) => void;
   onGameModeChange: (mode: GameModeId) => void;
   onAutoGoalReplayChange: (val: boolean) => void;
   onOpenReplayTheater: () => void;
@@ -119,6 +125,19 @@ export class SettingsDrawer {
 
   syncMapTheme(theme: MapLightingTheme): void {
     this.state.mapTheme = theme;
+    if (theme === 'night') this.state.timeOfDay = 'night';
+    else if (theme === 'day' && this.state.timeOfDay === 'night') this.state.timeOfDay = 'day';
+    if (this.isOpen && this.activeTab === 'practice') this.renderTab();
+  }
+
+  syncGraphics(quality: GraphicsQuality, detail: GraphicsDetail): void {
+    this.state.graphicsQuality = quality;
+    this.state.graphicsDetail = { ...detail };
+    if (this.isOpen && this.activeTab === 'practice') this.renderTab();
+  }
+
+  syncTimeOfDay(tod: TimeOfDay): void {
+    this.state.timeOfDay = tod;
     if (this.isOpen && this.activeTab === 'practice') this.renderTab();
   }
 
@@ -230,6 +249,24 @@ export class SettingsDrawer {
           `<button class="seg-btn ${this.state.graphicsQuality === q.id ? 'active' : ''}" data-quality="${q.id}">${q.label}</button>`
       )
       .join('');
+    const gd = this.state.graphicsDetail;
+    const detailRow = (key: keyof GraphicsDetail, label: string, opts: Array<[string, string]>) =>
+      `<div class="gfx-row"><span>${label}</span><div class="seg-group">${opts
+        .map(([v, l]) => `<button class="seg-btn ${gd[key] === v ? 'active' : ''}" data-gfx="${key}" data-gfx-value="${v}">${l}</button>`)
+        .join('')}</div></div>`;
+    const fxOpts: Array<[string, string]> = [['off', 'Off'], ['low', 'Low'], ['high', 'High']];
+    const detailRows = [
+      detailRow('rays', 'Light rays', fxOpts),
+      detailRow('bloom', 'Bloom', fxOpts),
+      detailRow('reflections', 'Reflections', fxOpts),
+      detailRow('shadows', 'Shadows', fxOpts),
+      detailRow('textures', 'Texture quality', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]),
+    ].join('');
+    const isDfh = this.state.mapTheme === 'day' || this.state.mapTheme === 'night';
+    const tods: Array<[TimeOfDay, string]> = [['dawn', 'Dawn'], ['day', 'Midday'], ['sunset', 'Sunset'], ['night', 'Night']];
+    const todBtns = tods
+      .map(([t, l]) => `<button class="seg-btn ${this.state.timeOfDay === t ? 'active' : ''}" data-tod="${t}">${l}</button>`)
+      .join('');
 
 
 
@@ -241,13 +278,13 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Stadium Atmosphere (Day / Night)</h3>
+        <h3>Map &amp; Time of Day</h3>
         <div class="seg-group">
-          <button class="seg-btn ${this.state.mapTheme === 'day' ? 'active' : ''}" data-map-theme="day">Daytime DFH</button>
-          <button class="seg-btn ${this.state.mapTheme === 'night' ? 'active' : ''}" data-map-theme="night">Nighttime DFH</button>
-          <button class="seg-btn ${this.state.mapTheme === 'neon' ? 'active' : ''}" data-map-theme="neon">Neon City</button>
-          <button class="seg-btn ${this.state.mapTheme === 'snow' ? 'active' : ''}" data-map-theme="snow">Snowfall</button>
+          <button class="seg-btn ${isDfh ? 'active' : ''}" data-map-pick="dfh">DFH Stadium</button>
+          <button class="seg-btn ${this.state.mapTheme === 'neon' ? 'active' : ''}" data-map-pick="neon">Neon City</button>
+          <button class="seg-btn ${this.state.mapTheme === 'snow' ? 'active' : ''}" data-map-pick="snow">Snowfall</button>
         </div>
+        <div class="seg-group" style="margin-top: 6px;">${todBtns}</div>
       </section>
 
       <section class="lab-section">
@@ -275,6 +312,7 @@ export class SettingsDrawer {
       <section class="lab-section">
         <h3>Graphics Quality</h3>
         <div class="seg-group">${qualityBtns}</div>
+        <div class="gfx-detail">${detailRows}</div>
       </section>
 
       <section class="lab-section">
@@ -334,11 +372,31 @@ export class SettingsDrawer {
       });
     });
 
-    el.querySelectorAll<HTMLButtonElement>('[data-map-theme]').forEach((btn) => {
+    el.querySelectorAll<HTMLButtonElement>('[data-map-pick]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const theme = btn.dataset.mapTheme as MapLightingTheme;
+        const pick = btn.dataset.mapPick;
+        const theme: MapLightingTheme = pick === 'dfh' ? (this.state.timeOfDay === 'night' ? 'night' : 'day') : (pick as MapLightingTheme);
         this.state.mapTheme = theme;
         this.cb.onMapThemeChange(theme);
+        this.renderTab();
+      });
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('[data-tod]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tod = btn.dataset.tod as TimeOfDay;
+        this.state.timeOfDay = tod;
+        this.cb.onTimeOfDayChange(tod);
+        this.renderTab();
+      });
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('[data-gfx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.gfx as keyof GraphicsDetail;
+        this.state.graphicsDetail = { ...this.state.graphicsDetail, [key]: btn.dataset.gfxValue };
+        this.state.graphicsQuality = 'custom';
+        this.cb.onGraphicsDetailChange(this.state.graphicsDetail);
         this.renderTab();
       });
     });

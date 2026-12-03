@@ -630,6 +630,28 @@ export class SoundEngine {
   private duckBuffer: AudioBuffer | null = null;
   private duckLoading: Promise<AudioBuffer | null> | null = null;
 
+  private nextSongGain = 0.9;
+
+  /**
+   * Run a horn call very quietly and briefly (an epic save's nod to your goal horn). It doesn't
+   * cut off a full-volume song that's already playing.
+   */
+  playFaint(play: () => void, volume = 0.1, seconds = 3.2): void {
+    const ctx = this.ensureCtx();
+    if (!ctx || (this.songBus && this.songBus.gain.value > 0.5)) return;
+    this.nextSongGain = volume;
+    play();
+    this.nextSongGain = 0.9;
+    const bus = this.songBus;
+    if (!bus) return;
+    bus.gain.setValueAtTime(volume, ctx.currentTime + Math.max(0, seconds - 1.2));
+    bus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + seconds);
+    window.setTimeout(() => {
+      if (this.songBus === bus) this.songBus = null;
+      bus.disconnect();
+    }, seconds * 1000 + 300);
+  }
+
   private freshSongBus(ctx: AudioContext): GainNode {
     if (this.songBus) {
       const old = this.songBus;
@@ -637,7 +659,7 @@ export class SoundEngine {
       window.setTimeout(() => old.disconnect(), 400);
     }
     const bus = ctx.createGain();
-    bus.gain.value = 0.9;
+    bus.gain.value = this.nextSongGain;
     bus.connect(ctx.destination);
     this.songBus = bus;
     return bus;

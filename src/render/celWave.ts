@@ -254,7 +254,12 @@ export class CelWave {
    * Renders the frame through the toon pass while the wave is alive.
    * Returns false when inactive so the caller does its normal direct render.
    */
-  render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera): boolean {
+  render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    output: THREE.WebGLRenderTarget | null = null
+  ): boolean {
     if (!this.active) return false;
     const rt = this.ensureTarget(renderer);
     renderer.setRenderTarget(rt);
@@ -276,7 +281,9 @@ export class CelWave {
     u.uPx.value = renderer.getPixelRatio();
     const prevAuto = renderer.autoClear;
     renderer.autoClear = false;
+    renderer.setRenderTarget(output);
     renderer.render(this.quadScene, this.quadCam);
+    renderer.setRenderTarget(null);
     renderer.autoClear = prevAuto;
     return true;
   }

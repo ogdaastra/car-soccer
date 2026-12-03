@@ -1,7 +1,17 @@
 // Shared Binary & JSON Multiplayer Wire Protocol (Zero DOM / Three.js dependencies)
 // Used identically by Browser P2P Host/Guest AND Dedicated Node.js Authoritative Server.
 
-import { GameModeId, gameModeToInt, intToGameMode } from '../physics/constants';
+import { GameModeId, MapLightingTheme, gameModeToInt, intToGameMode } from '../physics/constants';
+import type { TimeOfDay } from '../render/graphicsSettings';
+
+const MAP_THEMES: readonly MapLightingTheme[] = ['day', 'night', 'neon', 'snow'];
+const TODS: readonly TimeOfDay[] = ['dawn', 'day', 'sunset', 'night'];
+export function sanitizeMapTheme(v: unknown): MapLightingTheme | undefined {
+  return MAP_THEMES.includes(v as MapLightingTheme) ? (v as MapLightingTheme) : undefined;
+}
+export function sanitizeTimeOfDay(v: unknown): TimeOfDay | undefined {
+  return TODS.includes(v as TimeOfDay) ? (v as TimeOfDay) : undefined;
+}
 
 export type MatchFormat = '1v1' | '2v2' | '3v3' | '4v4';
 export type MatchPhase = 'lobby' | 'countdown' | 'playing' | 'goal_scored' | 'goal_replay' | 'post_match';
@@ -60,6 +70,7 @@ export interface PlayerInfo {
   /** Match stats (optional: older hosts don't send them) */
   shots?: number;
   saves?: number;
+  epicSaves?: number;
   touches?: number;
   score?: number;
   demos: number;
@@ -74,6 +85,9 @@ export interface RoomStatePayload {
   transport: NetTransportKind;
   format: MatchFormat;
   gameMode: GameModeId;
+  /** the host's map, so everyone in the match sees the same arena */
+  mapTheme?: MapLightingTheme;
+  timeOfDay?: TimeOfDay;
   phase: MatchPhase;
   hostId: string;
   yourId: string;
@@ -146,12 +160,13 @@ export type ClientControlMsg =
   | { type: 'switch_team'; team: 0 | 1 }
   | { type: 'set_format'; format: MatchFormat }
   | { type: 'set_mode'; gameMode: GameModeId }
+  | { type: 'set_map'; mapTheme: MapLightingTheme; timeOfDay?: TimeOfDay }
   | { type: 'start_match' }
   | { type: 'rematch' }
   | { type: 'return_lobby' }
   | { type: 'skip_replay' }
   | { type: 'chat'; text: string; isQuick?: boolean }
-  | { type: 'create_room'; format: MatchFormat; gameMode?: GameModeId; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
+  | { type: 'create_room'; format: MatchFormat; gameMode?: GameModeId; mapTheme?: MapLightingTheme; timeOfDay?: TimeOfDay; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
   | { type: 'join_room'; roomCode: string; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
   | { type: 'quick_match'; format: MatchFormat; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
   | { type: 'cancel_queue' }

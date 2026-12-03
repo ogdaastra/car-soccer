@@ -1,4 +1,13 @@
 import * as THREE from 'three';
+import { nativeTimeOfDay, type TimeOfDay } from './graphicsSettings';
+
+/** Sky palettes for times of day a map doesn't natively have. */
+export const TOD_SKY: Record<TimeOfDay, { zenith: number; mid: number; horizon: number; glow: number; ground: number; sun: [number, number, number]; haze: number }> = {
+  dawn: { zenith: 0x34507e, mid: 0x8f8fb8, horizon: 0xffc29e, glow: 0xffd2a0, ground: 0x5a5560, sun: [0.72, 0.1, -0.68], haze: 0xd9c4c4 },
+  day: { zenith: 0x2f6ad6, mid: 0x7ab8f2, horizon: 0xe4f1fb, glow: 0xfff4d8, ground: 0x56667a, sun: [-0.46, 0.56, -0.7], haze: 0xd5dfeb },
+  sunset: { zenith: 0x26306a, mid: 0xb4587a, horizon: 0xff9442, glow: 0xffa652, ground: 0x3d2c34, sun: [-0.74, 0.07, 0.67], haze: 0xc99a8e },
+  night: { zenith: 0x040a18, mid: 0x101d38, horizon: 0x2f4569, glow: 0xcfe0ff, ground: 0x1a2233, sun: [-0.5, 0.32, -0.8], haze: 0x1c2740 },
+};
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   ArenaBundleData,
@@ -8,7 +17,8 @@ import {
 } from '../physics/simClient';
 import { GameModeId, MapLightingTheme, RL_CONST } from '../physics/constants';
 import { SnowField } from './snowField';
-import { WinterScenery } from './winterScenery';
+import { WinterScenery, WINTER_HAZE_UNIFORM } from './winterScenery';
+import { PAD_TIME, createBeamMaterial, createOrbMaterial, createPadBaseMaterial, createRingMaterial } from './boostPadVisuals';
 import { NeonSkyline } from './neonSkyline';
 import { buildHoopsArena } from './hoopsArena';
 
@@ -960,6 +970,7 @@ export class ArenaRenderer {
   private bigRingInst!: THREE.InstancedMesh;
   private smallRingInst!: THREE.InstancedMesh;
   private haloInst!: THREE.InstancedMesh;
+  private beamInst!: THREE.InstancedMesh;
 
   // Dropshot Core 707 exact instanced tiles:
   // 114 full-hex prisms (rows 1..6) + 26 clipped Row-0 half-hex prisms + broken-hole outline rims (4 draw calls total!)
@@ -1095,6 +1106,12 @@ export class ArenaRenderer {
       this.standTierMat.color.setHex(0x22163d);
       this.steelMat.color.setHex(0x3a2a5c);
     }
+    // Snow: the stadium sits further back and is washed into the valley haze
+    const archScale = theme === 'snow' ? 1.14 : 1;
+    this.stadiumArch?.scale.set(archScale, 1, archScale);
+    this.icicles?.scale.set(archScale, 1, archScale);
+    this.bannerMats[0]?.color.setHex(theme === 'snow' ? 0x6aa3c8 : 0x0ea5e9);
+    this.bannerMats[1]?.color.setHex(theme === 'snow' ? 0xcf9a74 : 0xf97316);
     if (theme === 'snow') {
       // frozen turf shows through the tracks; frosted glass and pale winter concrete around it
       this.pitchMat.color.setHex(0x66756d);
@@ -1102,9 +1119,9 @@ export class ArenaRenderer {
       this.wallMat.opacity = 0.7;
       this.ceilingMat.color.setHex(0xf3f8ff);
       this.lipMat.color.setHex(0xe9f0f8);
-      this.concreteMat.color.setHex(0x6f7d8d);
-      this.standTierMat.color.setHex(0x8494a6);
-      this.steelMat.color.setHex(0xa9b6c5);
+      this.concreteMat.color.setHex(0x93a1b0);
+      this.standTierMat.color.setHex(0xa3b1c1);
+      this.steelMat.color.setHex(0xbfcad6);
       this.pylonGlowMat.opacity = 0.32;
       if (this.cueMat) this.cueMat.color.setHex(0xffffff);
     }
@@ -1124,6 +1141,8 @@ export class ArenaRenderer {
   }
 
   private icicles: THREE.InstancedMesh | null = null;
+  private stadiumArch: THREE.Group | null = null;
+  private bannerMats: THREE.MeshBasicMaterial[] = [];
   private readonly snowCover = { value: 0 };
   private snowCoverPatched = false;
 
@@ -1139,6 +1158,7 @@ export class ArenaRenderer {
         if (!m) continue;
         m.onBeforeCompile = (shader) => {
           shader.uniforms.uSnowCover = this.snowCover;
+          shader.uniforms.uStandHaze = WINTER_HAZE_UNIFORM;
           shader.vertexShader = shader.vertexShader
             .replace('#include <common>', '#include <common>\nvarying vec3 vSnowNW;\nvarying vec3 vSnowPW;')
             .replace(
@@ -1148,7 +1168,7 @@ export class ArenaRenderer {
           shader.fragmentShader = shader.fragmentShader
             .replace(
               '#include <common>',
-              '#include <common>\nuniform float uSnowCover;\nvarying vec3 vSnowNW;\nvarying vec3 vSnowPW;\nfloat scH(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}'
+              '#include <common>\nuniform float uSnowCover;\nuniform vec3 uStandHaze;\nvarying vec3 vSnowNW;\nvarying vec3 vSnowPW;\nfloat scH(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}'
             )
             .replace(
               '#include <color_fragment>',
@@ -1159,6 +1179,16 @@ export class ArenaRenderer {
                 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 1.0), cap * 0.92);
                 // frosty rime on the vertical faces
                 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.86, 0.93), (1.0 - cap) * 0.18);
+              }`
+            )
+            .replace(
+              '#include <dithering_fragment>',
+              `#include <dithering_fragment>
+              if (uSnowCover > 0.5) {
+                // fade the stands into the same cold air as the valley, more with height and distance
+                float hd = length(vSnowPW - cameraPosition);
+                float hz = smoothstep(1500.0, 14000.0, hd) * 0.62 + smoothstep(600.0, 2600.0, vSnowPW.y) * 0.12;
+                gl_FragColor.rgb = mix(gl_FragColor.rgb, uStandHaze, clamp(hz, 0.0, 0.7));
               }`
             );
         };
@@ -1211,7 +1241,44 @@ export class ArenaRenderer {
     this.group.add(mesh);
   }
 
+  private timeOfDay: TimeOfDay = 'day';
+
+  /** Sky light direction (sun, moon or neon glow), for light rays. */
+  public get skySunDir(): THREE.Vector3 {
+    return this.skyMat.uniforms.sunDir.value as THREE.Vector3;
+  }
+
+  /** Re-grade the sky for a time of day that isn't the map's own (dawn / sunset / night...). */
+  public setTimeOfDay(tod: TimeOfDay): void {
+    this.timeOfDay = tod;
+    this.applySkyTheme();
+  }
+
   private applySkyTheme(): void {
+    this.applyBaseSky();
+    const tod = this.timeOfDay;
+    if (tod === nativeTimeOfDay(this.currentTheme)) {
+      this.winter.setHazeColor(0xd5dfeb);
+      this.snow.setSunDirection(new THREE.Vector3(-0.42, 0.72, -0.55));
+      return;
+    }
+    const g = TOD_SKY[tod];
+    const u = this.skyMat.uniforms;
+    // keep a little of each map's own character in the sky
+    const keep = this.currentTheme === 'neon' ? 0.25 : this.currentTheme === 'snow' ? 0.18 : 0.0;
+    const mix = (key: string, hex: number) => (u[key].value as THREE.Color).lerp(new THREE.Color(hex), 1 - keep);
+    mix('zenithColor', g.zenith);
+    mix('midSkyColor', g.mid);
+    mix('horizonColor', g.horizon);
+    mix('sunGlowColor', g.glow);
+    mix('groundColor', g.ground);
+    (u.sunDir.value as THREE.Vector3).set(g.sun[0], g.sun[1], g.sun[2]).normalize();
+    u.isDay.value = tod === 'night' ? 0.0 : 1.0;
+    this.snow.setSunDirection(u.sunDir.value as THREE.Vector3);
+    this.winter.setHazeColor(g.haze);
+  }
+
+  private applyBaseSky(): void {
     const isDay = this.currentTheme === 'day';
     const u = this.skyMat.uniforms;
     if (this.currentTheme === 'snow') {
@@ -1254,6 +1321,7 @@ export class ArenaRenderer {
     if (this.crowdPoints) this.crowdPoints.visible = !fast;
     for (const h of this.pylonHalos) h.visible = !fast;
     if (this.haloInst) this.haloInst.visible = !fast;
+    if (this.beamInst) this.beamInst.visible = !fast;
     this.snow.setQuality(!fast);
     this.winter.setDetail(!fast);
     this.neonSkyline.setReflections(!fast);
@@ -1355,6 +1423,7 @@ export class ArenaRenderer {
     this.steelMat = new THREE.MeshLambertMaterial({ color: 0x8ea1b7 });
     const blueBannerMat = new THREE.MeshBasicMaterial({ color: 0x0ea5e9 });
     const orangeBannerMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+    this.bannerMats = [blueBannerMat, orangeBannerMat];
     const ledBarMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb, side: THREE.DoubleSide });
 
@@ -1564,6 +1633,7 @@ export class ArenaRenderer {
     archGroup.add(this.crowdPoints);
 
     this.soccarGroup.add(archGroup);
+    this.stadiumArch = archGroup;
   }
 
   private buildExactSoccarMeshes(geomData: ArenaGeometryData): void {
@@ -2520,40 +2590,46 @@ export class ArenaRenderer {
   }
 
   private buildBoostPads(): void {
-    const bigBaseGeo = new THREE.CylinderGeometry(64, 72, 6, 14);
-    const smallBaseGeo = new THREE.CylinderGeometry(35, 40, 4, 12);
-    const bigOrbGeo = new THREE.OctahedronGeometry(40, 1);
-    const smallOrbGeo = new THREE.CylinderGeometry(24, 29, 10, 12);
-    const bigRingGeo = new THREE.RingGeometry(48, 62, 20);
+    const bigBaseGeo = new THREE.CylinderGeometry(64, 74, 7, 40);
+    const smallBaseGeo = new THREE.CylinderGeometry(35, 41, 4.5, 28);
+    // big pads: a smooth energy core; small pads: a flattened glowing lozenge
+    const bigOrbGeo = new THREE.IcosahedronGeometry(36, 4);
+    const smallOrbGeo = new THREE.SphereGeometry(24, 24, 12);
+    smallOrbGeo.scale(1, 0.42, 1);
+    const bigRingGeo = new THREE.RingGeometry(46, 64, 64);
     bigRingGeo.rotateX(-Math.PI / 2);
-    const smallRingGeo = new THREE.RingGeometry(24, 34, 16);
+    const smallRingGeo = new THREE.RingGeometry(24, 36, 48);
     smallRingGeo.rotateX(-Math.PI / 2);
     const haloGeo = new THREE.PlaneGeometry(170, 170);
     haloGeo.rotateX(-Math.PI / 2);
+    const beamGeo = new THREE.CylinderGeometry(50, 60, 340, 24, 1, true);
+    beamGeo.translate(0, 170, 0);
 
-    const baseMat = new THREE.MeshLambertMaterial({ color: 0x2d3e52 });
-    const bigOrbMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
-    const smallOrbMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.85,
-    });
+    const baseMat = createPadBaseMaterial(64, 0xf59e0b);
+    const smallBaseMat = createPadBaseMaterial(35, 0xeab308);
+    const bigOrbMat = createOrbMaterial(0xc2620a, 0xffe58a, 0);
+    const smallOrbMat = createOrbMaterial(0xb7860b, 0xfff3b0, 1.7);
+    const ringMat = createRingMaterial(46, 64, 12);
+    const smallRingMat = createRingMaterial(24, 36, 8);
     const haloMat = new THREE.MeshBasicMaterial({
       map: createGlowSpriteTexture('rgba(255,214,80,0.85)', 'rgba(245,158,11,0.22)'),
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      opacity: 0.58,
+      opacity: 0.5,
     });
 
     this.bigBaseInst = new THREE.InstancedMesh(bigBaseGeo, baseMat, 6);
-    this.smallBaseInst = new THREE.InstancedMesh(smallBaseGeo, baseMat, 28);
+    this.smallBaseInst = new THREE.InstancedMesh(smallBaseGeo, smallBaseMat, 28);
     this.bigOrbInst = new THREE.InstancedMesh(bigOrbGeo, bigOrbMat, 6);
     this.smallOrbInst = new THREE.InstancedMesh(smallOrbGeo, smallOrbMat, 28);
     this.bigRingInst = new THREE.InstancedMesh(bigRingGeo, ringMat, 6);
-    this.smallRingInst = new THREE.InstancedMesh(smallRingGeo, ringMat, 28);
+    this.smallRingInst = new THREE.InstancedMesh(smallRingGeo, smallRingMat, 28);
+    this.beamInst = new THREE.InstancedMesh(beamGeo, createBeamMaterial(0xffc04d), 6);
+    this.beamInst.frustumCulled = false;
+    this.beamInst.renderOrder = 5;
+    this.bigBaseInst.receiveShadow = true;
+    this.smallBaseInst.receiveShadow = true;
     this.haloInst = new THREE.InstancedMesh(haloGeo, haloMat, 34);
 
     this.bigBaseInst.frustumCulled = false;
@@ -2571,7 +2647,8 @@ export class ArenaRenderer {
       this.smallOrbInst,
       this.bigRingInst,
       this.smallRingInst,
-      this.haloInst
+      this.haloInst,
+      this.beamInst
     );
     this.padActiveCache.fill(255);
   }
@@ -2584,6 +2661,7 @@ export class ArenaRenderer {
   updateBoostPads(pads: BoostPadSnapshot[], dt: number): void {
     if (this.currentMode === 'dropshot') return;
     this.pulseTime += dt;
+    PAD_TIME.value = this.pulseTime;
     const count = Math.min(pads.length, 34);
 
     if (!this.padsInitialized && count > 0) {
@@ -2617,7 +2695,13 @@ export class ArenaRenderer {
           else this.smallOrbInst.setMatrixAt(i - 6, this.dummy.matrix);
           this.haloInst.setMatrixAt(i, this.dummy.matrix);
         }
+        if (isBig) {
+          this.dummy.scale.set(0, 0, 0);
+          this.dummy.updateMatrix();
+          this.beamInst.setMatrixAt(i, this.dummy.matrix);
+        }
       }
+      this.beamInst.instanceMatrix.needsUpdate = true;
       this.bigOrbInst.instanceMatrix.needsUpdate = true;
       this.smallOrbInst.instanceMatrix.needsUpdate = true;
       this.haloInst.instanceMatrix.needsUpdate = true;
@@ -2657,6 +2741,7 @@ export class ArenaRenderer {
             this.dummy.scale.set(1, 1, 1);
             this.dummy.updateMatrix();
             this.haloInst.setMatrixAt(i, this.dummy.matrix);
+            this.beamInst.setMatrixAt(i, this.dummy.matrix);
             halosDirty = true;
           }
         } else {
@@ -2674,6 +2759,7 @@ export class ArenaRenderer {
             this.dummy.scale.set(0, 0, 0);
             this.dummy.updateMatrix();
             this.haloInst.setMatrixAt(i, this.dummy.matrix);
+            this.beamInst.setMatrixAt(i, this.dummy.matrix);
             halosDirty = true;
           }
           this.tmpRingColor.copy(this.inactiveRingColor).lerp(this.activeRingColor, progress * 0.65);
@@ -2715,7 +2801,10 @@ export class ArenaRenderer {
 
     if (bigOrbsDirty) this.bigOrbInst.instanceMatrix.needsUpdate = true;
     if (smallOrbsDirty) this.smallOrbInst.instanceMatrix.needsUpdate = true;
-    if (halosDirty) this.haloInst.instanceMatrix.needsUpdate = true;
+    if (halosDirty) {
+      this.haloInst.instanceMatrix.needsUpdate = true;
+      this.beamInst.instanceMatrix.needsUpdate = true;
+    }
     if (bigRingsDirty && this.bigRingInst.instanceColor) this.bigRingInst.instanceColor.needsUpdate = true;
     if (smallRingsDirty && this.smallRingInst.instanceColor) this.smallRingInst.instanceColor.needsUpdate = true;
   }

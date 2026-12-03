@@ -30,6 +30,8 @@ import { tickCosmeticTime } from './cosmetics/carCosmetics';
 import { HornStudio } from './ui/hornStudio';
 import { clipIdFromHorn } from './audio/hornGallery';
 import { GarageCamera } from './render/garageCamera';
+import { PostFX } from './render/postFX';
+import { detailForPreset, nativeTimeOfDay, type GraphicsDetail, type TimeOfDay } from './render/graphicsSettings';
 import { PlayMenu } from './ui/playMenu';
 import { TrainingController } from './training/trainingController';
 import { AccountPanel } from './ui/accountPanel';
@@ -84,7 +86,8 @@ async function bootstrap(): Promise<void> {
       return false;
     }
   };
-  const isSoftwareGL = detectSoftwareWebGL();
+  // DEV: rl_dbg_gpu=1 treats a software renderer as a real GPU, for screenshot checks
+  const isSoftwareGL = detectSoftwareWebGL() && !(import.meta.env.DEV && localStorage.getItem('rl_dbg_gpu') === '1');
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -130,6 +133,7 @@ async function bootstrap(): Promise<void> {
   // Single shared dynamic PointLight for boost exhaust glow & goal explosion flash
   const fxLight = new THREE.PointLight(0xff8c1a, 0, 560, 1.4);
   scene.add(fxLight);
+  let replayWasPlaying = false;
 
   const cameraController = new CameraController();
   const garageCam = new GarageCamera(renderer.domElement);
@@ -154,7 +158,9 @@ async function bootstrap(): Promise<void> {
       carBodyIndex: 0,
       carPaintIndex: 0,
       graphicsQuality: isSoftwareGL ? 'performance' : 'balanced',
+      graphicsDetail: detailForPreset(isSoftwareGL ? 'performance' : 'balanced'),
       mapTheme: 'day',
+      timeOfDay: 'day',
       gameMode: 'soccar',
       autoGoalReplay: true,
       infiniteBoost: true,
@@ -169,7 +175,17 @@ async function bootstrap(): Promise<void> {
     carBodyIndex: persisted.practice.carBodyIndex,
     carPaintIndex: persisted.practice.carPaintIndex,
     graphicsQuality: isSoftwareGL && persisted.practice.graphicsQuality === 'high' ? 'performance' : persisted.practice.graphicsQuality,
+    graphicsDetail:
+      isSoftwareGL && persisted.practice.graphicsQuality === 'high'
+        ? detailForPreset('performance')
+        : persisted.practice.graphicsDetail ?? detailForPreset(persisted.practice.graphicsQuality === 'custom' ? 'balanced' : persisted.practice.graphicsQuality),
     mapTheme: persisted.practice.mapTheme,
+    timeOfDay:
+      persisted.practice.mapTheme === 'night'
+        ? 'night'
+        : persisted.practice.mapTheme === 'day' && persisted.practice.timeOfDay === 'night'
+          ? 'day'
+          : persisted.practice.timeOfDay ?? nativeTimeOfDay(persisted.practice.mapTheme),
     gameMode: persisted.practice.gameMode,
     autoGoalReplay: persisted.practice.autoGoalReplay,
     infiniteBoost: persisted.practice.infiniteBoost,
@@ -201,6 +217,7 @@ async function bootstrap(): Promise<void> {
   const snowBodyBuf = new Float32Array(6);
   const ballRenderer = new BallRenderer(scene, activeEnvMap);
   const vfxManager = new VFXManager(scene);
+  const postFX = new PostFX();
   let loadout: Loadout = loadLoadout();
   let localTeam: 0 | 1 = 0;
   carRenderer.setLoadout(loadout, 0);
@@ -229,7 +246,7 @@ async function bootstrap(): Promise<void> {
     return l;
   };
   const pointPopups = new PointPopups(document.body);
-  let myStatBaseline: { goals: number; shots: number; saves: number; demos: number } | null = null;
+  let myStatBaseline: { goals: number; shots: number; saves: number; epicSaves: number; demos: number } | null = null;
   const fpPrevBall = { pos: [0, 0, 93] as [number, number, number], vel: [0, 0, 0] as [number, number, number] };
   /** Where (x) and when the ball crosses goal line y = goalY, ignoring bounces; null if not heading there. */
   const crossing = (pos: [number, number, number], vel: [number, number, number], goalY: number) => {
@@ -246,7 +263,8 @@ async function bootstrap(): Promise<void> {
     const before = crossing(fpPrevBall.pos, fpPrevBall.vel, -5120);
     const stillIn = crossing(pos, vel, -5120);
     if (before && before.t < 1.6 && Math.abs(before.x) < 950 && !(stillIn && stillIn.t < 2 && Math.abs(stillIn.x) < 950)) {
-      return Math.hypot(...fpPrevBall.vel) > 2500 || before.t < 0.35 ? 'epicSave' : 'save';
+      // epic = a close save: about to cross, right at the line, or a rocket
+      return before.t < 0.4 || Math.abs(fpPrevBall.pos[1]) > 4650 || Math.hypot(...fpPrevBall.vel) > 2500 ? 'epicSave' : 'save';
     }
     const after = crossing(pos, vel, 5120);
     if (after && after.t < 2.5 && Math.abs(after.x) < 1000 && inAttackBox(pos, 5120)) return 'shot';
@@ -503,7 +521,9 @@ async function bootstrap(): Promise<void> {
         carBodyIndex: labState.carBodyIndex,
         carPaintIndex: labState.carPaintIndex,
         graphicsQuality: labState.graphicsQuality,
-        mapTheme: labState.mapTheme,
+        graphicsDetail: { ...labState.graphicsDetail },
+        mapTheme: personalMap?.theme ?? labState.mapTheme,
+        timeOfDay: personalMap?.tod ?? labState.timeOfDay,
         gameMode: labState.gameMode,
         autoGoalReplay: labState.autoGoalReplay,
         infiniteBoost: labState.infiniteBoost,
@@ -533,10 +553,97 @@ async function bootstrap(): Promise<void> {
     ballRenderer.setEnvMap(activeEnvMap);
   };
 
+  /** Light the map for a time of day it doesn't natively have (the sky is re-graded by the arena). */
+  const TOD_LIGHT: Record<TimeOfDay, { hemi: number; hemiGround: number; hemiI: number; sun: number; sunI: number; fog: number; bg: number; exposure: number; rays: number }> = {
+    dawn: { hemi: 0xb0bfe0, hemiGround: 0x4d4a48, hemiI: 1.05, sun: 0xffc49a, sunI: 1.4, fog: 0xd9c2bd, bg: 0xc7b3c0, exposure: 1.02, rays: 0xffc79a },
+    day: { hemi: 0xbfd6ff, hemiGround: 0x4a4560, hemiI: 1.25, sun: 0xfff1e0, sunI: 1.75, fog: 0xcdd7ee, bg: 0x9cc6f0, exposure: 1.0, rays: 0xfff3dc },
+    sunset: { hemi: 0xd49a90, hemiGround: 0x3a2c34, hemiI: 1.0, sun: 0xff944c, sunI: 1.55, fog: 0xd9906f, bg: 0xcf8a74, exposure: 1.04, rays: 0xffa25a },
+    night: { hemi: 0x5f7aa8, hemiGround: 0x1a2233, hemiI: 0.85, sun: 0xbcd2ff, sunI: 1.1, fog: 0x1a2640, bg: 0x0b1426, exposure: 1.12, rays: 0x9fbcff },
+  };
+  const applyTimeOfDayGrade = () => {
+    const theme = labState.mapTheme;
+    const tod = labState.timeOfDay;
+    arenaRenderer.setTimeOfDay(tod);
+    const sky = arenaRenderer.skySunDir;
+    postFX.lightDir.copy(sky).normalize();
+    const native = tod === nativeTimeOfDay(theme);
+    const g = TOD_LIGHT[tod];
+    postFX.rayColor.setHex(native ? (theme === 'neon' ? 0xc79bff : theme === 'night' ? 0x9fc2ff : 0xfff1d6) : g.rays);
+    postFX.rayStrength = tod === 'night' ? 0.32 : tod === 'day' ? 0.42 : 0.6;
+    postFX.bloomThreshold = tod === 'night' ? 0.75 : 0.95;
+    postFX.bloomStrength = tod === 'night' ? 0.55 : 0.38;
+    vfxManager.spotlights.setStrength(tod === 'night' ? 0.85 : tod === 'day' ? 1.7 : 1.25);
+    if (native) return;
+    // snow throws coloured light everywhere, so its tints are kept gentler
+    const soft = theme === 'snow' ? (tod === 'night' ? 0.0 : 0.45) : 0;
+    const white = new THREE.Color(1, 1, 1);
+    hemiLight.color.setHex(g.hemi).lerp(white, soft);
+    hemiLight.groundColor.setHex(g.hemiGround);
+    hemiLight.intensity = g.hemiI * (theme === 'snow' ? (tod === 'night' ? 0.55 : 0.85) : 1);
+    sunLight.color.setHex(g.sun).lerp(white, soft);
+    sunLight.intensity = g.sunI * (theme === 'snow' ? (tod === 'night' ? 0.6 : 0.8) : 1);
+    if (tod !== 'night') sunLight.position.copy(sky).multiplyScalar(5200).setY(Math.max(1600, sky.y * 5200));
+    if (scene.fog) scene.fog.color.setHex(g.fog);
+    scene.background = new THREE.Color(g.bg);
+    renderer.toneMappingExposure = g.exposure;
+  };
+
+  const applyTextureQuality = () => {
+    const level = labState.graphicsDetail.textures;
+    const max = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+    const aniso = level === 'low' ? 1 : level === 'medium' ? Math.min(4, max) : max;
+    const seen = new Set<THREE.Texture>();
+    const visit = (t: unknown) => {
+      if (!(t instanceof THREE.Texture) || seen.has(t) || t instanceof THREE.DataTexture || (t as THREE.Texture & { isRenderTargetTexture?: boolean }).isRenderTargetTexture) return;
+      seen.add(t);
+      if (t.anisotropy !== aniso) {
+        t.anisotropy = aniso;
+        t.needsUpdate = true;
+      }
+    };
+    scene.traverse((obj) => {
+      const mats = (obj as THREE.Mesh).material;
+      if (!mats) return;
+      for (const m of Array.isArray(mats) ? mats : [mats]) {
+        const rec = m as unknown as Record<string, unknown>;
+        for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'bumpMap', 'alphaMap']) visit(rec[k]);
+        const uniforms = (m as THREE.ShaderMaterial).uniforms;
+        if (uniforms) for (const u of Object.values(uniforms)) visit(u?.value);
+      }
+    });
+  };
+
+  /** While a room's host map is shown, the player's own map waits here to be restored. */
+  let personalMap: { theme: MapLightingTheme; tod: TimeOfDay } | null = null;
+  let applyingRoomMap = false;
+  const showRoomMap = (theme: MapLightingTheme | undefined, tod: TimeOfDay | undefined) => {
+    if (!theme) return;
+    const t = tod ?? nativeTimeOfDay(theme);
+    if (theme === labState.mapTheme && t === labState.timeOfDay) return;
+    const saved = personalMap ?? { theme: labState.mapTheme, tod: labState.timeOfDay };
+    applyingRoomMap = true;
+    labState.timeOfDay = t;
+    applyMapTheme(theme, false);
+    applyingRoomMap = false;
+    personalMap = saved;
+    drawer?.syncTimeOfDay(t);
+  };
+  const restorePersonalMap = () => {
+    if (!personalMap) return;
+    const p = personalMap;
+    applyingRoomMap = true;
+    labState.timeOfDay = p.tod;
+    applyMapTheme(p.theme, false);
+    applyingRoomMap = false;
+    personalMap = null;
+    drawer?.syncTimeOfDay(p.tod);
+  };
+
   const applyMapTheme = (theme: MapLightingTheme, persist = true) => {
     labState.mapTheme = theme;
     const isDay = theme === 'day';
     arenaRenderer.setTheme(theme);
+    vfxManager.spotlights.setRimScale(theme === 'snow' ? 1.14 : 1);
     // the winter valley's mountains sit up to ~25k uu out: see them from anywhere on the pitch
     camera.far = theme === 'snow' ? 42000 : 24000;
     camera.updateProjectionMatrix();
@@ -584,41 +691,54 @@ async function bootstrap(): Promise<void> {
       renderer.toneMappingExposure = 1.14;
     }
 
-    syncEnvMaps(labState.graphicsQuality !== 'performance');
+    applyTimeOfDayGrade();
+    // our own choice (not a room's) is what we share when hosting
+    if (!applyingRoomMap) {
+      personalMap = null;
+      online?.setLocalMap(theme, labState.timeOfDay);
+    }
+    syncEnvMaps(labState.graphicsDetail.reflections !== 'off');
+    applyTextureQuality();
     if (hud) hud.syncThemeButton(theme);
     if (drawer) drawer.syncMapTheme(theme);
     if (persist) persistNow();
   };
 
   const applyGraphicsQuality = (quality: LabState['graphicsQuality']) => {
+    labState.graphicsQuality = quality;
+    if (quality !== 'custom') labState.graphicsDetail = detailForPreset(quality);
+    drawer?.syncGraphics(labState.graphicsQuality, labState.graphicsDetail);
+    applyGraphicsDetail();
+  };
+
+  const applyGraphicsDetail = () => {
+    const quality = labState.graphicsQuality;
+    const d = labState.graphicsDetail;
     const dpr = window.devicePixelRatio || 1;
-    let targetPr = 1.0;
-    let useShadows = false;
-    let useEnv = true;
     const isFast = quality === 'performance';
+    const targetPr = quality === 'performance' ? (isSoftwareGL ? 0.72 : 1.0) : quality === 'high' ? Math.min(dpr, 1.75) : Math.min(dpr, 1.25);
 
-    if (quality === 'performance') {
-      targetPr = isSoftwareGL ? 0.72 : 1.0;
-      useShadows = false;
-      useEnv = false;
-    } else if (quality === 'balanced') {
-      targetPr = Math.min(dpr, 1.25);
-      useShadows = false;
-      useEnv = true;
-    } else {
-      targetPr = Math.min(dpr, 1.75);
-      useShadows = true;
-      useEnv = true;
-    }
-
-    const shadowsChanged = renderer.shadowMap.enabled !== useShadows;
+    const useShadows = d.shadows !== 'off' && !isSoftwareGL;
+    const shadowType = d.shadows === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const shadowSize = d.shadows === 'high' ? 2048 : 1024;
+    const shadowsChanged = renderer.shadowMap.enabled !== useShadows || (useShadows && renderer.shadowMap.type !== shadowType);
     setRenderScale(targetPr);
     renderer.shadowMap.enabled = useShadows;
+    renderer.shadowMap.type = shadowType;
+    if (sunLight.shadow.mapSize.x !== shadowSize) {
+      sunLight.shadow.mapSize.set(shadowSize, shadowSize);
+      sunLight.shadow.map?.dispose();
+      sunLight.shadow.map = null;
+    }
     sunLight.castShadow = useShadows;
     renderer.shadowMap.needsUpdate = useShadows;
+
     arenaRenderer.setPerformanceMode(isFast);
+    arenaRenderer.neonSkyline.setReflections(d.reflections === 'high');
     vfxManager.celWave.setQuality(!isFast);
-    syncEnvMaps(useEnv);
+    syncEnvMaps(d.reflections !== 'off');
+    applyTextureQuality();
+    postFX.configure(isSoftwareGL ? 'off' : d.bloom, isSoftwareGL ? 'off' : d.rays, !isFast && quality !== 'balanced');
     if (shadowsChanged) {
       scene.traverse((obj) => {
         const mat = (obj as THREE.Mesh).material;
@@ -955,8 +1075,12 @@ async function bootstrap(): Promise<void> {
     onToggleBallCam: () => cameraController.toggleBallCam(),
     onToggleInfiniteBoost: () => setInfiniteBoostMode(!labState.infiniteBoost),
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
-    onToggleTheme: () =>
-      applyMapTheme(labState.mapTheme === 'day' ? 'night' : labState.mapTheme === 'night' ? 'neon' : labState.mapTheme === 'neon' ? 'snow' : 'day'),
+    onToggleTheme: () => {
+      const next: MapLightingTheme = labState.mapTheme === 'day' ? 'night' : labState.mapTheme === 'night' ? 'neon' : labState.mapTheme === 'neon' ? 'snow' : 'day';
+      labState.timeOfDay = nativeTimeOfDay(next);
+      applyMapTheme(next);
+      drawer?.syncTimeOfDay(labState.timeOfDay);
+    },
     onOpenReplayTheater: openReplayTheater,
     onToggleDrawer: toggleDrawer,
     onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
@@ -996,6 +1120,9 @@ async function bootstrap(): Promise<void> {
   online = new OnlineManager(sim, {
     onRoomState: (state) => {
       onlineModal.setRoomState(state);
+      // everyone in a room plays on the host's map; ours comes back when we leave
+      if (state && state.hostId !== state.yourId) showRoomMap(state.mapTheme, state.timeOfDay);
+      else if (!state) restorePersonalMap();
       if (state) {
         const roomMode: GameModeId = state.gameMode ?? 'soccar';
         if (state.phase !== 'lobby') {
@@ -1009,10 +1136,13 @@ async function bootstrap(): Promise<void> {
         if (myP) {
           localTeam = myP.team;
           // +points popups from our own stat changes (bots & online)
-          const now = { goals: myP.goals, shots: myP.shots ?? 0, saves: myP.saves ?? 0, demos: myP.demos };
+          const now = { goals: myP.goals, shots: myP.shots ?? 0, saves: myP.saves ?? 0, epicSaves: myP.epicSaves ?? 0, demos: myP.demos };
           if (myStatBaseline && now.goals + now.shots + now.saves + now.demos >= myStatBaseline.goals + myStatBaseline.shots + myStatBaseline.saves + myStatBaseline.demos) {
             if (now.goals > myStatBaseline.goals) pointPopups.show('goal');
-            if (now.saves > myStatBaseline.saves) pointPopups.show('save');
+            if (now.epicSaves > myStatBaseline.epicSaves) {
+              pointPopups.show('epicSave');
+              playEpicSaveHorn();
+            } else if (now.saves > myStatBaseline.saves) pointPopups.show('save');
             if (now.shots > myStatBaseline.shots) pointPopups.show('shot');
             if (now.demos > myStatBaseline.demos) pointPopups.show('demo');
           }
@@ -1153,6 +1283,11 @@ async function bootstrap(): Promise<void> {
     }
     const hv = GOAL_HORNS[goalHorn]?.voice ?? 'stadium';
     sound.playGoalHorn(hv === 'custom' && !mine ? 'stadium' : hv);
+  };
+  /** An epic save gets a very faint few seconds of your own goal horn. */
+  const playEpicSaveHorn = () => {
+    if (!labState.soundEnabled) return;
+    sound.playFaint(() => playHorn(garage?.getLoadout().goalHorn ?? loadout.goalHorn, true), 0.09, 3.0);
   };
   let accountAvailable = false;
   let signedIn = false;
@@ -1335,7 +1470,20 @@ async function bootstrap(): Promise<void> {
       applyGraphicsQuality(q);
       persistNow();
     },
+    onGraphicsDetailChange: (detail: GraphicsDetail) => {
+      labState.graphicsQuality = 'custom';
+      labState.graphicsDetail = { ...detail };
+      applyGraphicsDetail();
+      persistNow();
+    },
     onMapThemeChange: (theme) => applyMapTheme(theme),
+    onTimeOfDayChange: (tod: TimeOfDay) => {
+      labState.timeOfDay = tod;
+      // DFH has separate day and night stadium looks
+      if (labState.mapTheme === 'day' && tod === 'night') applyMapTheme('night');
+      else if (labState.mapTheme === 'night' && tod !== 'night') applyMapTheme('day');
+      else applyMapTheme(labState.mapTheme);
+    },
     onGameModeChange: (mode) => applyGameMode(mode),
     onAutoGoalReplayChange: (val) => {
       labState.autoGoalReplay = val;
@@ -1827,6 +1975,7 @@ async function bootstrap(): Promise<void> {
       if (st.lastBallHitTick > lastHitTickSeen && !isOnlineMatch) {
         const ev = classifyFreePlayTouch(st.ballPosRL, st.ballVelRL);
         if (ev) pointPopups.show(ev);
+        if (ev === 'epicSave') playEpicSaveHorn();
       }
       if (st.lastBallHitTick > lastHitTickSeen) {
         lastHitTickSeen = st.lastBallHitTick;
@@ -2023,6 +2172,14 @@ async function bootstrap(): Promise<void> {
     const tRen0 = performance.now();
     const clk = online.getLatestMatchClock();
 
+    // Wipe the live goal explosion the moment a replay starts (it replays when the
+    // ball crosses the line again) and wipe the replay's one the moment it ends.
+    if (replayManager.isPlaying !== replayWasPlaying) {
+      replayWasPlaying = replayManager.isPlaying;
+      vfxManager.clearGoalEffects();
+      fxLight.intensity = 0;
+    }
+
     if (replayManager.isPlaying) {
       const repSt = replayManager.replaySnapshot;
       const repDt = replayManager.paused ? 0 : rawDt * replayManager.speed;
@@ -2058,6 +2215,7 @@ async function bootstrap(): Promise<void> {
       }
 
       ballRenderer.update(repSt, repDt);
+      arenaRenderer.updateGoalFields(ballRenderer.ballMesh.position, repDt);
       if (repSt.gameMode === 'dropshot') {
         arenaRenderer.updateDropshotTiles(repSt.dropshotTiles);
       } else {
@@ -2249,7 +2407,14 @@ async function bootstrap(): Promise<void> {
     // Neon City puddles mirror the live scene (high graphics)
     arenaRenderer.neonSkyline.renderReflection(renderer, scene, camera);
     // Shape Storm toon wave renders the frame through its post-process; otherwise draw directly
-    if (!vfxManager.celWave.render(renderer, scene, camera)) renderer.render(scene, camera);
+    const postTarget = postFX.begin(renderer);
+    const celActive = vfxManager.celWave.render(renderer, scene, camera, postTarget);
+    if (!celActive) {
+      renderer.setRenderTarget(postTarget);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+    }
+    if (postTarget) postFX.finish(renderer, camera, !celActive);
     perfStats.calls = renderer.info.render.calls;
     perfStats.triangles = renderer.info.render.triangles;
     perfStats.fps = smoothFps;

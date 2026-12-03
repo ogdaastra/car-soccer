@@ -2905,3 +2905,21 @@ kbd {
   cursor: pointer;
 }
 .hs-icon:hover { border-color: var(--border-strong); }
+
+/* Per-effect graphics options */
+.gfx-detail {
+  margin-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+.gfx-row {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.gfx-row .seg-btn {
+  padding: 6px 4px;
+}

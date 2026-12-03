@@ -1,7 +1,8 @@
 // Authoritative Rocket League Match State Machine (1v1, 2v2, 3v3 · Soccar / Heatseeker / Dropshot)
 // Runs on the P2P Host browser against RocketSimClient (120Hz WASM) and mirrors the Dedicated Server rules 1:1.
 
-import { BOSS_BODY_INDEX, GameModeId } from '../physics/constants';
+import { BOSS_BODY_INDEX, GameModeId, MapLightingTheme } from '../physics/constants';
+import type { TimeOfDay } from '../render/graphicsSettings';
 import { CarControlsInput, RocketSimClient } from '../physics/simClient';
 import {
   ChatMessagePayload,
@@ -71,6 +72,16 @@ export class MatchHostEngine {
   public transport: NetTransportKind;
   public format: MatchFormat = '1v1';
   public gameMode: GameModeId = 'soccar';
+  public mapTheme: MapLightingTheme | undefined;
+  public timeOfDay: TimeOfDay | undefined;
+
+  /** The host's map and time of day, shared with everyone in the room. */
+  setMap(theme: MapLightingTheme, tod: TimeOfDay): void {
+    if (this.mapTheme === theme && this.timeOfDay === tod) return;
+    this.mapTheme = theme;
+    this.timeOfDay = tod;
+    this.cb.onRoomStateChanged();
+  }
   public phase: MatchPhase = 'lobby';
   public hostId: string;
   public players: ManagedPlayer[] = [];
@@ -460,14 +471,17 @@ export class MatchHostEngine {
           if (after && inBox && after.t < 2.5 && Math.abs(after.x) < 1000 && this.statReady(p.id, 'shot')) {
             p.shots = (p.shots ?? 0) + 1;
             statsChanged = true;
-            p.score = (p.score ?? 0) + 20;
+            p.score = (p.score ?? 0) + 10;
           }
           const before = MatchHostEngine.crossing(this.prevBallPos, this.prevBallVel, ownGoalY);
           const stillIn = MatchHostEngine.crossing(st.ballPosRL, st.ballVelRL, ownGoalY);
           if (before && before.t < 1.6 && Math.abs(before.x) < 950 && !(stillIn && stillIn.t < 2 && Math.abs(stillIn.x) < 950) && this.statReady(p.id, 'save')) {
             p.saves = (p.saves ?? 0) + 1;
             statsChanged = true;
-            p.score = (p.score ?? 0) + 50;
+            // epic save: a close one - the ball was about to cross, or already right at the line
+            const epic = before.t < 0.4 || Math.abs(this.prevBallPos[1]) > 4650 || Math.hypot(...this.prevBallVel) > 2500;
+            if (epic) p.epicSaves = (p.epicSaves ?? 0) + 1;
+            p.score = (p.score ?? 0) + (epic ? 75 : 50);
           }
         }
       }
@@ -667,6 +681,8 @@ export class MatchHostEngine {
       transport: this.transport,
       format: this.format,
       gameMode: this.gameMode,
+      mapTheme: this.mapTheme,
+      timeOfDay: this.timeOfDay,
       phase: this.phase,
       hostId: this.hostId,
       yourId: viewerId,
@@ -682,6 +698,7 @@ export class MatchHostEngine {
         cosmetics: p.cosmetics,
         shots: p.shots ?? 0,
         saves: p.saves ?? 0,
+        epicSaves: p.epicSaves ?? 0,
         touches: p.touches ?? 0,
         score: p.score ?? 0,
         isHost: p.id === this.hostId,
