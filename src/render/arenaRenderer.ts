@@ -211,6 +211,127 @@ function drawTarmacBase(ctx: CanvasRenderingContext2D, w: number, h: number): vo
       ctx.stroke();
     }
   }
+  drawTarmacTeamPaint(ctx, w, h, rnd);
+}
+
+/**
+ * Neon City street dressing (original layout): each half washed in its team colour with big worn
+ * painted zones, chevrons and lane stripes; zebra crossings and dashed lane lines; and wet puddles
+ * that catch the neon skyline. Texture y = 0 is the orange end, y = h the blue end.
+ */
+function drawTarmacTeamPaint(ctx: CanvasRenderingContext2D, w: number, h: number, rnd: () => number): void {
+  const ORANGE = '255, 112, 24';
+  const BLUE = '24, 132, 255';
+  // 1. Strong team tint over each half, fading toward midfield
+  const tint = (rgb: string, y0: number, y1: number) => {
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, `rgba(${rgb}, 0.42)`);
+    g.addColorStop(0.7, `rgba(${rgb}, 0.16)`);
+    g.addColorStop(1, `rgba(${rgb}, 0.03)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, Math.min(y0, y1), w, Math.abs(y1 - y0));
+  };
+  tint(ORANGE, 0, h * 0.5);
+  tint(BLUE, h, h * 0.5);
+
+  // Worn paint: draw a shape, then knock random chips out of it so the asphalt shows through
+  const wornFill = (rgb: string, alpha: number, path: () => void) => {
+    ctx.save();
+    path();
+    ctx.clip();
+    ctx.fillStyle = `rgba(${rgb}, ${alpha})`;
+    ctx.fillRect(0, 0, w, h);
+    // Chip the paint: overpaint small flecks with the asphalt tone so it looks worn
+    for (let i = 0; i < 900; i++) {
+      ctx.fillStyle = `rgba(32, 33, 38, ${0.5 + rnd() * 0.5})`;
+      const r = 1 + rnd() * 6;
+      ctx.beginPath();
+      ctx.arc(rnd() * w, rnd() * h, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  for (const [rgb, end] of [[ORANGE, 0], [BLUE, 1]] as Array<[string, number]>) {
+    const dir = end === 0 ? 1 : -1; // +1: moving down from the orange end
+    const yEnd = end === 0 ? 0 : h;
+    // Big painted apron in front of the goal (trapezoid)
+    wornFill(rgb, 0.85, () => {
+      ctx.beginPath();
+      ctx.moveTo(w * 0.22, yEnd);
+      ctx.lineTo(w * 0.78, yEnd);
+      ctx.lineTo(w * 0.66, yEnd + dir * h * 0.13);
+      ctx.lineTo(w * 0.34, yEnd + dir * h * 0.13);
+      ctx.closePath();
+    });
+    // Two long side lane bands
+    for (const x0 of [0.08, 0.86]) {
+      wornFill(rgb, 0.7, () => {
+        ctx.beginPath();
+        ctx.rect(w * x0, yEnd + dir * h * 0.05, w * 0.06, dir * h * 0.36);
+      });
+    }
+    // Chevron arrows pointing at the opponent's goal
+    for (let k = 0; k < 3; k++) {
+      const cy = yEnd + dir * h * (0.2 + k * 0.07);
+      wornFill(rgb, 0.8, () => {
+        ctx.beginPath();
+        ctx.moveTo(w * 0.42, cy);
+        ctx.lineTo(w * 0.5, cy + dir * h * 0.035);
+        ctx.lineTo(w * 0.58, cy);
+        ctx.lineTo(w * 0.58, cy + dir * h * 0.018);
+        ctx.lineTo(w * 0.5, cy + dir * h * 0.053);
+        ctx.lineTo(w * 0.42, cy + dir * h * 0.018);
+        ctx.closePath();
+      });
+    }
+    // Corner hatch blocks
+    for (const xs of [0.02, 0.8]) {
+      wornFill(rgb, 0.55, () => {
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) ctx.rect(w * (xs + i * 0.03), yEnd + dir * h * 0.02, w * 0.015, dir * h * 0.08);
+      });
+    }
+  }
+
+  // 2. Street markings: zebra crossings either side of midfield, dashed lane lines lengthwise
+  ctx.fillStyle = 'rgba(235, 238, 245, 0.55)';
+  for (const yc of [h * 0.4, h * 0.6]) {
+    for (let x = w * 0.18; x < w * 0.82; x += w * 0.05) ctx.fillRect(x, yc - h * 0.012, w * 0.026, h * 0.024);
+  }
+  ctx.fillStyle = 'rgba(235, 238, 245, 0.4)';
+  for (const xl of [w * 0.3, w * 0.7]) {
+    for (let y = h * 0.06; y < h * 0.94; y += h * 0.04) {
+      if (Math.abs(y - h * 0.5) < h * 0.13) continue;
+      ctx.fillRect(xl - 2, y, 4, h * 0.02);
+    }
+  }
+
+  // 3. Wet puddles reflecting the neon city (soft additive smears)
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.filter = 'blur(10px)';
+  const neon = ['255, 47, 168', '34, 227, 255', '168, 85, 247', '255, 140, 40', '60, 140, 255'];
+  for (let i = 0; i < 38; i++) {
+    const x = rnd() * w;
+    const y = rnd() * h;
+    const rx = 20 + rnd() * 70;
+    const ry = rx * (0.35 + rnd() * 0.5);
+    // Puddles near each end mostly pick up that team's colour
+    const c = y < h * 0.3 ? (rnd() < 0.6 ? neon[3] : neon[0]) : y > h * 0.7 ? (rnd() < 0.6 ? neon[4] : neon[1]) : neon[Math.floor(rnd() * neon.length)];
+    ctx.fillStyle = `rgba(${c}, ${0.08 + rnd() * 0.14})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  // Dark wet sheen inside puddles
+  for (let i = 0; i < 26; i++) {
+    ctx.fillStyle = `rgba(4, 6, 12, ${0.12 + rnd() * 0.12})`;
+    ctx.beginPath();
+    ctx.ellipse(rnd() * w, rnd() * h, 15 + rnd() * 50, 8 + rnd() * 25, rnd() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function createPitchTexture(surface: 'turf' | 'tarmac' = 'turf'): THREE.CanvasTexture {
