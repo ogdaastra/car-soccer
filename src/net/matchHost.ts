@@ -162,7 +162,8 @@ export class MatchHostEngine {
       this.players[0].isHost = true;
     }
 
-    if (this.phase === 'goal_replay' && this.replaySkipVotes.size >= this.players.length) {
+    const humansLeft = this.players.filter((p) => !p.id.startsWith('bot-'));
+    if (this.phase === 'goal_replay' && humansLeft.every((p) => this.replaySkipVotes.has(p.id))) {
       this.finishGoalReplay();
       return;
     }
@@ -244,7 +245,10 @@ export class MatchHostEngine {
     if (this.phase !== 'goal_replay') return;
     if (!this.players.some((p) => p.id === playerId)) return;
     this.replaySkipVotes.add(playerId);
-    if (this.replaySkipVotes.size >= this.players.length) {
+    // Bots (offline matches) always agree to skip, so only human votes are needed
+    const humans = this.players.filter((p) => !p.id.startsWith('bot-'));
+    const humanVotes = humans.filter((p) => this.replaySkipVotes.has(p.id)).length;
+    if (humanVotes >= humans.length) {
       this.finishGoalReplay();
     } else {
       this.cb.onRoomStateChanged();

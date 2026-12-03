@@ -181,7 +181,25 @@ export class SoundEngine {
   // Engine audio (selectable voice), tyre squeal, crowd reactions & goal horns — all synthesized.
   // ------------------------------------------------------------------------------------------
   private engineVoice: EngineVoice = 'v8';
-  private engineNodes: { oscs: OscillatorNode[]; gain: GainNode; filter: BiquadFilterNode | null; noise: AudioBufferSourceNode | null; whistle: OscillatorNode | null; whistleGain: GainNode | null } | null = null;
+  private engineNodes: {
+    main: OscillatorNode;
+    sub: OscillatorNode;
+    shaper: WaveShaperNode;
+    filter: BiquadFilterNode;
+    gain: GainNode;
+    intake: AudioBufferSourceNode;
+    intakeFilter: BiquadFilterNode;
+    intakeGain: GainNode;
+    whine: OscillatorNode | null;
+    whineGain: GainNode | null;
+  } | null = null;
+  private roadGain: GainNode | null = null;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private rpm = 900;
+  private gear = 1;
+  private lastThrottle = 0;
+  private lastPopAt = 0;
   private squealGain: GainNode | null = null;
   private squealFilter: BiquadFilterNode | null = null;
   private crowdBed: GainNode | null = null;
@@ -213,128 +231,226 @@ export class SoundEngine {
 
   private teardownEngine(): void {
     const n = this.engineNodes;
-    if (!n) return;
-    const stopAt = (this.ctx?.currentTime ?? 0) + 0.05;
-    n.gain.gain.setTargetAtTime(0.0001, this.ctx?.currentTime ?? 0, 0.02);
-    for (const o of n.oscs) o.stop(stopAt);
-    n.noise?.stop(stopAt);
-    n.whistle?.stop(stopAt);
+    if (!n || !this.ctx) {
+      this.engineNodes = null;
+      return;
+    }
+    const now = this.ctx.currentTime;
+    n.gain.gain.setTargetAtTime(0.0001, now, 0.02);
+    n.intakeGain.gain.setTargetAtTime(0.0001, now, 0.02);
+    for (const node of [n.main, n.sub, n.intake, n.whine]) node?.stop(now + 0.1);
     this.engineNodes = null;
   }
 
+  /** Per-voice character: cylinders (firing pulses per rev), redline, filter brightness, drive. */
+  private voiceSpec() {
+    switch (this.engineVoice) {
+      case 'turbo': return { pulsesPerRev: 2, idle: 950, redline: 7800, bright: 1.25, drive: 3.2, mainWave: 'sawtooth' as OscillatorType, subWave: 'square' as OscillatorType };
+      case 'buzz': return { pulsesPerRev: 1, idle: 1800, redline: 11000, bright: 1.6, drive: 4.5, mainWave: 'square' as OscillatorType, subWave: 'sawtooth' as OscillatorType };
+      case 'jet': return { pulsesPerRev: 3, idle: 2500, redline: 9500, bright: 1.0, drive: 1.5, mainWave: 'triangle' as OscillatorType, subWave: 'sine' as OscillatorType };
+      case 'electric': return { pulsesPerRev: 6, idle: 0, redline: 14000, bright: 1.4, drive: 1.1, mainWave: 'sine' as OscillatorType, subWave: 'triangle' as OscillatorType };
+      case 'v8':
+      default: return { pulsesPerRev: 4, idle: 800, redline: 7000, bright: 0.9, drive: 2.6, mainWave: 'sawtooth' as OscillatorType, subWave: 'square' as OscillatorType };
+    }
+  }
+
   private buildEngine(ctx: AudioContext): void {
+    const spec = this.voiceSpec();
     const gain = ctx.createGain();
     gain.gain.value = 0.0001;
     gain.connect(ctx.destination);
-    const oscs: OscillatorNode[] = [];
-    let filter: BiquadFilterNode | null = null;
-    let noise: AudioBufferSourceNode | null = null;
-    let whistle: OscillatorNode | null = null;
-    let whistleGain: GainNode | null = null;
-    const osc = (type: OscillatorType, freq: number) => {
-      const o = ctx.createOscillator();
-      o.type = type;
-      o.frequency.value = freq;
-      oscs.push(o);
-      return o;
-    };
-    switch (this.engineVoice) {
-      case 'v8': {
-        filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.value = 380;
-        filter.Q.value = 2.5;
-        osc('sawtooth', 40).connect(filter);
-        osc('sawtooth', 20).connect(filter);
-        osc('square', 60).connect(filter);
-        filter.connect(gain);
-        break;
-      }
-      case 'turbo': {
-        filter = ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.value = 600;
-        filter.Q.value = 1.2;
-        osc('square', 60).connect(filter);
-        osc('sawtooth', 121).connect(filter);
-        filter.connect(gain);
-        whistle = ctx.createOscillator();
-        whistle.type = 'sine';
-        whistle.frequency.value = 1800;
-        whistleGain = ctx.createGain();
-        whistleGain.gain.value = 0;
-        whistle.connect(whistleGain).connect(gain);
-        break;
-      }
-      case 'electric': {
-        filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.value = 2400;
-        osc('sine', 200).connect(filter);
-        osc('triangle', 401).connect(filter);
-        filter.connect(gain);
-        break;
-      }
-      case 'buzz': {
-        filter = ctx.createBiquadFilter();
-        filter.type = 'highpass';
-        filter.frequency.value = 180;
-        osc('square', 80).connect(filter);
-        osc('sawtooth', 161).connect(filter);
-        filter.connect(gain);
-        break;
-      }
-      case 'jet': {
-        filter = ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.value = 500;
-        filter.Q.value = 0.7;
-        noise = this.loopNoise(ctx);
-        noise.connect(filter);
-        osc('sine', 300).connect(filter);
-        filter.connect(gain);
-        break;
-      }
-      default:
-        return;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.Q.value = 1.4;
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(2048);
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / (curve.length - 1)) * 2 - 1;
+      curve[i] = Math.tanh(x * spec.drive) / Math.tanh(spec.drive);
     }
-    for (const o of oscs) o.start();
-    noise?.start();
-    whistle?.start();
-    this.engineNodes = { oscs, gain, filter, noise, whistle, whistleGain };
+    shaper.curve = curve;
+    shaper.oversample = '2x';
+    const main = ctx.createOscillator();
+    main.type = spec.mainWave;
+    const sub = ctx.createOscillator();
+    sub.type = spec.subWave;
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.55;
+    main.connect(shaper);
+    sub.connect(subGain).connect(shaper);
+    shaper.connect(filter).connect(gain);
+    // Intake / exhaust breath: noise band-passed around the firing frequency
+    const intake = this.loopNoise(ctx);
+    const intakeFilter = ctx.createBiquadFilter();
+    intakeFilter.type = 'bandpass';
+    intakeFilter.Q.value = 2.2;
+    const intakeGain = ctx.createGain();
+    intakeGain.gain.value = 0.0001;
+    intake.connect(intakeFilter).connect(intakeGain).connect(ctx.destination);
+    let whine: OscillatorNode | null = null;
+    let whineGain: GainNode | null = null;
+    if (this.engineVoice === 'turbo' || this.engineVoice === 'electric' || this.engineVoice === 'jet') {
+      whine = ctx.createOscillator();
+      whine.type = 'sine';
+      whineGain = ctx.createGain();
+      whineGain.gain.value = 0;
+      whine.connect(whineGain).connect(ctx.destination);
+      whine.start();
+    }
+    main.start();
+    sub.start();
+    intake.start();
+    this.engineNodes = { main, sub, shaper, filter, gain, intake, intakeFilter, intakeGain, whine, whineGain };
+  }
+
+  private ensureRoadWind(ctx: AudioContext): void {
+    if (this.roadGain) return;
+    // Tyre roar on the surface: low rumble
+    const road = this.loopNoise(ctx);
+    const roadF = ctx.createBiquadFilter();
+    roadF.type = 'lowpass';
+    roadF.frequency.value = 320;
+    const roadG = ctx.createGain();
+    roadG.gain.value = 0.0001;
+    road.connect(roadF).connect(roadG).connect(ctx.destination);
+    road.start();
+    // Wind rush at speed
+    const wind = this.loopNoise(ctx);
+    const windF = ctx.createBiquadFilter();
+    windF.type = 'bandpass';
+    windF.frequency.value = 900;
+    windF.Q.value = 0.5;
+    const windG = ctx.createGain();
+    windG.gain.value = 0.0001;
+    wind.connect(windF).connect(windG).connect(ctx.destination);
+    wind.start();
+    this.roadGain = roadG;
+    this.windGain = windG;
+    this.windFilter = windF;
+  }
+
+  /** Gear for a given ground speed (UU/s); the car tops out around 2300 UU/s. */
+  private static gearFor(speed: number): { gear: number; lo: number; hi: number } {
+    const shifts = [0, 520, 950, 1380, 1820, 2400];
+    for (let g = 1; g < shifts.length; g++) {
+      if (speed < shifts[g] || g === shifts.length - 1) return { gear: g, lo: shifts[g - 1], hi: shifts[g] };
+    }
+    return { gear: 5, lo: 1820, hi: 2400 };
   }
 
   /** Call every frame with the local car's state. */
-  updateEngine(speedUU: number, throttle: number, active: boolean): void {
-    if (!this.enabled || this.engineVoice === 'silent' || !active) {
-      if (this.engineNodes && this.ctx) this.engineNodes.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08);
-      return;
-    }
+  updateEngine(speedUU: number, throttle: number, active: boolean, onGround = true, dt = 1 / 60): void {
     const ctx = this.ctx;
+    const silent = !this.enabled || !active;
+    if (ctx && this.roadGain && this.windGain) {
+      const now = ctx.currentTime;
+      const s = Math.min(Math.abs(speedUU) / 2300, 1);
+      this.roadGain.gain.setTargetAtTime(silent || !onGround ? 0.0001 : 0.002 + 0.05 * s * s, now, 0.08);
+      this.windGain.gain.setTargetAtTime(silent ? 0.0001 : 0.03 * s * s * s, now, 0.12);
+      this.windFilter?.frequency.setTargetAtTime(600 + s * 1400, now, 0.1);
+    }
+    if (silent || this.engineVoice === 'silent') {
+      if (this.engineNodes && ctx) {
+        this.engineNodes.gain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.08);
+        this.engineNodes.intakeGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.08);
+      }
+      if (silent) return;
+    }
     if (!ctx || ctx.state !== 'running') return; // wait for a user gesture to unlock audio
+    this.ensureRoadWind(ctx);
+    if (this.engineVoice === 'silent') return;
     if (!this.engineNodes) this.buildEngine(ctx);
     const n = this.engineNodes;
     if (!n) return;
+    const spec = this.voiceSpec();
     const now = ctx.currentTime;
-    const s = Math.min(Math.abs(speedUU) / 2300, 1);
+    const speed = Math.abs(speedUU);
     const load = Math.min(Math.abs(throttle), 1);
-    const base = { v8: 34, turbo: 55, electric: 140, buzz: 70, jet: 220, silent: 0 }[this.engineVoice];
-    const span = { v8: 85, turbo: 140, electric: 620, buzz: 190, jet: 900, silent: 0 }[this.engineVoice];
-    const f = base + span * s;
-    n.oscs.forEach((o, i) => {
-      const ratio = this.engineVoice === 'v8' ? [1, 0.5, 1.5][i] ?? 1 : i === 0 ? 1 : 2.01;
-      o.frequency.setTargetAtTime(f * ratio, now, 0.05);
-    });
-    if (n.filter) {
-      const fBase = this.engineVoice === 'jet' ? 400 + s * 2600 : this.engineVoice === 'v8' ? 260 + s * 520 + load * 200 : n.filter.frequency.value;
-      n.filter.frequency.setTargetAtTime(fBase, now, 0.06);
+
+    // ---- RPM model ----
+    let targetRpm: number;
+    if (this.engineVoice === 'electric') {
+      targetRpm = (speed / 2300) * spec.redline; // direct drive: pitch follows speed
+    } else if (!onGround) {
+      // Wheels in the air: engine free-revs with the throttle
+      targetRpm = spec.idle + load * (spec.redline - spec.idle) * 0.9;
+    } else {
+      const g = SoundEngine.gearFor(speed);
+      if (g.gear !== this.gear) {
+        // Gear change: brief dip / flare like a real shift
+        this.rpm *= g.gear > this.gear ? 0.68 : 1.25;
+        this.gear = g.gear;
+      }
+      const frac = Math.min(1, Math.max(0, (speed - g.lo) / (g.hi - g.lo)));
+      const low = g.gear === 1 ? spec.idle : spec.redline * 0.55;
+      targetRpm = low + frac * (spec.redline * 0.97 - low) + load * 350;
     }
-    if (n.whistle && n.whistleGain) {
-      n.whistle.frequency.setTargetAtTime(1500 + s * 2200, now, 0.08);
-      n.whistleGain.gain.setTargetAtTime(0.25 * s * load, now, 0.1);
+    // Engine inertia: rpm rises faster than it falls
+    const rate = targetRpm > this.rpm ? 9 : 5;
+    this.rpm += (targetRpm - this.rpm) * Math.min(1, rate * dt);
+    // Rev limiter bounce near the redline
+    let rpm = this.rpm;
+    if (rpm > spec.redline * 0.985 && load > 0.5) rpm *= 0.97 + 0.03 * Math.sin(now * 60);
+
+    const firing = Math.max(18, (rpm / 60) * spec.pulsesPerRev);
+    n.main.frequency.setTargetAtTime(firing, now, 0.015);
+    n.sub.frequency.setTargetAtTime(firing * 0.5, now, 0.015);
+    n.filter.frequency.setTargetAtTime((250 + firing * 3.2 + load * 1800) * spec.bright, now, 0.03);
+    n.intakeFilter.frequency.setTargetAtTime(firing * 2, now, 0.03);
+    n.intakeGain.gain.setTargetAtTime(0.004 + load * 0.02, now, 0.05);
+    const rpmNorm = rpm / spec.redline;
+    const vol = (0.02 + 0.035 * rpmNorm + 0.03 * load) * this.engineVolume;
+    n.gain.gain.setTargetAtTime(vol, now, 0.04);
+    if (n.whine && n.whineGain) {
+      const whineF = this.engineVoice === 'electric' ? 300 + rpmNorm * 3200 : 1200 + rpmNorm * 4200;
+      n.whine.frequency.setTargetAtTime(whineF, now, 0.05);
+      n.whineGain.gain.setTargetAtTime((this.engineVoice === 'electric' ? 0.02 : 0.012) * (0.3 + load) * rpmNorm, now, 0.06);
     }
-    const vol = (0.018 + 0.03 * s + 0.022 * load) * this.engineVolume * (this.engineVoice === 'jet' ? 1.4 : 1);
-    n.gain.gain.setTargetAtTime(vol, now, 0.06);
+
+    // Lift-off: turbo blow-off hiss, or exhaust pops on combustion engines
+    const lifted = this.lastThrottle > 0.6 && load < 0.15 && rpmNorm > 0.55;
+    if (lifted && now - this.lastPopAt > 0.6) {
+      this.lastPopAt = now;
+      if (this.engineVoice === 'turbo') this.burst(ctx, 0.22, 0.05, 'highpass', 2500);
+      else if (this.engineVoice === 'v8' || this.engineVoice === 'buzz') {
+        for (let i = 0; i < 3; i++) window.setTimeout(() => this.burst(ctx, 0.05, 0.08, 'lowpass', 900), 60 + i * 90 + Math.random() * 40);
+      }
+    }
+    this.lastThrottle = load;
+  }
+
+  private burst(ctx: AudioContext, dur: number, peak: number, type: BiquadFilterType, freq: number): void {
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoise(ctx);
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(peak, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    src.connect(f).connect(g).connect(ctx.destination);
+    src.start(now, Math.random());
+    src.stop(now + dur + 0.02);
+  }
+
+  /** Suspension thump when the car lands (impact speed in UU/s). */
+  playLand(impactSpeed: number): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const k = Math.min(1, impactSpeed / 1200);
+    const now = ctx.currentTime;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(90, now);
+    o.frequency.exponentialRampToValueAtTime(38, now + 0.12);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.05 + 0.2 * k, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    o.connect(g).connect(ctx.destination);
+    o.start(now);
+    o.stop(now + 0.2);
+    this.burst(ctx, 0.08, 0.02 + 0.06 * k, 'lowpass', 600);
   }
 
   /** 0..1 squeal intensity (powersliding at speed). */
@@ -399,57 +515,258 @@ export class SoundEngine {
     src.stop(now + dur + 0.05);
   }
 
+  // ------------------------------------------------------------------------------------------
+  // Goal songs: a tiny step sequencer plays short original compositions (drums, bass, chords, lead).
+  // "duck" plays a clip of Kevin MacLeod's "Fluffing a Duck" (CC BY 4.0, credited in THIRD_PARTY_LICENSES).
+  // ------------------------------------------------------------------------------------------
+  private songBus: GainNode | null = null;
+  private duckBuffer: AudioBuffer | null = null;
+  private duckLoading: Promise<AudioBuffer | null> | null = null;
+
+  private freshSongBus(ctx: AudioContext): GainNode {
+    if (this.songBus) {
+      const old = this.songBus;
+      old.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.05);
+      window.setTimeout(() => old.disconnect(), 400);
+    }
+    const bus = ctx.createGain();
+    bus.gain.value = 0.9;
+    bus.connect(ctx.destination);
+    this.songBus = bus;
+    return bus;
+  }
+
+  private loadDuck(ctx: AudioContext): Promise<AudioBuffer | null> {
+    if (this.duckBuffer) return Promise.resolve(this.duckBuffer);
+    if (!this.duckLoading) {
+      const url = `${import.meta.env.BASE_URL}audio/goal-fluffing-a-duck.mp3`;
+      this.duckLoading = fetch(url)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((buf) => (this.duckBuffer = buf))
+        .catch(() => null);
+    }
+    return this.duckLoading;
+  }
+
   playGoalHorn(voice: HornVoice): void {
     const ctx = this.ensureCtx();
     if (!ctx) return;
-    const now = ctx.currentTime;
-    const tone = (type: OscillatorType, freq: number, start: number, dur: number, vol: number, endFreq?: number) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = type;
-      o.frequency.setValueAtTime(freq, now + start);
-      if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, now + start + dur);
-      g.gain.setValueAtTime(0.0001, now + start);
-      g.gain.exponentialRampToValueAtTime(vol, now + start + 0.03);
-      g.gain.setValueAtTime(vol, now + start + dur * 0.7);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
-      o.connect(g).connect(ctx.destination);
-      o.start(now + start);
-      o.stop(now + start + dur + 0.02);
-    };
-    switch (voice) {
-      case 'airhorn':
-        for (const [st, d] of [[0, 0.25], [0.32, 0.25], [0.64, 0.9]]) {
-          tone('sawtooth', 466, st, d, 0.07);
-          tone('sawtooth', 587, st, d, 0.05);
-        }
-        break;
-      case 'synth':
-        [261.6, 329.6, 392, 523.3, 659.3, 784].forEach((f, i) => tone('square', f, i * 0.09, 0.5, 0.035));
-        tone('sawtooth', 130.8, 0, 1.2, 0.04);
-        break;
-      case 'bell':
-        [1046, 1318, 1568, 2093].forEach((f, i) => {
-          tone('sine', f, i * 0.18, 1.6, 0.06);
-          tone('sine', f * 2.76, i * 0.18, 0.6, 0.012);
-        });
-        break;
-      case 'choir':
-        [261.6, 329.6, 392, 523.3].forEach((f) => {
-          tone('triangle', f, 0, 2.4, 0.04);
-          tone('sine', f * 1.003, 0.05, 2.3, 0.03);
-        });
-        break;
-      case 'retro':
-        [523.3, 659.3, 784, 1046.5, 784, 1046.5].forEach((f, i) => tone('square', f, i * 0.1, 0.12, 0.05));
-        break;
-      case 'stadium':
-      default:
-        tone('sawtooth', 174.6, 0, 1.6, 0.08);
-        tone('sawtooth', 220, 0, 1.6, 0.06);
-        tone('sawtooth', 261.6, 0, 1.6, 0.05);
-        break;
+    const bus = this.freshSongBus(ctx);
+    if (voice === 'duck') {
+      void this.loadDuck(ctx).then((buf) => {
+        if (!buf || this.songBus !== bus) return;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const g = ctx.createGain();
+        g.gain.value = 0.8;
+        src.connect(g).connect(bus);
+        src.start();
+      });
+      return;
     }
+    playSong(ctx, bus, SONGS[voice] ?? SONGS.stadium);
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Song data + synth voices
+// ---------------------------------------------------------------------------------------------
+type Note = [step: number, midi: number, len: number];
+interface Song {
+  bpm: number;
+  steps: number; // 16th-note steps
+  kick?: number[];
+  snare?: number[];
+  hat?: number[];
+  clap?: number[];
+  timpani?: number[];
+  bass?: Note[];
+  chords?: Array<[step: number, midis: number[], len: number]>;
+  lead?: Note[];
+  leadWave: OscillatorType;
+  chordWave: OscillatorType;
+  bassWave?: OscillatorType;
+  bells?: boolean;
+  airhorn?: number[];
+  distort?: boolean;
+}
+
+const mtof = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
+const range = (from: number, to: number, every: number) => {
+  const out: number[] = [];
+  for (let i = from; i < to; i += every) out.push(i);
+  return out;
+};
+
+// All melodies below are original compositions for this game.
+const SONGS: Record<Exclude<HornVoice, 'duck'>, Song> = {
+  // Stadium rock: E5 power chords, E-C#m-A-B, big snare on 2 & 4
+  stadium: {
+    bpm: 132, steps: 48, leadWave: 'sawtooth', chordWave: 'sawtooth', bassWave: 'sawtooth', distort: true,
+    kick: [0, 8, 10, 16, 24, 26, 32, 40, 42], snare: [4, 12, 20, 28, 36, 44], hat: range(0, 48, 2),
+    chords: [[0, [40, 47, 52], 8], [8, [37, 44, 49], 8], [16, [45, 52, 57], 8], [24, [47, 54, 59], 8], [32, [40, 47, 52], 16]],
+    bass: [[0, 28, 8], [8, 25, 8], [16, 33, 8], [24, 35, 8], [32, 28, 16]],
+    lead: [[0, 64, 3], [3, 66, 3], [6, 68, 2], [8, 71, 6], [14, 69, 2], [16, 68, 4], [20, 66, 4], [24, 71, 4], [28, 73, 4], [32, 76, 14]],
+  },
+  // Dance drop: four-on-the-floor, offbeat bass, air-horn stabs
+  airhorn: {
+    bpm: 128, steps: 48, leadWave: 'square', chordWave: 'sawtooth', bassWave: 'square',
+    kick: range(0, 48, 4), clap: [4, 12, 20, 28, 36, 44], hat: range(2, 48, 4),
+    bass: range(2, 48, 4).map((st, i) => [st, [33, 33, 36, 31][Math.floor(i / 3) % 4], 2] as Note),
+    chords: [[0, [57, 60, 64], 12], [12, [60, 64, 67], 12], [24, [55, 59, 62], 12], [36, [57, 60, 64], 12]],
+    airhorn: [0, 3, 6, 24, 27, 30],
+  },
+  // Synthwave: 16th arpeggios over Am-F-C-G with gated pads
+  synth: {
+    bpm: 112, steps: 64, leadWave: 'sawtooth', chordWave: 'triangle', bassWave: 'sawtooth',
+    kick: range(0, 64, 8), snare: range(4, 64, 8), hat: range(0, 64, 2),
+    chords: [[0, [57, 60, 64], 16], [16, [53, 57, 60], 16], [32, [48, 52, 55], 16], [48, [55, 59, 62], 16]],
+    bass: range(0, 64, 2).map((st) => [st, [33, 29, 24, 31][Math.floor(st / 16)] + (st % 4 === 2 ? 12 : 0), 2] as Note),
+    lead: range(0, 64, 1).map((st) => {
+      const chord = [[69, 72, 76, 81], [65, 69, 72, 77], [60, 64, 67, 72], [67, 71, 74, 79]][Math.floor(st / 16)];
+      return [st, chord[st % 4], 1] as Note;
+    }),
+  },
+  // Bells: sparkly melody on a skipping beat
+  bell: {
+    bpm: 120, steps: 48, leadWave: 'sine', chordWave: 'triangle', bells: true,
+    kick: [0, 6, 12, 18, 24, 30, 36], snare: [8, 20, 32], hat: range(0, 48, 3),
+    chords: [[0, [60, 64, 67], 12], [12, [65, 69, 72], 12], [24, [67, 71, 74], 12], [36, [60, 64, 67, 72], 12]],
+    lead: [[0, 79, 2], [2, 84, 2], [4, 83, 2], [6, 79, 2], [8, 76, 4], [12, 77, 2], [14, 81, 2], [16, 84, 4], [20, 81, 4], [24, 83, 2], [26, 86, 2], [28, 83, 4], [32, 79, 4], [36, 84, 12]],
+  },
+  // Orchestral: brass chord swells with timpani
+  choir: {
+    bpm: 84, steps: 32, leadWave: 'sawtooth', chordWave: 'sawtooth', bassWave: 'triangle',
+    timpani: [0, 1, 2, 3, 8, 16, 17, 18, 19, 24],
+    chords: [[0, [48, 55, 60, 64], 8], [8, [53, 57, 60, 65], 8], [16, [55, 59, 62, 67], 8], [24, [48, 55, 60, 64, 72], 8]],
+    bass: [[0, 36, 8], [8, 41, 8], [16, 43, 8], [24, 36, 8]],
+    lead: [[0, 72, 6], [6, 74, 2], [8, 77, 6], [14, 76, 2], [16, 79, 8], [24, 84, 8]],
+  },
+  // Chiptune: square lead, triangle bass, noise drums
+  retro: {
+    bpm: 150, steps: 64, leadWave: 'square', chordWave: 'square', bassWave: 'triangle',
+    kick: range(0, 64, 8), snare: range(4, 64, 8), hat: range(2, 64, 4),
+    bass: range(0, 64, 4).map((st) => [st, [48, 48, 53, 55][Math.floor(st / 16)], 3] as Note),
+    lead: [[0, 72, 2], [2, 76, 2], [4, 79, 2], [6, 84, 4], [10, 79, 2], [12, 84, 4],
+      [16, 77, 2], [18, 81, 2], [20, 84, 2], [22, 89, 4], [26, 84, 2], [28, 89, 4],
+      [32, 79, 2], [34, 83, 2], [36, 86, 2], [38, 91, 4], [42, 86, 2], [44, 91, 4],
+      [48, 84, 2], [50, 84, 2], [52, 84, 2], [54, 88, 2], [56, 91, 8]],
+  },
+};
+
+function playSong(ctx: AudioContext, bus: AudioNode, song: Song): void {
+  const t0 = ctx.currentTime + 0.05;
+  const stepDur = 60 / song.bpm / 4;
+  const at = (step: number) => t0 + step * stepDur;
+  let noise: AudioBuffer | null = null;
+  const getNoise = () => {
+    if (noise) return noise;
+    noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const d = noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    return noise;
+  };
+  // Light drive for the rock song
+  let out: AudioNode = bus;
+  if (song.distort) {
+    const ws = ctx.createWaveShaper();
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) {
+      const x = (i / 1023) * 2 - 1;
+      curve[i] = Math.tanh(x * 3.5);
+    }
+    ws.curve = curve;
+    const pre = ctx.createGain();
+    pre.gain.value = 0.7;
+    pre.connect(ws).connect(bus);
+    out = pre;
+  }
+  const env = (g: GainNode, t: number, peak: number, attack: number, dur: number) => {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + attack);
+    g.gain.setValueAtTime(peak, t + Math.max(attack, dur * 0.6));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  };
+  const tone = (dest: AudioNode, type: OscillatorType, freq: number, t: number, dur: number, peak: number, cutoff?: number, detune = 0) => {
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.value = freq;
+    o.detune.value = detune;
+    const g = ctx.createGain();
+    env(g, t, peak, 0.01, dur);
+    let node: AudioNode = o;
+    if (cutoff) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = cutoff;
+      o.connect(f);
+      node = f;
+    }
+    node.connect(g).connect(dest);
+    o.start(t);
+    o.stop(t + dur + 0.05);
+  };
+  const noiseHit = (t: number, dur: number, peak: number, type: BiquadFilterType, freq: number) => {
+    const src = ctx.createBufferSource();
+    src.buffer = getNoise();
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    const g = ctx.createGain();
+    env(g, t, peak, 0.002, dur);
+    src.connect(f).connect(g).connect(bus);
+    src.start(t);
+    src.stop(t + dur + 0.05);
+  };
+  const kick = (t: number) => {
+    const o = ctx.createOscillator();
+    o.frequency.setValueAtTime(150, t);
+    o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    const g = ctx.createGain();
+    env(g, t, 0.55, 0.003, 0.22);
+    o.connect(g).connect(bus);
+    o.start(t);
+    o.stop(t + 0.3);
+  };
+
+  song.kick?.forEach((s) => kick(at(s)));
+  song.snare?.forEach((s) => {
+    noiseHit(at(s), 0.16, 0.28, 'bandpass', 1800);
+    tone(bus, 'triangle', 190, at(s), 0.08, 0.18);
+  });
+  song.clap?.forEach((s) => {
+    noiseHit(at(s), 0.12, 0.3, 'bandpass', 1300);
+    noiseHit(at(s) + 0.012, 0.1, 0.2, 'bandpass', 1300);
+  });
+  song.hat?.forEach((s) => noiseHit(at(s), 0.04, 0.09, 'highpass', 7000));
+  song.timpani?.forEach((s) => {
+    const o = ctx.createOscillator();
+    o.frequency.setValueAtTime(98, at(s));
+    o.frequency.exponentialRampToValueAtTime(82, at(s) + 0.4);
+    const g = ctx.createGain();
+    env(g, at(s), 0.4, 0.005, 0.6);
+    o.connect(g).connect(bus);
+    o.start(at(s));
+    o.stop(at(s) + 0.7);
+  });
+  song.bass?.forEach(([s, m, l]) => tone(out, song.bassWave ?? 'sawtooth', mtof(m), at(s), l * stepDur * 0.95, 0.22, 700));
+  song.chords?.forEach(([s, ms, l]) => {
+    for (const m of ms) {
+      tone(out, song.chordWave, mtof(m), at(s), l * stepDur, 0.05, 2600, -6);
+      tone(out, song.chordWave, mtof(m), at(s), l * stepDur, 0.05, 2600, 6);
+    }
+  });
+  song.lead?.forEach(([s, m, l]) => {
+    if (song.bells) {
+      tone(bus, 'sine', mtof(m), at(s), 0.9, 0.14);
+      tone(bus, 'sine', mtof(m) * 2.76, at(s), 0.35, 0.03);
+    } else {
+      tone(out, song.leadWave, mtof(m), at(s), l * stepDur * 0.92, 0.09, 3800);
+    }
+  });
+  song.airhorn?.forEach((s) => {
+    for (const f of [466, 554, 698]) tone(bus, 'sawtooth', f, at(s), stepDur * 2.6, 0.06, 2400);
+  });
 }
 

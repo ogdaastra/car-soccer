@@ -47,3 +47,12 @@ https://github.com/thecosmicskye/RocketGPU
 
 Bit-exact Rocket League physics constants (per-body Ackermann steering curves, full-precision hitbox dimensions, goal thresholds, boost consumption rate, and dodge/jump rounding) were cross-verified against RocketGPU (MIT) and RocketSim PR #86 (MIT).
 
+
+## Music
+
+**"Fluffing a Duck"** by Kevin MacLeod (incompetech.com)
+Licensed under Creative Commons: By Attribution 4.0 License
+http://creativecommons.org/licenses/by/4.0/
+Used as a short clip (`public/audio/goal-fluffing-a-duck.mp3`) for the "Fluffing a Duck" goal song.
+
+All other goal songs are original compositions generated in code (`src/audio/soundEngine.ts`).
