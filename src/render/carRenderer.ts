@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CAR_BODIES, CAR_PAINT_PRESETS, CarBodySpec, CarPaintPreset } from '../physics/constants';
 import { MultiCarState, SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 import { FennecTemplate, getFennecTemplateSync, loadFennecTemplate } from './fennecAsset';
-import { BOOST_TRAILS, BoostTrailStyle, DEFAULT_LOADOUT, Loadout, TEAM_RGB } from '../cosmetics/catalog';
+import { BOOST_TRAILS, BoostTrailStyle, DEFAULT_LOADOUT, Loadout, PAINTS, TEAM_RGB } from '../cosmetics/catalog';
 import {
   TopperRig,
   buildTopper,
@@ -132,6 +132,8 @@ export class CarRenderer {
     uTail: { value: new THREE.Vector3(0.92, 0.52, 0.05) },
   };
   private loadout: Loadout = { ...DEFAULT_LOADOUT };
+  /** In team matches the body stays team-coloured and the chosen paint becomes the trim */
+  private matchMode = false;
   private team: 0 | 1 = 0;
   private topperRig: TopperRig | null = null;
   private topperAnchor = new THREE.Vector3(0, 40, 0);
@@ -426,16 +428,19 @@ export class CarRenderer {
   }
 
   /** Apply a cosmetic loadout (rebuilds the body only when a visual slot actually changed). */
-  public setLoadout(loadout: Loadout, team: 0 | 1): void {
+  public setLoadout(loadout: Loadout, team: 0 | 1, matchMode = this.matchMode): void {
     const prev = this.loadout;
     const visualChanged =
       team !== this.team ||
+      matchMode !== this.matchMode ||
+      prev.paint !== loadout.paint ||
       prev.decal !== loadout.decal ||
       prev.finish !== loadout.finish ||
       prev.wheels !== loadout.wheels ||
       prev.topper !== loadout.topper;
     this.loadout = { ...loadout };
     this.team = team;
+    this.matchMode = matchMode;
     this.applyBoostTrail();
     if (visualChanged && this.currentBodyIndex >= 0) {
       const body = this.currentBodyIndex;
@@ -506,7 +511,13 @@ export class CarRenderer {
     this.fennecLoadedMeshActive = false;
 
     const spec: CarBodySpec = CAR_BODIES[bodyIndex] ?? CAR_BODIES[0];
-    const paint: CarPaintPreset = CAR_PAINT_PRESETS[this.currentPaintIndex] ?? CAR_PAINT_PRESETS[0];
+    const basePaint: CarPaintPreset = CAR_PAINT_PRESETS[this.currentPaintIndex] ?? CAR_PAINT_PRESETS[0];
+    const chosen = PAINTS[this.loadout.paint];
+    const paint: CarPaintPreset = !chosen
+      ? basePaint
+      : this.matchMode
+        ? { ...basePaint, accent: chosen.primary, secondary: chosen.secondary }
+        : { ...basePaint, primary: chosen.primary, secondary: chosen.secondary, accent: chosen.accent };
     this.frontVisualTrackX = spec.frontWheelOffset[1];
     this.backVisualTrackX = spec.backWheelOffset[1];
 

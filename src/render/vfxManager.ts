@@ -234,7 +234,68 @@ function makeEmptyParticle(): Particle {
   };
 }
 
+/** Fluffy cloud sprite: several overlapping soft lobes with darker underside for a volumetric look. */
+function createCloudTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const g = cv.getContext('2d')!;
+  let seed = 4242;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  for (let i = 0; i < 14; i++) {
+    const a = rnd() * Math.PI * 2;
+    const d = rnd() * 26;
+    const x = size / 2 + Math.cos(a) * d;
+    const y = size / 2 + Math.sin(a) * d;
+    const r = 22 + rnd() * 22;
+    const grd = g.createRadialGradient(x, y - r * 0.25, 0, x, y, r);
+    grd.addColorStop(0, 'rgba(255,255,255,0.55)');
+    grd.addColorStop(0.6, 'rgba(235,238,245,0.32)');
+    grd.addColorStop(1, 'rgba(200,205,215,0)');
+    g.fillStyle = grd;
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+interface Cloud {
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  age: number;
+  life: number;
+  startSize: number;
+  endSize: number;
+  r: number;
+  g: number;
+  b: number;
+  alpha: number;
+  drag: number;
+  lift: number;
+}
+
 export class VFXManager {
+  // Soft billowing boost clouds (normal blending, so they read as real puffs of smoke)
+  private readonly maxClouds = 900;
+  private clouds: Cloud[] = [];
+  private cloudCursor = 0;
+  private activeClouds = 0;
+  private cloudGeo!: THREE.BufferGeometry;
+  private cloudPos!: Float32Array;
+  private cloudCol!: Float32Array;
+  private cloudSize!: Float32Array;
+  private cloudAlpha!: Float32Array;
+  private cloudPoints!: THREE.Points;
+  private nozzleFlip = new WeakMap<CarRenderer, number>();
+
   private readonly maxParticles = 2000;
   private particles: Particle[] = [];
   private cursor = 0;
@@ -381,6 +442,7 @@ export class VFXManager {
     this.particlePoints.visible = false;
     this.particlePoints.renderOrder = 6;
     scene.add(this.particlePoints);
+    this.buildCloudLayer(scene);
 
     // NormalBlending ultra-fine golden micro-dust pool (rich 24k gold readability in daylight + night)
     this.dustPos = new Float32Array(this.maxDust * 3);
@@ -466,6 +528,7 @@ export class VFXManager {
 
   public setPixelRatio(pr: number): void {
     this.particleMat.uniforms.uPixelRatio.value = pr;
+    (this.cloudPoints.material as THREE.ShaderMaterial).uniforms.uPixelRatio.value = pr;
     this.dustMat.uniforms.uPixelRatio.value = pr;
   }
 
@@ -477,6 +540,9 @@ export class VFXManager {
     this.goalSphere.visible = false;
     this.goalFlashIntensity = 0;
     for (const r of this.boostRibbons.values()) r.clear();
+    for (const c of this.clouds) c.active = false;
+    this.activeClouds = 0;
+    if (this.cloudPoints) this.cloudPoints.visible = false;
     this.pendingBursts.length = 0;
   }
 
@@ -1051,6 +1117,112 @@ export class VFXManager {
     this.emitBoostTrail(carRenderer, isBoosting, dt, this.tmpCarVel, this.tmpCarFwd, 0.55);
   }
 
+  private buildCloudLayer(scene: THREE.Scene): void {
+    for (let i = 0; i < this.maxClouds; i++) {
+      this.clouds.push({ active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), age: 0, life: 1, startSize: 10, endSize: 40, r: 1, g: 1, b: 1, alpha: 0.5, drag: 1.5, lift: 0 });
+    }
+    this.cloudPos = new Float32Array(this.maxClouds * 3);
+    this.cloudCol = new Float32Array(this.maxClouds * 3);
+    this.cloudSize = new Float32Array(this.maxClouds);
+    this.cloudAlpha = new Float32Array(this.maxClouds);
+    this.cloudGeo = new THREE.BufferGeometry();
+    this.cloudGeo.setAttribute('position', new THREE.BufferAttribute(this.cloudPos, 3));
+    this.cloudGeo.setAttribute('color', new THREE.BufferAttribute(this.cloudCol, 3));
+    this.cloudGeo.setAttribute('aSize', new THREE.BufferAttribute(this.cloudSize, 1));
+    this.cloudGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.cloudAlpha, 1));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uMap: { value: createCloudTexture() }, uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.5) } },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aAlpha;
+        varying vec3 vColor;
+        varying float vAlpha;
+        uniform float uPixelRatio;
+        void main() {
+          vColor = color;
+          vAlpha = aAlpha;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * uPixelRatio * (440.0 / max(-mv.z, 24.0)), 0.0, 220.0);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec4 t = texture2D(uMap, gl_PointCoord);
+          float a = t.a * vAlpha;
+          if (a < 0.01) discard;
+          // brighter top, shaded underside for volume
+          float shade = mix(0.72, 1.08, 1.0 - gl_PointCoord.y);
+          gl_FragColor = vec4(vColor * t.rgb * shade, a);
+        }`,
+      transparent: true,
+      vertexColors: true,
+      depthWrite: false,
+    });
+    this.cloudPoints = new THREE.Points(this.cloudGeo, mat);
+    this.cloudPoints.frustumCulled = false;
+    this.cloudPoints.visible = false;
+    this.cloudPoints.renderOrder = 5;
+    scene.add(this.cloudPoints);
+  }
+
+  private spawnCloud(pos: THREE.Vector3, vel: THREE.Vector3, life: number, startSize: number, endSize: number, r: number, g: number, b: number, alpha: number, lift = 50, drag = 1.6): void {
+    const c = this.clouds[this.cloudCursor];
+    this.cloudCursor = (this.cloudCursor + 1) % this.maxClouds;
+    if (!c.active) this.activeClouds++;
+    c.active = true;
+    c.pos.copy(pos);
+    c.vel.copy(vel);
+    c.age = 0;
+    c.life = life;
+    c.startSize = startSize;
+    c.endSize = endSize;
+    c.r = r; c.g = g; c.b = b;
+    c.alpha = alpha;
+    c.lift = lift;
+    c.drag = drag;
+  }
+
+  private updateClouds(dt: number): void {
+    if (this.activeClouds <= 0) return;
+    this.cloudPoints.visible = true;
+    for (let i = 0; i < this.maxClouds; i++) {
+      const c = this.clouds[i];
+      if (!c.active) {
+        this.cloudSize[i] = 0;
+        continue;
+      }
+      c.age += dt;
+      if (c.age >= c.life) {
+        c.active = false;
+        this.activeClouds--;
+        this.cloudSize[i] = 0;
+        continue;
+      }
+      c.vel.multiplyScalar(Math.exp(-c.drag * dt));
+      c.vel.y += c.lift * dt;
+      c.pos.addScaledVector(c.vel, dt);
+      const t = c.age / c.life;
+      const grow = 1 - (1 - t) * (1 - t); // ease-out swell
+      this.cloudPos[i * 3] = c.pos.x;
+      this.cloudPos[i * 3 + 1] = c.pos.y;
+      this.cloudPos[i * 3 + 2] = c.pos.z;
+      this.cloudCol[i * 3] = c.r;
+      this.cloudCol[i * 3 + 1] = c.g;
+      this.cloudCol[i * 3 + 2] = c.b;
+      this.cloudSize[i] = c.startSize + (c.endSize - c.startSize) * grow;
+      // quick fade-in, long soft fade-out
+      this.cloudAlpha[i] = c.alpha * Math.min(1, t * 8) * (1 - t) * (1 - t * 0.4);
+    }
+    (this.cloudGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    (this.cloudGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+    (this.cloudGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+    (this.cloudGeo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    if (this.activeClouds === 0) this.cloudPoints.visible = false;
+  }
+
   /** Emits the equipped boost trail's particles behind a car. `density` scales spawn rate (remote cars use less). */
   private emitBoostTrail(
     car: CarRenderer,
@@ -1091,21 +1263,37 @@ export class VFXManager {
       }
     }
 
-    // Poofy clouds behind every trail: big soft puffs that start small at the nozzle, swell and drift up
-    const puffAcc = (this.boostPuffAccum.get(car) ?? 0) + dt * 34 * density;
+    // Alternate exhausts across frames too (one particle per frame used to always pick the left nozzle)
+    const flip = ((this.nozzleFlip.get(car) ?? 0) + 1) & 1;
+    this.nozzleFlip.set(car, flip);
+
+    // Billowing clouds behind every trail (more for the super-poofy trails)
+    const poof = trail.poof ?? 1;
+    const cloudCol = trail.cloud ?? [cA[0] * 0.5 + 0.35, cA[1] * 0.5 + 0.35, cA[2] * 0.5 + 0.38];
+    const puffAcc = (this.boostPuffAccum.get(car) ?? 0) + dt * 30 * poof * density;
     let puffs = Math.floor(puffAcc);
     this.boostPuffAccum.set(car, puffAcc - puffs);
-    puffs = Math.min(puffs, 4);
+    puffs = Math.min(puffs, 10);
     for (let i = 0; i < puffs; i++) {
-      const nozzle = i % 2 === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
-      this.tmpEmitVel.copy(carVel).multiplyScalar(0.55).addScaledVector(carFwd, -(120 + Math.random() * 140));
-      this.tmpEmitVel.x += (Math.random() - 0.5) * 70;
-      this.tmpEmitVel.y += 30 + Math.random() * 60;
-      this.tmpEmitVel.z += (Math.random() - 0.5) * 70;
-      const c = Math.random() < 0.5 ? cA : cB;
-      // Dim colour so the additive clouds read as soft glowing smoke rather than bright sparks
-      const k = 0.16 + Math.random() * 0.08;
-      this.spawnParticle(nozzle, this.tmpEmitVel, 0.55 + Math.random() * 0.35, 16, 64 + Math.random() * 30, c[0] * k + 0.05, c[1] * k + 0.05, c[2] * k + 0.06, 60, 1.6);
+      const nozzle = ((i + flip) & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
+      this.tmpEmitVel.copy(carVel).multiplyScalar(0.5).addScaledVector(carFwd, -(90 + Math.random() * 160));
+      this.tmpEmitVel.x += (Math.random() - 0.5) * 90;
+      this.tmpEmitVel.y += 20 + Math.random() * 70;
+      this.tmpEmitVel.z += (Math.random() - 0.5) * 90;
+      const v = 0.85 + Math.random() * 0.25;
+      const big = poof > 1.5;
+      this.spawnCloud(
+        nozzle,
+        this.tmpEmitVel,
+        (big ? 1.0 : 0.7) + Math.random() * 0.5,
+        big ? 18 : 12,
+        (big ? 120 : 70) + Math.random() * (big ? 70 : 30),
+        Math.min(1, cloudCol[0] * v),
+        Math.min(1, cloudCol[1] * v),
+        Math.min(1, cloudCol[2] * v),
+        big ? 0.75 : 0.45,
+        big ? 70 : 45
+      );
     }
 
     const rate =
@@ -1140,7 +1328,7 @@ export class VFXManager {
     const invN = 1 / n;
     for (let i = 0; i < n; i++) {
       // Alternate cleanly between left and right exhaust nozzles for balanced twin streams
-      const nozzle = (i & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
+      const nozzle = ((i + flip) & 1) === 0 ? car.exhaustWorldLeft : car.exhaustWorldRight;
       // Sub-frame motion interpolation prevents high-speed beading/clumping at 2300 UU/s
       const frac = (i + Math.random()) * invN;
       const diskAng = Math.random() * 6.283185;
@@ -1468,6 +1656,8 @@ export class VFXManager {
         this.ballTrail.push(this.tmpBallPos, ballSpeed > 1050);
       }
     }
+
+    this.updateClouds(dt);
 
     // 6. Zero-work idle particle path: skip loop & GPU buffer uploads when 0 particles active!
     if (this.activeParticleCount > 0) {

@@ -145,6 +145,57 @@ export function buildStadiumEnvironmentMap(
 }
 
 /** Street asphalt for the Neon City theme: aggregate speckle, patch repairs, tyre marks and faint wet sheen. */
+/** Tileable close-up detail: individual grass blades (turf) or fine aggregate grain (tarmac). */
+function createGroundDetailTexture(kind: 'grass' | 'asphalt'): THREE.CanvasTexture {
+  const size = 256;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = 'rgb(128,128,128)';
+  g.fillRect(0, 0, size, size);
+  let seed = kind === 'grass' ? 31337 : 8086;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  // draw with wrap-around so the tile is seamless
+  const wrap = (fn: (ox: number, oy: number) => void) => {
+    for (const ox of [-size, 0, size]) for (const oy of [-size, 0, size]) fn(ox, oy);
+  };
+  if (kind === 'grass') {
+    g.lineCap = 'round';
+    for (let i = 0; i < 2600; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const len = 5 + rnd() * 9;
+      const lean = (rnd() - 0.5) * 5;
+      const v = 70 + rnd() * 120;
+      g.strokeStyle = `rgb(${v * 0.9},${v * 1.05},${v * 0.85})`;
+      g.lineWidth = 0.8 + rnd() * 1.3;
+      wrap((ox, oy) => {
+        g.beginPath();
+        g.moveTo(x + ox, y + oy);
+        g.quadraticCurveTo(x + ox + lean * 0.4, y + oy - len * 0.6, x + ox + lean, y + oy - len);
+        g.stroke();
+      });
+    }
+  } else {
+    for (let i = 0; i < 9000; i++) {
+      const v = 60 + rnd() * 140;
+      g.fillStyle = `rgb(${v},${v},${v + 4})`;
+      const sz = rnd() < 0.8 ? 1 : 2;
+      g.fillRect(rnd() * size, rnd() * size, sz, sz);
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.colorSpace = THREE.NoColorSpace;
+  return tex;
+}
+
 function drawTarmacBase(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   ctx.fillStyle = '#2a2c31';
   ctx.fillRect(0, 0, w, h);
@@ -345,12 +396,40 @@ function createPitchTexture(surface: 'turf' | 'tarmac' = 'turf'): THREE.CanvasTe
   if (surface === 'tarmac') {
     drawTarmacBase(ctx, w, h);
   } else {
-  // Lush DFH Stadium alternating mowed grass bands (rich natural turf in both Day & Night)
+  // Mowed grass: alternating light/dark bands with natural colour variation
   const stripeCount = 20;
   const stripeH = h / stripeCount;
   for (let i = 0; i < stripeCount; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#237a43' : '#2f9452';
+    const g = ctx.createLinearGradient(0, i * stripeH, 0, (i + 1) * stripeH);
+    if (i % 2 === 0) {
+      g.addColorStop(0, '#22773f');
+      g.addColorStop(1, '#1f6f3b');
+    } else {
+      g.addColorStop(0, '#34a058');
+      g.addColorStop(1, '#2f9653');
+    }
+    ctx.fillStyle = g;
     ctx.fillRect(0, i * stripeH, w, stripeH + 1);
+  }
+  // Large soft patches of lighter/darker/yellower grass so it doesn't look flat
+  {
+    let seed = 777;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    for (let i = 0; i < 90; i++) {
+      const x = rnd() * w;
+      const y = rnd() * h;
+      const r = 40 + rnd() * 160;
+      const gr = ctx.createRadialGradient(x, y, 0, x, y, r);
+      const kind = rnd();
+      const col = kind < 0.4 ? '10, 50, 20' : kind < 0.75 ? '120, 200, 110' : '170, 175, 80';
+      gr.addColorStop(0, `rgba(${col}, ${0.06 + rnd() * 0.07})`);
+      gr.addColorStop(1, `rgba(${col}, 0)`);
+      ctx.fillStyle = gr;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
   }
 
   // Subtle cross-mowed longitudinal checker lanes (16 lanes) for clear lateral speed & depth cues
@@ -869,6 +948,10 @@ export class ArenaRenderer {
   public readonly neonSkyline = new NeonSkyline();
   private turfTex: THREE.CanvasTexture | null = null;
   private tarmacTex: THREE.CanvasTexture | null = null;
+  private groundDetail: { value: THREE.Texture | null } = { value: null };
+  private groundDetailStrength = { value: 0.55 };
+  private grassDetailTex: THREE.Texture | null = null;
+  private asphaltDetailTex: THREE.Texture | null = null;
   private currentMode: GameModeId = 'soccar';
 
   // Theme-controlled materials & sky shader uniforms (switched in O(1) without rebuilding!)
@@ -984,6 +1067,15 @@ export class ArenaRenderer {
     if (wantTex && this.pitchMat.map !== wantTex) {
       this.pitchMat.map = wantTex;
       this.pitchMat.needsUpdate = true;
+    }
+    this.grassDetailTex ??= this.groundDetail.value;
+    if (theme === 'neon') {
+      this.asphaltDetailTex ??= createGroundDetailTexture('asphalt');
+      this.groundDetail.value = this.asphaltDetailTex;
+      this.groundDetailStrength.value = 0.4;
+    } else {
+      this.groundDetail.value = this.grassDetailTex;
+      this.groundDetailStrength.value = 0.55;
     }
     if (theme === 'neon') {
       this.pitchMat.color.setHex(0xd8d4e6);
@@ -1433,6 +1525,29 @@ export class ArenaRenderer {
     this.pitchMat = new THREE.MeshLambertMaterial({
       map: this.turfTex,
     });
+    // Close-up detail layer (grass blades / asphalt grain) tiled many times across the pitch,
+    // fading out with distance so it never shimmers
+    this.groundDetail.value = createGroundDetailTexture('grass');
+    const detailUniform = this.groundDetail;
+    const detailStrength = this.groundDetailStrength;
+    this.pitchMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uDetail = detailUniform;
+      shader.uniforms.uDetailStrength = detailStrength;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetail;\nuniform float uDetailStrength;')
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+{
+  vec2 duv = vMapUv * vec2(96.0, 120.0);
+  float fade = 1.0 - smoothstep(0.02, 0.35, length(fwidth(duv)));
+  float d = texture2D(uDetail, duv).r * 2.0 - 1.0;
+  float d2 = texture2D(uDetail, duv * 0.27 + 0.31).r * 2.0 - 1.0;
+  diffuseColor.rgb *= 1.0 + (d * 0.55 + d2 * 0.25) * uDetailStrength * mix(0.25, 1.0, fade);
+}`
+        );
+    };
+    this.pitchMat.customProgramCacheKey = () => 'pitch-detail-v1';
 
     // OPAQUE lower wall-pitch transition lip (0..256 side / 0..160 back): solid, crisp & shadowed!
     this.lipMat = new THREE.MeshLambertMaterial({

@@ -18,6 +18,7 @@ export class NeonSkyline {
   private searchlights: THREE.Mesh[] = [];
   private train = new THREE.Group();
   private catScreenMat!: THREE.MeshBasicMaterial;
+  private puddleMat!: THREE.ShaderMaterial;
 
   constructor() {
     this.group.name = 'neon-skyline';
@@ -138,6 +139,7 @@ export class NeonSkyline {
       this.group.add(plane);
     }
     this.buildQuirkyProps();
+    this.buildPuddles();
   }
 
   update(dt: number): void {
@@ -176,6 +178,81 @@ export class NeonSkyline {
     });
     // Monorail loops around the arena
     this.train.rotation.y = t * 0.06;
+    this.puddleMat.uniforms.uTime.value = t;
+  }
+
+  /** Glossy rain puddles on the pitch with view-dependent neon reflections and raindrop ripples. */
+  private buildPuddles(): void {
+    this.puddleMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        varying vec3 vWorld;
+        varying vec2 vLocal;
+        void main() {
+          vLocal = position.xy;
+          vec4 w = modelMatrix * vec4(position, 1.0);
+          vWorld = w.xyz;
+          gl_Position = projectionMatrix * viewMatrix * w;
+        }`,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec3 vWorld;
+        varying vec2 vLocal;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        void main() {
+          // irregular edge: radial falloff wobbled by angle
+          float ang = atan(vLocal.y, vLocal.x);
+          float r = length(vLocal);
+          float edgeR = 1.0 + 0.12 * sin(ang * 3.0 + vWorld.x * 0.01) + 0.08 * sin(ang * 7.0);
+          float mask = 1.0 - smoothstep(edgeR * 0.82, edgeR, r);
+          if (mask < 0.01) discard;
+          vec3 V = normalize(cameraPosition - vWorld);
+          vec3 R = reflect(-V, vec3(0.0, 1.0, 0.0));
+          // raindrop ripples perturb the reflection
+          vec2 cell = floor(vWorld.xz / 60.0);
+          float ph = hash(cell);
+          float rt = fract(uTime * 0.6 + ph);
+          float dd = length(fract(vWorld.xz / 60.0) - 0.5) * 60.0;
+          float ring = sin(dd * 0.5 - rt * 18.0) * (1.0 - rt) * step(0.7, hash(cell + 3.1));
+          float az = atan(R.z, R.x) + ring * 0.05;
+          float el = clamp(R.y, 0.0, 1.0);
+          // neon city streaks: bands of colour around the horizon, brighter low down
+          vec3 pink = vec3(1.0, 0.18, 0.66);
+          vec3 cyan = vec3(0.13, 0.89, 1.0);
+          vec3 violet = vec3(0.66, 0.33, 0.97);
+          float b = 0.5 + 0.5 * sin(az * 9.0);
+          float b2 = 0.5 + 0.5 * sin(az * 23.0 + 1.3);
+          vec3 neon = mix(mix(pink, cyan, b), violet, b2 * 0.5);
+          float horizon = smoothstep(0.55, 0.0, el);
+          float fres = pow(1.0 - clamp(V.y, 0.0, 1.0), 2.0);
+          vec3 col = vec3(0.01, 0.012, 0.025) + neon * horizon * (0.25 + 0.75 * fres) * (0.6 + 0.4 * b2);
+          col += vec3(0.6, 0.7, 1.0) * max(ring, 0.0) * 0.15;
+          gl_FragColor = vec4(col, mask * (0.55 + 0.35 * fres));
+        }`,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    let seed = 5150;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const geo = new THREE.CircleGeometry(1, 40);
+    for (let i = 0; i < 34; i++) {
+      const x = (rnd() * 2 - 1) * 3500;
+      const z = (rnd() * 2 - 1) * 4600;
+      if (Math.hypot(x, z) < 650) continue; // keep the kickoff circle clear
+      const m = new THREE.Mesh(geo, this.puddleMat);
+      m.rotation.x = -Math.PI / 2;
+      m.rotation.z = rnd() * Math.PI;
+      const rx = 120 + rnd() * 320;
+      m.scale.set(rx, rx * (0.4 + rnd() * 0.5), 1);
+      m.position.set(x, 1.4, z);
+      m.renderOrder = 1;
+      this.group.add(m);
+    }
   }
 
   private buildQuirkyProps(): void {

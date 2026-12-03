@@ -1,6 +1,5 @@
 import {
   CAR_BODIES,
-  CAR_PAINT_PRESETS,
   GAME_MODE_LIST,
   GameModeId,
   MapLightingTheme,
@@ -232,14 +231,7 @@ export class SettingsDrawer {
       )
       .join('');
 
-    const paintSwatches = CAR_PAINT_PRESETS.map(
-      (p) => `
-        <button class="paint-pill ${p.id === this.state.carPaintIndex ? 'selected' : ''}" data-paint="${p.id}" title="${p.name}">
-          <span class="paint-dot" style="background:${p.swatch}"></span>
-          <span>${p.name}</span>
-        </button>
-      `
-    ).join('');
+
 
     el.innerHTML = `
       <section class="lab-section">
@@ -275,8 +267,8 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Clearcoat Paint Finish</h3>
-        <div class="paint-grid">${paintSwatches}</div>
+        <h3>Paint</h3>
+        <p class="lab-note">Paint colours (18 of them), finishes, decals and more are in the <strong>Garage</strong> (press <kbd>G</kbd>).</p>
       </section>
 
       <section class="lab-section">
