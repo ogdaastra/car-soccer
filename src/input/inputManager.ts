@@ -73,10 +73,14 @@ export class InputManager {
   // or the player rolls, while DodgeForward = -Pitch remains intact so front/diagonal speedflips work cleanly!
   private hasPitchedOrRolledInAir = false;
   private lastDeviceWasGamepad = false;
+  private prevGamepadConfirm = false;
+  private suppressConfirmJump = false;
 
   public gamepadConnected = false;
   public gamepadName = '';
   public gamepadStyle: 'xbox' | 'ps' = 'xbox';
+  /** True on the single frame gamepad button 0 (Xbox A / PS Cross) is freshly pressed (works during replays). */
+  public gamepadConfirmEdge = false;
   public swivelX = 0;
   public swivelY = 0;
   public rearView = false;
@@ -634,6 +638,11 @@ export class InputManager {
     return kbm || pad;
   }
 
+  /** Prevent a held gamepad A button (used to skip a replay) from triggering an immediate jump on respawn. */
+  suppressJumpUntilConfirmRelease(): void {
+    if (this.prevGamepadConfirm) this.suppressConfirmJump = true;
+  }
+
   poll(carOnGround = true): CarControlsInput {
     const c = this.current;
     c.throttle = 0;
@@ -648,16 +657,25 @@ export class InputManager {
     this.swivelY = 0;
     this.rearView = false;
     this.airPitchSafetyActive = false;
-
-    if (this.controlsLocked || this.isCapturing) return c;
+    this.gamepadConfirmEdge = false;
 
     const gp = this.getActiveGamepad();
-    let ls: [number, number] = [0, 0];
-    let rs: [number, number] = [0, 0];
     if (gp) {
       this.gamepadConnected = true;
       this.gamepadName = gp.id;
       this.gamepadStyle = detectGamepadStyle(gp.id);
+    }
+    const gpConfirmNow = !!(gp?.buttons[0]?.pressed);
+    if (gpConfirmNow) this.lastDeviceWasGamepad = true;
+    else this.suppressConfirmJump = false;
+    this.gamepadConfirmEdge = !this.isCapturing && gpConfirmNow && !this.prevGamepadConfirm;
+    this.prevGamepadConfirm = gpConfirmNow;
+
+    if (this.controlsLocked || this.isCapturing) return c;
+
+    let ls: [number, number] = [0, 0];
+    let rs: [number, number] = [0, 0];
+    if (gp) {
       ls = applyStickDeadzoneRaw(
         gp.axes[0] ?? 0,
         gp.axes[1] ?? 0,
@@ -720,7 +738,7 @@ export class InputManager {
     }
 
     // 4. Core digital actions
-    c.jump = this.readActionDigital('jump', gp, ls, rs);
+    c.jump = !this.suppressConfirmJump && this.readActionDigital('jump', gp, ls, rs);
     c.boost = this.readActionDigital('boost', gp, ls, rs);
     c.handbrake = this.readActionDigital('powerslide', gp, ls, rs);
 

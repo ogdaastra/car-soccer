@@ -664,10 +664,11 @@ export class HudController {
       );
       this.goalReplaySubEl.textContent = subParts.join(' · ');
 
+      const skipKeys = this.lastGamepad ? `<kbd>Space</kbd> / <kbd>A</kbd>` : `<kbd>Space</kbd>`;
       if (ctx.skipNeeded && ctx.skipNeeded > 1) {
-        this.skipReplayBtnEl.innerHTML = `Skip Replay (${ctx.skipCount ?? 0}/${ctx.skipNeeded}) <kbd>Space</kbd>`;
+        this.skipReplayBtnEl.innerHTML = `Skip Replay (${ctx.skipCount ?? 0}/${ctx.skipNeeded}) ${skipKeys}`;
       } else {
-        this.skipReplayBtnEl.innerHTML = `Skip Replay <kbd>Space</kbd>`;
+        this.skipReplayBtnEl.innerHTML = `Skip Replay ${skipKeys}`;
       }
     } else if (ctx.kind === 'theater') {
       this.repTitleEl.textContent = ctx.meta?.title || 'Replay Theater';
