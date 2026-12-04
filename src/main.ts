@@ -31,6 +31,8 @@ import { HornStudio } from './ui/hornStudio';
 import { clipIdFromHorn } from './audio/hornGallery';
 import { GarageCamera } from './render/garageCamera';
 import { PostFX } from './render/postFX';
+import { installShaderSafety } from './render/shaderSafety';
+installShaderSafety();
 import { detailForPreset, nativeTimeOfDay, type GraphicsDetail, type TimeOfDay } from './render/graphicsSettings';
 import { PlayMenu } from './ui/playMenu';
 import { TrainingController } from './training/trainingController';
@@ -1366,8 +1368,8 @@ async function bootstrap(): Promise<void> {
     const l = scorerLoadout();
     const kind = GOAL_EXPLOSIONS[l.goalExplosion]?.kind ?? 'classic';
     vfxManager.triggerGoalExplosion(snap, kind);
+    // the explosion's own sound only: the goal horn waits for the replay
     sound.playGoalExplosion(kind);
-    playHorn(l.goalHorn, l === loadout);
     sound.playCrowd('cheer', 1);
     // boom, then the crowd's rhythm
     input.pattern([[0, 1, 0.9, 420], [480, 0.45, 0.6, 150], [700, 0.55, 0.7, 150], [920, 0.8, 0.9, 320]]);
@@ -2278,13 +2280,16 @@ async function bootstrap(): Promise<void> {
 
     if (replayManager.isPlaying) {
       const repSt = replayManager.replaySnapshot;
-      const repDt = replayManager.paused ? 0 : rawDt * replayManager.speed;
+      const repDt = replayManager.paused ? 0 : rawDt * replayManager.effectiveSpeed;
       ensureArenaMode(repSt.gameMode);
 
       if (replayManager.justTriggeredGoalExplosionInReplay) {
-        const repKind = GOAL_EXPLOSIONS[scorerLoadout().goalExplosion]?.kind ?? 'classic';
+        const repLoadout = scorerLoadout();
+        const repKind = GOAL_EXPLOSIONS[repLoadout.goalExplosion]?.kind ?? 'classic';
         vfxManager.triggerGoalExplosion(repSt, repKind);
         sound.playGoalExplosion(repKind);
+        // the goal horn only ever plays here, as the ball crosses the line in the replay
+        if (labState.soundEnabled) playHorn(repLoadout.goalHorn, repLoadout === loadout);
       }
 
       const focusSlot = replayManager.activeMeta?.focusSlot ?? (repSt.cars[0]?.slot ?? 0);

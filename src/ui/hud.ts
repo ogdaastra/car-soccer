@@ -216,23 +216,26 @@ export class HudController {
           <div class="sb-team orange" id="sb-orange">0</div>
         </div>
 
-        <div class="hud-quick-actions" role="toolbar" aria-label="Free Play actions">
-          <span class="hud-fp-group" id="hud-fp-group">
-            <button class="hud-chip" id="btn-fp-dribble" title="Start Dribble"><kbd id="kbd-fp-dribble">1</kbd> Dribble</button>
-            <button class="hud-chip" id="btn-fp-pass" title="Pass Ball"><kbd id="kbd-fp-pass">2</kbd> Pass</button>
-            <button class="hud-chip" id="btn-fp-pop" title="Launch / Pop Ball"><kbd id="kbd-fp-pop">3</kbd> Pop</button>
-            <button class="hud-chip" id="btn-fp-shot" title="Defend Shot"><kbd id="kbd-fp-shot">4</kbd> Shot</button>
-            <button class="hud-chip" id="btn-fp-wall" title="Wall-to-Air Dribble Setup"><kbd id="kbd-fp-wall">5</kbd> Wall</button>
-            <button class="hud-chip" id="btn-fp-reset" title="Reset Shot"><kbd id="kbd-fp-reset">R</kbd> Reset</button>
-            <button class="hud-chip" id="btn-fp-debug" title="Toggle Hitbox & Wheel Rays"><kbd id="kbd-fp-debug">H</kbd> Hitbox</button>
-            <button class="hud-chip" id="btn-fp-replay" title="Open Replay Theater">Replay</button>
-          </span>
-          <button class="hud-chip" id="btn-fp-theme" title="Toggle Daytime / Nighttime Stadium">Day</button>
-          <button class="hud-chip" id="btn-fp-play" title="Matches vs bots & training packs (P)">Play</button>
-          <button class="hud-chip" id="btn-fp-garage" title="Garage: boosts, decals, wheels & more (G)">Garage</button>
-          <button class="hud-chip" id="btn-fp-account" title="Account & beta rewards">Sign in</button>
-          <button class="hud-chip hud-chip-online" id="btn-fp-online" title="Play Online 1v1 / 2v2 / 3v3">Online</button>
-          <button class="hud-chip hud-chip-primary" id="btn-fp-settings" title="Physics Lab & Settings (Esc)"><kbd>Esc</kbd> Lab</button>
+        <div class="hud-quick-actions" aria-label="Menu, online and account">
+          <div class="hud-menu" id="hud-menu">
+            <button class="hud-chip hud-chip-primary hud-menu-btn" id="btn-fp-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="hud-menu-list">
+              <span class="hud-menu-burger" aria-hidden="true"><i></i><i></i><i></i></span> Menu <span class="hud-menu-caret" aria-hidden="true">▾</span>
+            </button>
+            <div class="hud-menu-list hidden" id="hud-menu-list" role="menu" aria-label="Menu">
+              <button class="hud-menu-item" role="menuitem" id="btn-fp-play" type="button" title="Matches vs bots & training packs">Play <kbd>P</kbd></button>
+              <button class="hud-menu-item" role="menuitem" id="btn-fp-garage" type="button" title="Garage: boosts, decals, wheels & more">Garage <kbd>G</kbd></button>
+              <button class="hud-menu-item" role="menuitem" id="btn-fp-settings" type="button" title="Physics Lab & Settings">Lab &amp; settings <kbd>Esc</kbd></button>
+              <div class="hud-menu-sep" role="separator"></div>
+              <span class="hud-fp-group" id="hud-fp-group">
+                <button class="hud-menu-item" role="menuitem" id="btn-fp-reset" type="button" title="Reset Shot">Reset shot <kbd id="kbd-fp-reset">R</kbd></button>
+                <button class="hud-menu-item" role="menuitem" id="btn-fp-debug" type="button" title="Toggle Hitbox & Wheel Rays">Show hitbox <kbd id="kbd-fp-debug">H</kbd></button>
+                <button class="hud-menu-item" role="menuitem" id="btn-fp-replay" type="button" title="Open Replay Theater">Replay theater</button>
+              </span>
+              <button class="hud-menu-item" role="menuitem" id="btn-fp-theme" type="button" title="Stadium atmosphere (click to cycle)">Stadium: Day</button>
+            </div>
+          </div>
+          <button class="hud-chip hud-chip-online" id="btn-fp-online" type="button" title="Play Online 1v1 / 2v2 / 3v3">Online</button>
+          <button class="hud-chip hud-account-btn" id="btn-fp-account" type="button" title="Account & beta rewards"><span class="hud-account-avatar" aria-hidden="true">?</span><span class="hud-account-name">Sign in</span></button>
         </div>
       </div>
 
@@ -401,11 +404,7 @@ export class HudController {
     this.repTitleEl = this.root.querySelector('#rep-title')!;
     this.repSpeedBtns = this.root.querySelectorAll<HTMLButtonElement>('.rep-speed');
 
-    this.root.querySelector('#btn-fp-dribble')!.addEventListener('click', () => cb.onFreeplayAction(1));
-    this.root.querySelector('#btn-fp-pass')!.addEventListener('click', () => cb.onFreeplayAction(2));
-    this.root.querySelector('#btn-fp-pop')!.addEventListener('click', () => cb.onFreeplayAction(3));
-    this.root.querySelector('#btn-fp-shot')!.addEventListener('click', () => cb.onFreeplayAction(4));
-    this.root.querySelector('#btn-fp-wall')!.addEventListener('click', () => cb.onFreeplayAction(5));
+    this.bindMenu();
     this.root.querySelector('#btn-fp-reset')!.addEventListener('click', () => cb.onReset());
     this.root.querySelector('#btn-fp-debug')!.addEventListener('click', () => cb.onToggleDebug());
     this.replayBtnEl.addEventListener('click', () => cb.onOpenReplayTheater());
@@ -509,10 +508,53 @@ export class HudController {
     });
   }
 
+  /** The top-bar dropdown: opens on click, closes on a pick, an outside click or Escape. */
+  private bindMenu(): void {
+    const btn = this.root.querySelector<HTMLButtonElement>('#btn-fp-menu')!;
+    const list = this.root.querySelector<HTMLElement>('#hud-menu-list')!;
+    const items = () => [...list.querySelectorAll<HTMLButtonElement>('.hud-menu-item')].filter((b) => b.offsetParent !== null);
+    const setOpen = (open: boolean, focusFirst = false) => {
+      list.classList.toggle('hidden', !open);
+      btn.setAttribute('aria-expanded', String(open));
+      if (open && focusFirst) items()[0]?.focus();
+    };
+    btn.addEventListener('click', () => setOpen(list.classList.contains('hidden')));
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setOpen(true, true);
+      }
+    });
+    list.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('.hud-menu-item')) setOpen(false);
+    });
+    list.addEventListener('keydown', (e) => {
+      const all = items();
+      const i = all.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        btn.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = all.length;
+        all[(i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n]?.focus();
+      }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!list.classList.contains('hidden') && !(e.target as HTMLElement).closest('#hud-menu')) setOpen(false);
+    });
+  }
+
   setAccountLabel(label: string, isBeta: boolean): void {
     const el = this.root.querySelector<HTMLButtonElement>('#btn-fp-account');
     if (!el) return;
-    el.textContent = label;
+    const signedIn = label !== 'Sign in';
+    el.querySelector('.hud-account-name')!.textContent = label;
+    el.querySelector('.hud-account-avatar')!.textContent = signedIn ? (label.trim()[0] ?? '?').toUpperCase() : '?';
+    el.classList.toggle('signed-in', signedIn);
+    el.title = signedIn ? `Signed in as ${label} · account & beta rewards` : 'Sign in · account & beta rewards';
     el.classList.toggle('hud-chip-beta', isBeta);
   }
 
@@ -526,7 +568,7 @@ export class HudController {
   }
 
   syncThemeButton(theme: MapLightingTheme): void {
-    this.themeBtnEl.textContent = theme === 'day' ? 'Day' : theme === 'neon' ? 'Neon' : theme === 'snow' ? 'Snow' : 'Night';
+    this.themeBtnEl.textContent = `Stadium: ${theme === 'day' ? 'Day' : theme === 'neon' ? 'Neon' : theme === 'snow' ? 'Snow' : 'Night'}`;
     this.themeBtnEl.title = `Stadium Atmosphere: ${theme === 'day' ? 'Daytime' : theme === 'neon' ? 'Neon City' : theme === 'snow' ? 'Snowfall' : 'Nighttime'} (click to cycle)`;
   }
 
@@ -673,11 +715,6 @@ export class HudController {
       const el = this.root.querySelector(id);
       if (el) el.textContent = text;
     };
-    setKbd('#kbd-fp-dribble', formatActionPrimaryKbm(kb, 'fpDribble'));
-    setKbd('#kbd-fp-pass', formatActionPrimaryKbm(kb, 'fpPass'));
-    setKbd('#kbd-fp-pop', formatActionPrimaryKbm(kb, 'fpPop'));
-    setKbd('#kbd-fp-shot', formatActionPrimaryKbm(kb, 'fpShot'));
-    setKbd('#kbd-fp-wall', formatActionPrimaryKbm(kb, 'fpWall'));
     setKbd('#kbd-fp-reset', formatActionPrimaryKbm(kb, 'resetShot'));
     setKbd('#kbd-fp-debug', formatActionPrimaryKbm(kb, 'toggleDebug'));
 
