@@ -265,7 +265,10 @@ export class NeonSkyline {
           vec2 warp = vec2(fbm(wp * 1.7 + 3.1), fbm(wp * 1.7 + 8.4)) - 0.5;
           float n = fbm(wp + warp * 1.1);
           n += (vnoise(p * 0.011) - 0.5) * 0.07 + (vnoise(p * 0.043) - 0.5) * 0.025;
-          float depth = n - 0.59;
+          float depth = n - 0.558;
+          // a few extra smaller wet bits scattered between the main puddles (cheap single-octave noise)
+          float smallWet = vnoise(p * 0.0028 + vec2(14.7, 5.2)) - 0.80;
+          depth = max(depth, smallWet * 0.55);
           depth -= (1.0 - smoothstep(320.0, 760.0, length(p))) * 0.3;   // kickoff spot stays dry
           float aa = fwidth(depth) * 1.2 + 1e-4;
           float water = smoothstep(-aa, aa, depth);
