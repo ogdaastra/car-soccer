@@ -1949,6 +1949,24 @@ async function bootstrap(): Promise<void> {
     // Input polling stays real-time even during PostGoalScored slow motion (RL MR-6.6)
     const controls = input.poll(sim.state.isOnGround);
 
+    // Gamepad A (Xbox button 0 / PS Cross) skips instant goal replays just like Space
+    if (
+      input.gamepadConfirmEdge &&
+      replayManager.kind === 'goal_instant' &&
+      !drawer.isOpen &&
+      !onlineModal.isOpen &&
+      !hud.isChatInputFocused() &&
+      !garage?.isOpen &&
+      !playMenu?.isOpen &&
+      !accountPanel?.isOpen &&
+      !adminPanel?.isOpen &&
+      !banNotice?.isOpen &&
+      !botPause.isPaused()
+    ) {
+      input.suppressJumpUntilConfirmRelease();
+      skipOrExitGoalReplay();
+    }
+
     const tSim0 = performance.now();
     const isOnlineActive = online.isOnline && online.roomState !== null;
     const isOnlineMatch = online.isInMatch;

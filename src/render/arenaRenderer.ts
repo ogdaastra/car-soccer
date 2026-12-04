@@ -178,9 +178,9 @@ export function buildStadiumEnvironmentMap(
 }
 
 /** Street asphalt for the Neon City theme: aggregate speckle, patch repairs, tyre marks and faint wet sheen. */
-/** Tileable close-up detail: individual grass blades (turf) or fine aggregate grain (tarmac). */
+/** Tileable close-up detail: individual grass blades (turf) or ultra-crisp multi-scale asphalt aggregate grain (tarmac). */
 function createGroundDetailTexture(kind: 'grass' | 'asphalt'): THREE.CanvasTexture {
-  const size = 256;
+  const size = kind === 'asphalt' ? 1024 : 256;
   const cv = document.createElement('canvas');
   cv.width = size;
   cv.height = size;
@@ -214,197 +214,837 @@ function createGroundDetailTexture(kind: 'grass' | 'asphalt'): THREE.CanvasTextu
       });
     }
   } else {
-    for (let i = 0; i < 9000; i++) {
-      const v = 60 + rnd() * 140;
-      g.fillStyle = `rgb(${v},${v},${v + 4})`;
-      const sz = rnd() < 0.8 ? 1 : 2;
-      g.fillRect(rnd() * size, rnd() * size, sz, sz);
+    // Multi-scale wet urban asphalt aggregate at 1024x1024: pebble mottling + crisp pixel-level crushed stone & quartz specks
+    for (let i = 0; i < 900; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const r = 4 + rnd() * 13;
+      const v = rnd() < 0.5 ? 106 : 150;
+      g.fillStyle = `rgba(${v},${v},${v + 4},0.16)`;
+      wrap((ox, oy) => {
+        g.beginPath();
+        g.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+        g.fill();
+      });
     }
+    const img = g.getImageData(0, 0, size, size);
+    const data = img.data;
+    let s = 0x51a7c3d1;
+    for (let i = 0; i < data.length; i += 4) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      const u = (s >>> 8) / 16777216;
+      const delta =
+        u < 0.18 ? -46 + u * 120 : u < 0.82 ? (u - 0.5) * 44 : u < 0.96 ? 26 + (u - 0.82) * 180 : 68 + (u - 0.96) * 900;
+      const base = data[i];
+      const v = Math.max(24, Math.min(248, (base + delta) | 0));
+      data[i] = v;
+      data[i + 1] = v;
+      data[i + 2] = Math.min(255, v + 3);
+      data[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
   tex.colorSpace = THREE.NoColorSpace;
   return tex;
 }
 
-function drawTarmacBase(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-  ctx.fillStyle = '#2a2c31';
-  ctx.fillRect(0, 0, w, h);
-  let seed = 9001;
+/**
+ * Super high-resolution (3200x4000, 2.56 UU/px exact isotropic) Neo Tokyo urban street floor for Neon City:
+ * wet charcoal-slate Tokyo asphalt slabs, expansion joints, repaired bitumen patches, branching tar cracks,
+ * curved tire drift scrub, storm drain grates & cast-iron Tokyo manhole covers, yellow diagonal corner hazard
+ * gore zones (導流帯), double-yellow expressway shoulders & center spine, 4-lane dashed white highway dividers
+ * with road studs, Shibuya-style zebra crosswalks (横断歩道) with stop bars (停止線) & Japanese diamond
+ * crosswalk-ahead markers (◇), painted lane arrows, authentic Japanese street stencils (止まれ / 注意 / 40 /
+ * NEO TOKYO / ネオ東京), big boost-pad technical target rings, team-hatched goal creases, and the Neo Tokyo
+ * center intersection crest.
+ * Texture y = 0 is the orange end (z = -5120), y = h is the blue end (z = +5120).
+ * Rain puddles are rendered live on top by NeonSkyline and remain untouched.
+ */
+function drawNeoTokyoFloor(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const tx = (xUU: number) => ((xUU + RL_CONST.ARENA_EXTENT_X) / (RL_CONST.ARENA_EXTENT_X * 2)) * w;
+  const ty = (zUU: number) => ((zUU + RL_CONST.ARENA_EXTENT_Y) / (RL_CONST.ARENA_EXTENT_Y * 2)) * h;
+  const sc = w / (RL_CONST.ARENA_EXTENT_X * 2); // exact isotropic px per UU (0.390625 at 3200x4000)
+  const px = sc / 0.25; // resolution multiplier relative to 2048px baseline
+
+  let seed = 90210;
   const rnd = () => {
     seed = (seed * 16807) % 2147483647;
     return seed / 2147483647;
   };
-  // Large-scale tonal variation
-  for (let i = 0; i < 60; i++) {
+
+  // ---- 1. Rich Wet Charcoal-Slate Tokyo Asphalt Base + Tiled Micro-Aggregate + Paving Strips ----
+  // Calibrated for sRGB->Linear + ACES tone mapping under Neon City night floodlights so aggregate,
+  // road joints, manholes, and markings remain crisp and readable while dark puddles contrast cleanly.
+  ctx.fillStyle = '#363b47';
+  ctx.fillRect(0, 0, w, h);
+
+  // Fast pixel-crisp 512x512 asphalt stone aggregate tile stamped across the entire 3200x4000 canvas
+  const grainSize = 512;
+  const grainCv = document.createElement('canvas');
+  grainCv.width = grainSize;
+  grainCv.height = grainSize;
+  const gCtx = grainCv.getContext('2d')!;
+  const gImg = gCtx.createImageData(grainSize, grainSize);
+  const gData = gImg.data;
+  let gs = 0x2f6e2b1;
+  for (let i = 0; i < gData.length; i += 4) {
+    gs = (Math.imul(gs, 1664525) + 1013904223) >>> 0;
+    const u = (gs >>> 8) / 16777216;
+    // Slight cool blue-slate mineral variation with occasional bright wet quartz specks
+    const n = u < 0.2 ? -15 + u * 50 : u < 0.88 ? (u - 0.5) * 18 : 14 + (u - 0.88) * 190;
+    gData[i] = Math.max(20, Math.min(180, (54 + n) | 0));
+    gData[i + 1] = Math.max(22, Math.min(188, (59 + n) | 0));
+    gData[i + 2] = Math.max(28, Math.min(204, (71 + n * 1.05) | 0));
+    gData[i + 3] = 255;
+  }
+  gCtx.putImageData(gImg, 0, 0);
+  const grainPat = ctx.createPattern(grainCv, 'repeat');
+  if (grainPat) {
+    ctx.fillStyle = grainPat;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Subtle longitudinal asphalt paving-machine strips (8 passes across width)
+  const paveCols = ['rgba(255,255,255,0.028)', 'rgba(12,14,22,0.055)'];
+  const paveStrips = 8;
+  for (let i = 0; i < paveStrips; i++) {
+    ctx.fillStyle = paveCols[i % 2];
+    ctx.fillRect((i * w) / paveStrips, 0, w / paveStrips, h);
+    if (i > 0) {
+      ctx.fillStyle = 'rgba(10,12,18,0.44)';
+      ctx.fillRect((i * w) / paveStrips - 1.2 * px, 0, 2.4 * px, h);
+      ctx.fillStyle = 'rgba(165,178,205,0.06)';
+      ctx.fillRect((i * w) / paveStrips + 1.2 * px, 0, 1.2 * px, h);
+    }
+  }
+
+  // Transverse highway concrete-deck expansion joints every 1024 UU (sharp speed & distance perception)
+  for (let z = -4096; z <= 4096; z += 1024) {
+    const y = ty(z);
+    ctx.fillStyle = 'rgba(9,11,16,0.42)';
+    ctx.fillRect(0, y - 1.8 * px, w, 3.6 * px);
+    ctx.fillStyle = 'rgba(170,184,212,0.08)';
+    ctx.fillRect(0, y + 1.8 * px, w, 1.6 * px);
+  }
+
+  // Subtle worn tire-polished driving corridors down the center lanes (keeps asphalt legible)
+  const wearCorridor = ctx.createLinearGradient(tx(-2600), 0, tx(2600), 0);
+  wearCorridor.addColorStop(0, 'rgba(12,14,22,0)');
+  wearCorridor.addColorStop(0.22, 'rgba(12,14,22,0.08)');
+  wearCorridor.addColorStop(0.5, 'rgba(14,16,24,0.10)');
+  wearCorridor.addColorStop(0.78, 'rgba(12,14,22,0.08)');
+  wearCorridor.addColorStop(1, 'rgba(12,14,22,0)');
+  ctx.fillStyle = wearCorridor;
+  ctx.fillRect(tx(-2600), 0, 5200 * sc, h);
+
+  // Broad subtle tonal weathering patches across the avenue
+  for (let i = 0; i < 95; i++) {
     const x = rnd() * w;
     const y = rnd() * h;
-    const r = 60 + rnd() * 200;
+    const r = (100 + rnd() * 300) * px;
     const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    const dark = rnd() < 0.5;
-    g.addColorStop(0, dark ? 'rgba(10,10,14,0.22)' : 'rgba(90,92,100,0.12)');
+    const dark = rnd() < 0.52;
+    g.addColorStop(0, dark ? 'rgba(14,16,24,0.20)' : 'rgba(120,132,158,0.12)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
   }
-  // Repaired patches (slightly darker rectangles with crisp edges)
-  for (let i = 0; i < 14; i++) {
-    ctx.fillStyle = `rgba(14,15,18,${0.18 + rnd() * 0.14})`;
-    ctx.fillRect(rnd() * w, rnd() * h, 40 + rnd() * 140, 30 + rnd() * 110);
+
+  // Repaired rectangular Tokyo street asphalt patches with dark tar-sealed perimeters
+  for (let i = 0; i < 20; i++) {
+    const px0 = tx(-3450 + rnd() * 6900);
+    const py0 = ty(-4450 + rnd() * 8900);
+    const pw = (180 + rnd() * 460) * sc;
+    const ph = (140 + rnd() * 380) * sc;
+    ctx.fillStyle = `rgba(22,25,34,${0.26 + rnd() * 0.16})`;
+    ctx.fillRect(px0, py0, pw, ph);
+    ctx.strokeStyle = 'rgba(8,10,14,0.68)';
+    ctx.lineWidth = 2.4 * px;
+    ctx.strokeRect(px0, py0, pw, ph);
   }
-  // Aggregate speckle (stones in the asphalt)
-  for (let i = 0; i < 60000; i++) {
-    const v = rnd();
-    ctx.fillStyle = v < 0.5 ? 'rgba(150,152,160,0.16)' : v < 0.8 ? 'rgba(8,8,10,0.28)' : 'rgba(200,200,210,0.1)';
-    const sz = rnd() < 0.85 ? 1 : 2;
-    ctx.fillRect(rnd() * w, rnd() * h, sz, sz);
-  }
-  // Hairline cracks
-  ctx.strokeStyle = 'rgba(6,6,8,0.45)';
-  ctx.lineWidth = 1.2;
-  for (let i = 0; i < 22; i++) {
+
+  // Branching tar-sealed bitumen cracks across the road deck
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < 42; i++) {
     let x = rnd() * w;
     let y = rnd() * h;
+    ctx.strokeStyle = `rgba(10,12,18,${0.46 + rnd() * 0.26})`;
+    ctx.lineWidth = (1.5 + rnd() * 1.4) * px;
     ctx.beginPath();
     ctx.moveTo(x, y);
-    for (let k = 0; k < 6; k++) {
-      x += (rnd() - 0.5) * 50;
-      y += (rnd() - 0.5) * 50;
+    for (let k = 0; k < 8; k++) {
+      x += (rnd() - 0.5) * 95 * px;
+      y += (rnd() - 0.5) * 95 * px;
       ctx.lineTo(x, y);
     }
     ctx.stroke();
   }
-  // Tyre / skid marks
-  ctx.lineCap = 'round';
-  for (let i = 0; i < 18; i++) {
-    const x = rnd() * w;
-    const y = rnd() * h;
+
+  // Curved drift tire skid marks across corners and midfield lanes
+  for (let i = 0; i < 26; i++) {
+    const x = tx(-3200 + rnd() * 6400);
+    const y = ty(-4200 + rnd() * 8400);
     const a = rnd() * Math.PI * 2;
-    const len = 80 + rnd() * 240;
-    const curve = (rnd() - 0.5) * 120;
-    ctx.strokeStyle = `rgba(5,5,7,${0.18 + rnd() * 0.18})`;
-    ctx.lineWidth = 5;
-    for (const off of [-7, 7]) {
+    const len = (260 + rnd() * 680) * sc;
+    const curve = (rnd() - 0.5) * 260 * sc;
+    ctx.strokeStyle = `rgba(10,11,16,${0.18 + rnd() * 0.16})`;
+    ctx.lineWidth = 15 * sc;
+    for (const off of [-28 * sc, 28 * sc]) {
       ctx.beginPath();
       const ox = Math.cos(a + Math.PI / 2) * off;
       const oy = Math.sin(a + Math.PI / 2) * off;
       ctx.moveTo(x + ox, y + oy);
-      ctx.quadraticCurveTo(x + ox + Math.cos(a) * len * 0.5 + curve, y + oy + Math.sin(a) * len * 0.5, x + ox + Math.cos(a) * len, y + oy + Math.sin(a) * len);
+      ctx.quadraticCurveTo(
+        x + ox + Math.cos(a) * len * 0.5 + curve,
+        y + oy + Math.sin(a) * len * 0.5,
+        x + ox + Math.cos(a) * len,
+        y + oy + Math.sin(a) * len
+      );
       ctx.stroke();
     }
   }
-  drawTarmacTeamPaint(ctx, w, h, rnd);
-}
 
-/**
- * Neon City street dressing (original layout): each half washed in its team colour with big worn
- * painted zones, chevrons and lane stripes; zebra crossings and dashed lane lines; and wet puddles
- * that catch the neon skyline. Texture y = 0 is the orange end, y = h the blue end.
- */
-function drawTarmacTeamPaint(ctx: CanvasRenderingContext2D, w: number, h: number, rnd: () => number): void {
-  const ORANGE = '255, 112, 24';
-  const BLUE = '24, 132, 255';
-  // 1. Strong team tint over each half, fading toward midfield
-  const tint = (rgb: string, y0: number, y1: number) => {
-    const g = ctx.createLinearGradient(0, y0, 0, y1);
-    g.addColorStop(0, `rgba(${rgb}, 0.42)`);
-    g.addColorStop(0.7, `rgba(${rgb}, 0.16)`);
-    g.addColorStop(1, `rgba(${rgb}, 0.03)`);
+  // ---- 2. Darkened Wall-Curb Gutter Apron, Storm Drain Grates & Cast-Iron Tokyo Manhole Covers ----
+  const addEdgeShade = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, 'rgba(8,10,18,0.52)');
+    g.addColorStop(1, 'rgba(8,10,18,0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, Math.min(y0, y1), w, Math.abs(y1 - y0));
+    ctx.fillRect(rx, ry, rw, rh);
   };
-  tint(ORANGE, 0, h * 0.5);
-  tint(BLUE, h, h * 0.5);
+  const apronX = 360 * sc;
+  const apronY = 260 * sc;
+  addEdgeShade(0, 0, apronX, 0, 0, 0, apronX, h);
+  addEdgeShade(w, 0, w - apronX, 0, w - apronX, 0, apronX, h);
+  addEdgeShade(0, 0, 0, apronY, 0, 0, w, apronY);
+  addEdgeShade(0, h, 0, h - apronY, 0, h - apronY, w, apronY);
 
-  // Worn paint: draw a shape, then knock random chips out of it so the asphalt shows through
-  const wornFill = (rgb: string, alpha: number, path: () => void) => {
+  // Slotted cast-iron storm drain grates along outer sidewall gutters
+  const drawStormDrain = (xUU: number, zUU: number) => {
+    const cx = tx(xUU);
+    const cy = ty(zUU);
+    const dw = 116 * sc;
+    const dh = 240 * sc;
     ctx.save();
-    path();
-    ctx.clip();
-    ctx.fillStyle = `rgba(${rgb}, ${alpha})`;
-    ctx.fillRect(0, 0, w, h);
-    // Chip the paint: overpaint small flecks with the asphalt tone so it looks worn
-    for (let i = 0; i < 900; i++) {
-      ctx.fillStyle = `rgba(32, 33, 38, ${0.5 + rnd() * 0.5})`;
-      const r = 1 + rnd() * 6;
+    ctx.fillStyle = '#12151d';
+    ctx.fillRect(cx - dw / 2, cy - dh / 2, dw, dh);
+    ctx.strokeStyle = '#5c667a';
+    ctx.lineWidth = 2.6 * px;
+    ctx.strokeRect(cx - dw / 2, cy - dh / 2, dw, dh);
+    ctx.fillStyle = '#384052';
+    const slots = 10;
+    for (let s = 0; s < slots; s++) {
+      const sy = cy - dh / 2 + 5 * px + (s * (dh - 10 * px)) / slots;
+      ctx.fillRect(cx - dw / 2 + 4 * px, sy, dw - 8 * px, 3.2 * px);
+    }
+    ctx.fillRect(cx - 2 * px, cy - dh / 2 + 3 * px, 4 * px, dh - 6 * px);
+    ctx.restore();
+  };
+  for (const side of [-1, 1]) {
+    for (const zUU of [-3072, -1536, 1536, 3072]) {
+      drawStormDrain(side * 3920, zUU);
+    }
+  }
+
+  // Detailed circular Tokyo cast-iron manhole covers (concentric geometric rings + radial ribs)
+  const drawManhole = (xUU: number, zUU: number) => {
+    const cx = tx(xUU);
+    const cy = ty(zUU);
+    const r = 114 * sc;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = '#181c26';
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 4 * px, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#40485a';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#737f99';
+    ctx.lineWidth = 2.4 * px;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(18,22,32,0.78)';
+    ctx.lineWidth = 1.8 * px;
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
       ctx.beginPath();
-      ctx.arc(rnd() * w, rnd() * h, r, 0, Math.PI * 2);
+      ctx.moveTo(Math.cos(a) * r * 0.34, Math.sin(a) * r * 0.34);
+      ctx.lineTo(Math.cos(a) * r * 0.86, Math.sin(a) * r * 0.86);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#68748c';
+    ctx.lineWidth = 2.2 * px;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.36, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.14, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  };
+  for (const [mx, mz] of [
+    [-2580, -2450],
+    [2580, 2450],
+    [-2640, 1780],
+    [2640, -1780],
+    [-1980, -3560],
+    [1980, 3560],
+  ] as Array<[number, number]>) {
+    drawManhole(mx, mz);
+  }
+
+  // ---- 3. Neo Tokyo Corner Hazard Gore Zones (導流帯 — bold yellow diagonal hatching in all 4 corners) ----
+  const ROAD_WHITE = 'rgba(244, 248, 255, 0.94)';
+  const ROAD_WHITE_SOFT = 'rgba(232, 240, 252, 0.72)';
+  const ROAD_YELLOW = 'rgba(248, 192, 46, 0.92)';
+  const ROAD_YELLOW_SOFT = 'rgba(246, 186, 42, 0.72)';
+  const ORANGE_NEON = 'rgba(255, 126, 36, 0.92)';
+  const ORANGE_SOFT = 'rgba(255, 126, 36, 0.40)';
+  const BLUE_NEON = 'rgba(42, 178, 255, 0.92)';
+  const BLUE_SOFT = 'rgba(42, 178, 255, 0.40)';
+
+  const drawCornerGore = (sx: number, sz: number) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(tx(sx * 2944), ty(sz * 4960));
+    ctx.lineTo(tx(sx * 3840), ty(sz * 3968));
+    ctx.lineTo(tx(sx * 3420), ty(sz * 3460));
+    ctx.lineTo(tx(sx * 2380), ty(sz * 4520));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(18, 21, 30, 0.42)';
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = ROAD_YELLOW_SOFT;
+    ctx.lineWidth = 36 * sc;
+    const step = 128 * sc;
+    const xMin = Math.min(tx(sx * 2200), tx(sx * 4000));
+    const yMin = Math.min(ty(sz * 3300), ty(sz * 5100));
+    const yMax = Math.max(ty(sz * 3300), ty(sz * 5100));
+    const span = yMax - yMin;
+    for (let d = -span; d < span * 2.2; d += step) {
+      ctx.beginPath();
+      if (sx * sz > 0) {
+        ctx.moveTo(xMin + d, yMin);
+        ctx.lineTo(xMin + d - span, yMax);
+      } else {
+        ctx.moveTo(xMin + d, yMin);
+        ctx.lineTo(xMin + d + span, yMax);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.strokeStyle = ROAD_YELLOW;
+    ctx.lineWidth = 12 * sc;
+    ctx.stroke();
+    ctx.restore();
+  };
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      drawCornerGore(sx, sz);
+    }
+  }
+
+  // ---- 4. Neo Tokyo Team-Colored Urban Expressway Curb Strips, Lane Chevrons & Goal Crease Hatching ----
+  const boxW = 3200;
+  const boxH = 1280;
+  const innerW = RL_CONST.GOAL_HALF_WIDTH * 2;
+  const innerH = 560;
+
+  for (const [isOrange, softCol, strongCol] of [
+    [true, ORANGE_SOFT, ORANGE_NEON],
+    [false, BLUE_SOFT, BLUE_NEON],
+  ] as Array<[boolean, string, string]>) {
+    const dir = isOrange ? 1 : -1; // +1 going from orange end toward midfield
+    const zEnd = isOrange ? -5120 : 5120;
+
+    // Subtle team glow wash right inside the goal mouth & penalty approach
+    const gMouth = ctx.createLinearGradient(0, ty(zEnd), 0, ty(zEnd + dir * 1450));
+    gMouth.addColorStop(0, isOrange ? 'rgba(255, 122, 32, 0.34)' : 'rgba(38, 174, 255, 0.34)');
+    gMouth.addColorStop(0.55, isOrange ? 'rgba(255, 122, 32, 0.09)' : 'rgba(38, 174, 255, 0.09)');
+    gMouth.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = gMouth;
+    ctx.fillRect(tx(-2200), Math.min(ty(zEnd), ty(zEnd + dir * 1450)), 4400 * sc, 1450 * sc);
+
+    // Crisp team-colored expressway lane accent bars along outer road shoulders
+    for (const sx of [-1, 1]) {
+      ctx.fillStyle = softCol;
+      const y0 = ty(zEnd + dir * 1260);
+      const y1 = ty(zEnd + dir * 4620);
+      ctx.fillRect(tx(sx * 3200) - 24 * sc, Math.min(y0, y1), 48 * sc, Math.abs(y1 - y0));
+      ctx.fillStyle = strongCol;
+      ctx.fillRect(tx(sx * 3200) - 6 * sc, Math.min(y0, y1), 12 * sc, Math.abs(y1 - y0));
+    }
+
+    // Subtle painted team-accented chevron ticks along the central approach corridor
+    ctx.strokeStyle = softCol;
+    ctx.lineWidth = 14 * sc;
+    for (const zOff of [1620, 1820, 2020]) {
+      const zy = ty(zEnd + dir * zOff);
+      ctx.beginPath();
+      ctx.moveTo(tx(-310), zy - dir * 75 * sc);
+      ctx.lineTo(tx(0), zy + dir * 40 * sc);
+      ctx.lineTo(tx(310), zy - dir * 75 * sc);
+      ctx.stroke();
+    }
+
+    // Inner goal crease diagonal urban "KEEP CLEAR" hatching
+    const gx0 = tx(-innerW / 2);
+    const gy0 = Math.min(ty(zEnd), ty(zEnd + dir * innerH));
+    const gw = innerW * sc;
+    const gh = innerH * sc;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(gx0, gy0, gw, gh);
+    ctx.clip();
+    ctx.fillStyle = isOrange ? 'rgba(255, 122, 32, 0.16)' : 'rgba(38, 174, 255, 0.16)';
+    ctx.fillRect(gx0, gy0, gw, gh);
+    ctx.strokeStyle = softCol;
+    ctx.lineWidth = 24 * sc;
+    for (let d = -gh; d < gw + gh; d += 86 * sc) {
+      ctx.beginPath();
+      ctx.moveTo(gx0 + d, gy0);
+      ctx.lineTo(gx0 + d - gh, gy0 + gh);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Outer penalty box corner brackets (team-accented)
+    ctx.strokeStyle = strongCol;
+    ctx.lineWidth = 12 * sc;
+    const pyBox = ty(zEnd + dir * boxH);
+    for (const sx of [-1, 1]) {
+      const pxBox = tx(sx * (boxW / 2));
+      ctx.beginPath();
+      ctx.moveTo(pxBox - sx * 230 * sc, pyBox - dir * 28 * sc);
+      ctx.lineTo(pxBox - sx * 28 * sc, pyBox - dir * 28 * sc);
+      ctx.lineTo(pxBox - sx * 28 * sc, pyBox - dir * 230 * sc);
+      ctx.stroke();
+    }
+  }
+
+  // ---- 5. Multi-Lane Japanese Expressway Lines (Double Yellow Shoulders + Dashed White Lanes + Road Studs) ----
+  // Double solid yellow outer expressway lines separating main roadway from curb shoulders
+  for (const sx of [-1, 1]) {
+    const xInner = sx * 3040;
+    const xOuter = sx * 3098;
+    ctx.strokeStyle = ROAD_YELLOW;
+    ctx.lineWidth = 15 * sc;
+    for (const lx of [xInner, xOuter]) {
+      ctx.beginPath();
+      ctx.moveTo(tx(lx), ty(-3980));
+      ctx.lineTo(tx(lx), ty(-640));
+      ctx.moveTo(tx(lx), ty(640));
+      ctx.lineTo(tx(lx), ty(3980));
+      ctx.stroke();
+    }
+  }
+
+  // Crisp dashed white lane dividers running lengthwise (4-lane Tokyo avenue at x = ±1024 and ±2048)
+  for (const lx of [-2048, -1024, 1024, 2048]) {
+    const dashLen = 280;
+    const gapLen = 240;
+    for (let z = -3760; z < 3680; z += dashLen + gapLen) {
+      const zMid = z + dashLen * 0.5;
+      if (Math.abs(zMid) < 1520) continue;
+      if (Math.abs(lx) <= 1650 && Math.abs(zMid) > 3720) continue;
+      ctx.fillStyle = ROAD_WHITE_SOFT;
+      ctx.fillRect(tx(lx) - 9 * sc, ty(z), 18 * sc, dashLen * sc);
+      // Reflective cat's-eye road stud centered in the gap between dashes
+      const zStud = z + dashLen + gapLen * 0.5;
+      if (Math.abs(zStud) > 1520 && Math.abs(zStud) < 3700) {
+        ctx.fillStyle = 'rgba(255, 245, 210, 0.78)';
+        ctx.fillRect(tx(lx) - 10 * sc, ty(zStud) - 10 * sc, 20 * sc, 20 * sc);
+      }
+    }
+  }
+
+  // Double-yellow center road spine divider between penalty box and midfield crosswalk
+  ctx.fillStyle = ROAD_YELLOW_SOFT;
+  for (const [zStart, zEnd] of [
+    [-3560, -1620],
+    [1620, 3560],
+  ] as Array<[number, number]>) {
+    for (let z = zStart; z < zEnd - 120; z += 420) {
+      for (const ox of [-20, 20]) {
+        ctx.fillRect(tx(ox) - 7 * sc, ty(z), 14 * sc, 230 * sc);
+      }
+    }
+  }
+
+  // ---- 6. Shibuya-Style Zebra Crosswalks (横断歩道), Stop Lines (停止線) & Diamond Warning Markers (◇) ----
+  const drawHorizontalCrosswalk = (zCenter: number) => {
+    const barW = 94;
+    const stepX = 198;
+    const barH = 330;
+    ctx.fillStyle = ROAD_WHITE;
+    for (let x = -2860; x <= 2860 - barW; x += stepX) {
+      ctx.fillRect(tx(x), ty(zCenter - barH / 2), barW * sc, barH * sc);
+    }
+    // Bold white stop bar (停止線) on the approaching side of each crosswalk
+    const stopZ = zCenter > 0 ? zCenter + 275 : zCenter - 275;
+    ctx.fillStyle = ROAD_WHITE;
+    ctx.fillRect(tx(-2940), ty(stopZ) - 16 * sc, 5880 * sc, 32 * sc);
+  };
+  drawHorizontalCrosswalk(-1240);
+  drawHorizontalCrosswalk(1240);
+
+  // Side-avenue vertical crosswalks at midfield (flanking the center circle left & right)
+  const drawVerticalCrosswalk = (xCenter: number) => {
+    const barH = 76;
+    const stepZ = 160;
+    const barW = 248;
+    ctx.fillStyle = ROAD_WHITE_SOFT;
+    for (let z = -880; z <= 880 - barH; z += stepZ) {
+      if (Math.abs(z + barH / 2) < 62) continue; // keep midfield line crisp
+      ctx.fillRect(tx(xCenter - barW / 2), ty(z), barW * sc, barH * sc);
+    }
+  };
+  drawVerticalCrosswalk(-2480);
+  drawVerticalCrosswalk(2480);
+
+  // Authentic Japanese crosswalk-ahead diamond road markings (◇) painted before each crossing
+  const drawCrosswalkDiamond = (xUU: number, zUU: number) => {
+    const cx = tx(xUU);
+    const cy = ty(zUU);
+    const rx = 64 * sc;
+    const ry = 138 * sc;
+    ctx.save();
+    ctx.strokeStyle = ROAD_WHITE_SOFT;
+    ctx.lineWidth = 18 * sc;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - ry);
+    ctx.lineTo(cx + rx, cy);
+    ctx.lineTo(cx, cy + ry);
+    ctx.lineTo(cx - rx, cy);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  };
+  for (const dz of [-1, 1]) {
+    drawCrosswalkDiamond(-512, dz * 2220);
+    drawCrosswalkDiamond(512, dz * 2220);
+  }
+
+  // ---- 7. Painted Japanese Road Lane Arrows & Authentic Street Stencils ----
+  const drawRoadArrow = (xUU: number, zUU: number, dirZ: number, turnDir: -1 | 0 | 1 = 0) => {
+    ctx.save();
+    ctx.translate(tx(xUU), ty(zUU));
+    if (dirZ < 0) ctx.rotate(Math.PI);
+    ctx.fillStyle = ROAD_WHITE;
+    ctx.beginPath();
+    ctx.moveTo(-28 * sc, -188 * sc);
+    ctx.lineTo(28 * sc, -188 * sc);
+    ctx.lineTo(28 * sc, 56 * sc);
+    ctx.lineTo(88 * sc, 56 * sc);
+    ctx.lineTo(0, 208 * sc);
+    ctx.lineTo(-88 * sc, 56 * sc);
+    ctx.lineTo(-28 * sc, 56 * sc);
+    ctx.closePath();
+    ctx.fill();
+    if (turnDir !== 0) {
+      // Classic Japanese combined straight + turn lane arrow
+      ctx.beginPath();
+      ctx.moveTo(turnDir * 24 * sc, -62 * sc);
+      ctx.lineTo(turnDir * 100 * sc, -62 * sc);
+      ctx.lineTo(turnDir * 100 * sc, -98 * sc);
+      ctx.lineTo(turnDir * 174 * sc, -30 * sc);
+      ctx.lineTo(turnDir * 100 * sc, 38 * sc);
+      ctx.lineTo(turnDir * 100 * sc, 2 * sc);
+      ctx.lineTo(turnDir * 24 * sc, 2 * sc);
+      ctx.closePath();
       ctx.fill();
     }
     ctx.restore();
   };
 
-  for (const [rgb, end] of [[ORANGE, 0], [BLUE, 1]] as Array<[string, number]>) {
-    const dir = end === 0 ? 1 : -1; // +1: moving down from the orange end
-    const yEnd = end === 0 ? 0 : h;
-    // Big painted apron in front of the goal (trapezoid)
-    wornFill(rgb, 0.85, () => {
+  for (const dirZ of [1, -1]) {
+    const zNear = dirZ > 0 ? -2580 : 2580;
+    drawRoadArrow(-1536, zNear, dirZ, 0);
+    drawRoadArrow(1536, zNear, dirZ, 0);
+    drawRoadArrow(-512, dirZ > 0 ? -3120 : 3120, dirZ, 0);
+    drawRoadArrow(512, dirZ > 0 ? -3120 : 3120, dirZ, 0);
+    drawRoadArrow(-2560, dirZ > 0 ? -2960 : 2960, dirZ, 1);
+    drawRoadArrow(2560, dirZ > 0 ? -2960 : 2960, dirZ, -1);
+  }
+
+  // Painted Japanese road stencils (止まれ = STOP, 注意 = CAUTION, 40 speed oval, NEO TOKYO / ネオ東京)
+  const drawRoadText = (
+    text: string,
+    xUU: number,
+    zUU: number,
+    rotRad: number,
+    fontPxUU: number,
+    color: string,
+    stretchY = 1.35
+  ) => {
+    ctx.save();
+    ctx.translate(tx(xUU), ty(zUU));
+    ctx.rotate(rotRad);
+    ctx.scale(1, stretchY);
+    ctx.font = `900 ${Math.round(fontPxUU * sc)}px "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Inter", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = color;
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  };
+
+  // "止まれ" (STOP) stenciled crisply before the crosswalk stop bars in both halves
+  drawRoadText('止まれ', -1536, -1870, Math.PI, 162, ROAD_WHITE_SOFT, 1.32);
+  drawRoadText('止まれ', 1536, -1870, Math.PI, 162, ROAD_WHITE_SOFT, 1.32);
+  drawRoadText('止まれ', -1536, 1870, 0, 162, ROAD_WHITE_SOFT, 1.32);
+  drawRoadText('止まれ', 1536, 1870, 0, 162, ROAD_WHITE_SOFT, 1.32);
+
+  // Amber "注意" (CAUTION) stenciled on outer corner approaches
+  drawRoadText('注意', -2560, 1870, 0, 140, ROAD_YELLOW_SOFT, 1.25);
+  drawRoadText('注意', 2560, -1870, Math.PI, 140, ROAD_YELLOW_SOFT, 1.25);
+
+  // "40" Tokyo yellow-ringed speed-limit oval stencils in opposite outer lanes
+  const drawSpeedOval = (xUU: number, zUU: number, rotRad: number) => {
+    ctx.save();
+    ctx.translate(tx(xUU), ty(zUU));
+    ctx.rotate(rotRad);
+    ctx.strokeStyle = ROAD_YELLOW;
+    ctx.lineWidth = 15 * sc;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 160 * sc, 236 * sc, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.font = `900 ${Math.round(176 * sc)}px "Chakra Petch", "Inter", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = ROAD_WHITE;
+    ctx.fillText('40', 0, 8 * sc);
+    ctx.restore();
+  };
+  drawSpeedOval(-2560, -1880, Math.PI);
+  drawSpeedOval(2560, 1880, 0);
+
+  // Sleek "NEO TOKYO" & "ネオ東京" curb-side road branding along outer shoulders
+  drawRoadText('NEO TOKYO', -3540, -2100, -Math.PI / 2, 132, 'rgba(255, 144, 62, 0.58)', 1.05);
+  drawRoadText('ネオ東京', 3540, -2100, Math.PI / 2, 138, 'rgba(255, 144, 62, 0.58)', 1.05);
+  drawRoadText('ネオ東京', -3540, 2100, -Math.PI / 2, 138, 'rgba(64, 194, 255, 0.58)', 1.05);
+  drawRoadText('NEO TOKYO', 3540, 2100, Math.PI / 2, 132, 'rgba(64, 194, 255, 0.58)', 1.05);
+
+  // ---- 8. Big Boost Pad Technical Target Rings (exact RocketSim coordinates) ----
+  const drawBoostRing = (xUU: number, zUU: number, accent: string) => {
+    const cx = tx(xUU);
+    const cy = ty(zUU);
+    const rOuter = 236 * sc;
+    const rInner = 170 * sc;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = 'rgba(14, 17, 26, 0.48)';
+    ctx.beginPath();
+    ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 12 * sc;
+    for (let k = 0; k < 4; k++) {
+      const a0 = (k * Math.PI) / 2 + 0.22;
+      const a1 = ((k + 1) * Math.PI) / 2 - 0.22;
       ctx.beginPath();
-      ctx.moveTo(w * 0.22, yEnd);
-      ctx.lineTo(w * 0.78, yEnd);
-      ctx.lineTo(w * 0.66, yEnd + dir * h * 0.13);
-      ctx.lineTo(w * 0.34, yEnd + dir * h * 0.13);
-      ctx.closePath();
-    });
-    // Two long side lane bands
-    for (const x0 of [0.08, 0.86]) {
-      wornFill(rgb, 0.7, () => {
-        ctx.beginPath();
-        ctx.rect(w * x0, yEnd + dir * h * 0.05, w * 0.06, dir * h * 0.36);
-      });
+      ctx.arc(0, 0, rOuter, a0, a1);
+      ctx.stroke();
     }
-    // Chevron arrows pointing at the opponent's goal
-    for (let k = 0; k < 3; k++) {
-      const cy = yEnd + dir * h * (0.2 + k * 0.07);
-      wornFill(rgb, 0.8, () => {
-        ctx.beginPath();
-        ctx.moveTo(w * 0.42, cy);
-        ctx.lineTo(w * 0.5, cy + dir * h * 0.035);
-        ctx.lineTo(w * 0.58, cy);
-        ctx.lineTo(w * 0.58, cy + dir * h * 0.018);
-        ctx.lineTo(w * 0.5, cy + dir * h * 0.053);
-        ctx.lineTo(w * 0.42, cy + dir * h * 0.018);
-        ctx.closePath();
-      });
-    }
-    // Corner hatch blocks
-    for (const xs of [0.02, 0.8]) {
-      wornFill(rgb, 0.55, () => {
-        ctx.beginPath();
-        for (let i = 0; i < 6; i++) ctx.rect(w * (xs + i * 0.03), yEnd + dir * h * 0.02, w * 0.015, dir * h * 0.08);
-      });
-    }
+    ctx.strokeStyle = ROAD_WHITE_SOFT;
+    ctx.lineWidth = 7 * sc;
+    ctx.beginPath();
+    ctx.arc(0, 0, rInner, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  };
+  drawBoostRing(-3072, -4096, ORANGE_NEON);
+  drawBoostRing(3072, -4096, ORANGE_NEON);
+  drawBoostRing(-3072, 4096, BLUE_NEON);
+  drawBoostRing(3072, 4096, BLUE_NEON);
+  drawBoostRing(-3584, 0, ROAD_YELLOW);
+  drawBoostRing(3584, 0, ROAD_YELLOW);
+
+  // ---- 9. Neo Tokyo Center Intersection Crest + Regulation Pitch Markings ----
+  const centerR = 1024 * sc;
+  const cxMid = w / 2;
+  const cyMid = h / 2;
+
+  ctx.save();
+  ctx.translate(cxMid, cyMid);
+  // Subtle darker tarmac roundabout pad inside center circle
+  ctx.fillStyle = 'rgba(16, 20, 30, 0.34)';
+  ctx.beginPath();
+  ctx.arc(0, 0, centerR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Team-split inner cyber-urban semi-arcs (Orange top half, Blue bottom half)
+  ctx.lineWidth = 24 * sc;
+  ctx.strokeStyle = ORANGE_NEON;
+  ctx.beginPath();
+  ctx.arc(0, 0, centerR * 0.84, Math.PI + 0.14, Math.PI * 2 - 0.14);
+  ctx.stroke();
+  ctx.strokeStyle = BLUE_NEON;
+  ctx.beginPath();
+  ctx.arc(0, 0, centerR * 0.84, 0.14, Math.PI - 0.14);
+  ctx.stroke();
+
+  // Technical segmented inner ring + 24 amber compass ticks
+  ctx.strokeStyle = ROAD_WHITE_SOFT;
+  ctx.lineWidth = 9 * sc;
+  ctx.setLineDash([44 * sc, 28 * sc]);
+  ctx.beginPath();
+  ctx.arc(0, 0, centerR * 0.62, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.strokeStyle = ROAD_YELLOW;
+  ctx.lineWidth = 8 * sc;
+  for (let k = 0; k < 24; k++) {
+    const a = (k / 24) * Math.PI * 2;
+    const r0 = centerR * (k % 3 === 0 ? 0.67 : 0.72);
+    const r1 = centerR * 0.78;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+    ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    ctx.stroke();
   }
 
-  // 2. Street markings: zebra crossings either side of midfield, dashed lane lines lengthwise
-  ctx.fillStyle = 'rgba(235, 238, 245, 0.55)';
-  for (const yc of [h * 0.4, h * 0.6]) {
-    for (let x = w * 0.18; x < w * 0.82; x += w * 0.05) ctx.fillRect(x, yc - h * 0.012, w * 0.026, h * 0.024);
+  // Chamfered octagon Tokyo intersection core emblem
+  ctx.beginPath();
+  for (let k = 0; k < 8; k++) {
+    const a = (k * Math.PI) / 4 + Math.PI / 8;
+    const ox = Math.cos(a) * centerR * 0.34;
+    const oy = Math.sin(a) * centerR * 0.34;
+    if (k === 0) ctx.moveTo(ox, oy);
+    else ctx.lineTo(ox, oy);
   }
-  ctx.fillStyle = 'rgba(235, 238, 245, 0.4)';
-  for (const xl of [w * 0.3, w * 0.7]) {
-    for (let y = h * 0.06; y < h * 0.94; y += h * 0.04) {
-      if (Math.abs(y - h * 0.5) < h * 0.13) continue;
-      ctx.fillRect(xl - 2, y, 4, h * 0.02);
-    }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.fill();
+  ctx.strokeStyle = ROAD_WHITE_SOFT;
+  ctx.lineWidth = 9 * sc;
+  ctx.stroke();
+  ctx.restore();
+
+  // Crisp regulation white pitch boundary, midfield line, center circle & penalty boxes
+  const padX = 256 * sc;
+  const padY = 160 * sc;
+  const cornerX = 2944 * sc;
+  const cornerY = 3968 * sc;
+
+  ctx.strokeStyle = 'rgba(246, 250, 255, 0.96)';
+  ctx.lineWidth = 15 * sc;
+  ctx.beginPath();
+  ctx.moveTo(cxMid - cornerX + 24 * sc, padY);
+  ctx.lineTo(cxMid + cornerX - 24 * sc, padY);
+  ctx.lineTo(w - padX, cyMid - cornerY + 24 * sc);
+  ctx.lineTo(w - padX, cyMid + cornerY - 24 * sc);
+  ctx.lineTo(cxMid + cornerX - 24 * sc, h - padY);
+  ctx.lineTo(cxMid - cornerX + 24 * sc, h - padY);
+  ctx.lineTo(padX, cyMid + cornerY - 24 * sc);
+  ctx.lineTo(padX, cyMid - cornerY + 24 * sc);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Midfield line (crisp white + amber flanking stripes outside the center circle)
+  ctx.strokeStyle = ROAD_YELLOW_SOFT;
+  ctx.lineWidth = 8 * sc;
+  for (const oz of [-42, 42]) {
+    ctx.beginPath();
+    ctx.moveTo(padX, ty(oz));
+    ctx.lineTo(cxMid - centerR - 20 * sc, ty(oz));
+    ctx.moveTo(cxMid + centerR + 20 * sc, ty(oz));
+    ctx.lineTo(w - padX, ty(oz));
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(246, 250, 255, 0.96)';
+  ctx.lineWidth = 15 * sc;
+  ctx.beginPath();
+  ctx.moveTo(padX, cyMid);
+  ctx.lineTo(w - padX, cyMid);
+  ctx.stroke();
+
+  // Center circle & crisp kickoff spot
+  ctx.beginPath();
+  ctx.arc(cxMid, cyMid, centerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cxMid, cyMid, 50 * sc, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+  ctx.beginPath();
+  ctx.arc(cxMid, cyMid, 22 * sc, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Penalty boxes, inner goal creases & penalty arcs
+  const boxWpx = boxW * sc;
+  const boxHpx = boxH * sc;
+  const innerWpx = innerW * sc;
+  const innerHpx = innerH * sc;
+  ctx.strokeStyle = 'rgba(246, 250, 255, 0.94)';
+  ctx.lineWidth = 14 * sc;
+  ctx.strokeRect((w - boxWpx) / 2, 0, boxWpx, boxHpx);
+  ctx.strokeRect((w - innerWpx) / 2, 0, innerWpx, innerHpx);
+  ctx.strokeRect((w - boxWpx) / 2, h - boxHpx, boxWpx, boxHpx);
+  ctx.strokeRect((w - innerWpx) / 2, h - innerHpx, innerWpx, innerHpx);
+
+  ctx.beginPath();
+  ctx.arc(cxMid, boxHpx, 296 * sc, 0, Math.PI);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cxMid, h - boxHpx, 296 * sc, Math.PI, Math.PI * 2);
+  ctx.stroke();
+
+  // ---- 10. Subtle Paint Micro-Scuff Pass (blends crisp vector paint naturally onto real wet tarmac) ----
+  for (let i = 0; i < 22000; i++) {
+    const x = rnd() * w;
+    const y = rnd() * h;
+    ctx.fillStyle = `rgba(52, 57, 68, ${0.18 + rnd() * 0.26})`;
+    const r = (1 + rnd() * 2.0) * px;
+    ctx.fillRect(x, y, r, r);
   }
 
-  // (rain puddles are drawn live by NeonSkyline: organic shapes + real reflections)
+  // ---- 11. Bright Illuminated Team Goal-Line Thresholds (drawn clean on top) ----
+  ctx.strokeStyle = '#ff8a2b';
+  ctx.lineWidth = 24 * sc;
+  ctx.beginPath();
+  ctx.moveTo((w - innerWpx) / 2, 9 * sc);
+  ctx.lineTo((w + innerWpx) / 2, 9 * sc);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.moveTo((w - innerWpx) / 2, h - 9 * sc);
+  ctx.lineTo((w + innerWpx) / 2, h - 9 * sc);
+  ctx.stroke();
 }
 
 function createPitchTexture(surface: 'turf' | 'tarmac' = 'turf'): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 1280;
+  const w = surface === 'tarmac' ? 3200 : 1024;
+  const h = surface === 'tarmac' ? 4000 : 1280;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
   if (surface === 'tarmac') {
-    drawTarmacBase(ctx, w, h);
-  } else {
+    drawNeoTokyoFloor(ctx, w, h);
+    const map = new THREE.CanvasTexture(canvas);
+    map.flipY = false;
+    map.anisotropy = 16;
+    map.colorSpace = THREE.SRGBColorSpace;
+    return map;
+  }
+
   // Mowed grass: alternating light/dark bands with natural colour variation
   const stripeCount = 20;
   const stripeH = h / stripeCount;
@@ -456,8 +1096,6 @@ function createPitchTexture(surface: 'turf' | 'tarmac' = 'turf'): THREE.CanvasTe
     ctx.fillRect(x, y, 2, 2);
   }
 
-  }
-  if (surface === 'turf') {
   // Subtle darkened ramp-transition apron along pitch edge right before the opaque kickboard lip
   const rampApronX = (280 / 8192) * w;
   const rampApronY = (200 / 10240) * h;
@@ -487,8 +1125,6 @@ function createPitchTexture(surface: 'turf' | 'tarmac' = 'turf'): THREE.CanvasTe
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
-  }
-
   }
 
   // Subtle team-zone color washes near each goal mouth
@@ -1109,13 +1745,13 @@ export class ArenaRenderer {
     if (theme === 'neon') {
       this.asphaltDetailTex ??= createGroundDetailTexture('asphalt');
       this.groundDetail.value = this.asphaltDetailTex;
-      this.groundDetailStrength.value = 0.4;
+      this.groundDetailStrength.value = 0.34;
     } else {
       this.groundDetail.value = this.grassDetailTex;
       this.groundDetailStrength.value = 0.55;
     }
     if (theme === 'neon') {
-      this.pitchMat.color.setHex(0xd8d4e6);
+      this.pitchMat.color.setHex(0xf4f0ff);
       // Neon city: magenta-tinted glass and cue lines over the night palette
       this.wallMat.color.setHex(0xf2dcff);
       this.ceilingMat.color.setHex(0xe9d5ff);
