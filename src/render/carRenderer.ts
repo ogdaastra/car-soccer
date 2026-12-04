@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BOSS_BODY_INDEX, getCarBodySpec, CAR_PAINT_PRESETS, CarBodySpec, CarPaintPreset } from '../physics/constants';
 import { MultiCarState, SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
-import { FennecTemplate, getFennecTemplateSync, loadFennecTemplate } from './fennecAsset';
+import { GlbCarTemplate, getGlbCarTemplateSync, hasGlbCarModel, loadGlbCarTemplate } from './carAssets';
 import { BOSS_BACK_WHEEL_W, BOSS_FRONT_WHEEL_W, buildBossCar } from './bossCar';
 import { BOOST_TRAILS, BoostTrailStyle, DECAL_COLORS, DEFAULT_LOADOUT, Loadout, PAINTS, RIM_COLORS, TEAM_RGB } from '../cosmetics/catalog';
 import {
@@ -113,6 +113,138 @@ function getTireTreadTexture(): THREE.CanvasTexture {
   return tireTreadTex;
 }
 
+interface GlbCarProfile {
+  exhaustLeft: [number, number, number];
+  exhaustRight: [number, number, number];
+  frontVisualRadius: number;
+  backVisualRadius: number;
+  frontVisualTrackX: number;
+  backVisualTrackX: number;
+  customFrontWheelWidth: number;
+  customBackWheelWidth: number;
+  /** Fixed roof mount for toppers; omit to auto-compute from bodyGeo bounding box top */
+  topperAnchor?: [number, number, number];
+  /** Optional upper Y cap for decal projection bounds (prevents tall wings from stretching side decals upward) */
+  decalBoundsMaxY?: number;
+  chassisStyle: {
+    roughness: number;
+    metalness: number;
+    envMapIntensity: number;
+  };
+  stockRimStyle: {
+    color: number;
+    emissive: number;
+    emissiveIntensity: number;
+    roughness: number;
+    metalness: number;
+    envMapIntensity: number;
+  };
+  treadStyle: {
+    color: number;
+    roughness: number;
+    metalness: number;
+    envMapIntensity: number;
+  };
+  aoMapIntensity?: number;
+}
+
+const GLB_CAR_PROFILES: Record<number, GlbCarProfile> = {
+  // Authentic 3D Octane + Black Dieci stock wheels
+  0: {
+    exhaustLeft: [-12.5, 10.6, 49.5],
+    exhaustRight: [12.5, 10.6, 49.5],
+    frontVisualRadius: 12.31,
+    backVisualRadius: 14.12,
+    frontVisualTrackX: 25.9,
+    backVisualTrackX: 28.12,
+    customFrontWheelWidth: 12.0,
+    customBackWheelWidth: 14.2,
+    topperAnchor: [0, 33.1, -8.0],
+    decalBoundsMaxY: 33.5,
+    chassisStyle: {
+      roughness: 0.38,
+      metalness: 0.42,
+      envMapIntensity: 1.05,
+    },
+    stockRimStyle: {
+      color: 0x282e3a,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+      roughness: 0.22,
+      metalness: 0.78,
+      envMapIntensity: 1.55,
+    },
+    treadStyle: {
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.06,
+      envMapIntensity: 0.34,
+    },
+    aoMapIntensity: 0.55,
+  },
+  // Authentic 3D Dominus + Cristiano stock wheels
+  1: {
+    exhaustLeft: [-11.8, 10.2, 57.8],
+    exhaustRight: [11.8, 10.2, 57.8],
+    frontVisualRadius: 12.19,
+    backVisualRadius: 13.24,
+    frontVisualTrackX: 31.16,
+    backVisualTrackX: 32.03,
+    customFrontWheelWidth: 12.2,
+    customBackWheelWidth: 13.4,
+    topperAnchor: [0, 23.6, 3.0],
+    chassisStyle: {
+      roughness: 0.38,
+      metalness: 0.42,
+      envMapIntensity: 1.05,
+    },
+    stockRimStyle: {
+      color: 0x343b48,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+      roughness: 0.28,
+      metalness: 0.62,
+      envMapIntensity: 1.45,
+    },
+    treadStyle: {
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.06,
+      envMapIntensity: 0.34,
+    },
+  },
+  // Authentic 3D Fennec + Alpha Goldstone stock wheels
+  6: {
+    exhaustLeft: [-11.6, 6.1, 57.5],
+    exhaustRight: [11.6, 6.1, 57.5],
+    frontVisualRadius: 12.41,
+    backVisualRadius: 13.38,
+    frontVisualTrackX: 29.4,
+    backVisualTrackX: 30.2,
+    customFrontWheelWidth: 13.6,
+    customBackWheelWidth: 15.6,
+    chassisStyle: {
+      roughness: 0.44,
+      metalness: 0.36,
+      envMapIntensity: 0.85,
+    },
+    stockRimStyle: {
+      color: 0xffffff,
+      emissive: 0x3b2602,
+      emissiveIntensity: 0.26,
+      roughness: 0.26,
+      metalness: 0.66,
+      envMapIntensity: 1.35,
+    },
+    treadStyle: {
+      color: 0x222730,
+      roughness: 0.82,
+      metalness: 0.08,
+      envMapIntensity: 0.28,
+    },
+  },
+};
+
 export class CarRenderer {
   public readonly group = new THREE.Group();
   public readonly debugGroup = new THREE.Group();
@@ -161,8 +293,8 @@ export class CarRenderer {
   private backVisualRadius = 18.4;
   private frontVisualTrackX = 25.9;
   private backVisualTrackX = 29.5;
-  private fennecAssetPending = false;
-  private fennecLoadedMeshActive = false;
+  private glbPendingBodies = new Set<number>();
+  private glbLoadedBodyIndex = -1;
   /** 2 for the boss body: scales boost flames and the contact shadow */
   private fxScale = 1;
   private brakeLightMat!: THREE.MeshBasicMaterial;
@@ -650,13 +782,14 @@ export class CarRenderer {
    * only), for the Prototype boost's holographic afterimages. Rebuilt when the body changes.
    */
   public getGhostGeometry(): THREE.BufferGeometry | null {
-    if (this.ghostGeo && this.ghostGeoBody === this.currentBodyIndex && this.ghostGeoGlb === this.fennecLoadedMeshActive) {
+    const isGlb = this.glbLoadedBodyIndex === this.currentBodyIndex;
+    if (this.ghostGeo && this.ghostGeoBody === this.currentBodyIndex && this.ghostGeoGlb === isGlb) {
       return this.ghostGeo;
     }
     this.ghostGeo?.dispose();
     this.ghostGeo = null;
     this.ghostGeoBody = this.currentBodyIndex;
-    this.ghostGeoGlb = this.fennecLoadedMeshActive;
+    this.ghostGeoGlb = isGlb;
     this.group.updateMatrixWorld(true);
     const inv = new THREE.Matrix4().copy(this.group.matrixWorld).invert();
     const rel = new THREE.Matrix4();
@@ -738,7 +871,7 @@ export class CarRenderer {
     this.wheelSpins = [];
     this.suspensionArms = [];
     this.envMaterials = [];
-    this.fennecLoadedMeshActive = false;
+    this.glbLoadedBodyIndex = -1;
     this.fxScale = bodyIndex === BOSS_BODY_INDEX ? 2 : 1;
 
     const spec: CarBodySpec = getCarBodySpec(bodyIndex);
@@ -758,20 +891,20 @@ export class CarRenderer {
       return;
     }
 
-    // Use the authentic 3D Fennec model (converted from USDZ -> optimized GLB) under the Fennec section!
-    if (bodyIndex === 6) {
-      const tpl = getFennecTemplateSync();
+    // Use authentic 3D GLB car models (Octane, Dominus, Fennec) with full paint/decal/shader/wheel parity
+    if (hasGlbCarModel(bodyIndex)) {
+      const tpl = getGlbCarTemplateSync(bodyIndex);
       if (tpl) {
-        this.buildGlbFennec(tpl, spec, paint);
+        this.buildGlbCar(bodyIndex, tpl, spec, paint);
         return;
       }
-      if (!this.fennecAssetPending) {
-        this.fennecAssetPending = true;
-        void loadFennecTemplate().then((loaded) => {
-          this.fennecAssetPending = false;
-          if (loaded && this.currentBodyIndex === 6 && !this.fennecLoadedMeshActive) {
+      if (!this.glbPendingBodies.has(bodyIndex)) {
+        this.glbPendingBodies.add(bodyIndex);
+        void loadGlbCarTemplate(bodyIndex).then((loaded) => {
+          this.glbPendingBodies.delete(bodyIndex);
+          if (loaded && this.currentBodyIndex === bodyIndex && this.glbLoadedBodyIndex !== bodyIndex) {
             this.currentBodyIndex = -1;
-            this.rebuildBody(6);
+            this.rebuildBody(bodyIndex);
           }
         });
       }
@@ -1491,14 +1624,15 @@ export class CarRenderer {
     }
   }
 
-  private buildGlbFennec(tpl: FennecTemplate, spec: CarBodySpec, paint: CarPaintPreset): void {
-    this.fennecLoadedMeshActive = true;
+  private buildGlbCar(bodyIndex: number, tpl: GlbCarTemplate, spec: CarBodySpec, paint: CarPaintPreset): void {
+    const profile = GLB_CAR_PROFILES[bodyIndex] ?? GLB_CAR_PROFILES[6];
+    this.glbLoadedBodyIndex = bodyIndex;
 
     const [len, wid, hgt] = spec.hitboxSize;
     const [ox, oy, oz] = spec.hitboxOffset;
     const c = new THREE.Vector3(oy, oz, -ox);
 
-    // Authentic Fennec PBR materials: team-recolorable primary body & painted trim + full textured chassis & Alpha Goldstones!
+    // Authentic 3D car PBR materials: team-recolorable primary body with full decal/finish shader + painted trim + textured chassis
     const bodyMat = createPaintMaterial({
       primary: paint.primary,
       secondary: paint.secondary,
@@ -1511,9 +1645,23 @@ export class CarRenderer {
       boundsSize: new THREE.Vector3(84, 50, 130),
       objOffset: new THREE.Vector3(),
     });
+    if (tpl.bodyAoMap && profile.aoMapIntensity) {
+      bodyMat.aoMap = tpl.bodyAoMap;
+      bodyMat.aoMapIntensity = profile.aoMapIntensity;
+    }
     {
       const box = fitPaintMaterialToGeometry(bodyMat, tpl.bodyGeo, new THREE.Vector3());
-      this.topperAnchor.set((box.min.x + box.max.x) * 0.5, box.max.y - 0.5, (box.min.z + box.max.z) * 0.5 + 6);
+      if (profile.decalBoundsMaxY !== undefined) {
+        const u = (bodyMat.userData as { cosUniforms?: Record<string, { value: unknown }> }).cosUniforms;
+        if (u?.uBoundsSize) {
+          (u.uBoundsSize.value as THREE.Vector3).y = Math.max(1, profile.decalBoundsMaxY - box.min.y);
+        }
+      }
+      if (profile.topperAnchor) {
+        this.topperAnchor.set(...profile.topperAnchor);
+      } else {
+        this.topperAnchor.set((box.min.x + box.max.x) * 0.5, box.max.y - 0.5, (box.min.z + box.max.z) * 0.5 + 6);
+      }
     }
     const trimMat = new THREE.MeshStandardMaterial({
       color: paint.secondary,
@@ -1525,10 +1673,10 @@ export class CarRenderer {
     const chassisMat = new THREE.MeshStandardMaterial({
       map: tpl.chassisMap,
       color: 0xffffff,
-      roughness: 0.44,
-      metalness: 0.36,
+      roughness: profile.chassisStyle.roughness,
+      metalness: profile.chassisStyle.metalness,
       envMap: this.envMap,
-      envMapIntensity: 0.85,
+      envMapIntensity: profile.chassisStyle.envMapIntensity,
     });
     const windowMat = new THREE.MeshStandardMaterial({
       color: 0x101c2e,
@@ -1539,27 +1687,27 @@ export class CarRenderer {
       envMap: this.envMap,
       envMapIntensity: 1.15,
     });
-    const headlightsMat = new THREE.MeshBasicMaterial({ color: 0xf4faff });
     const rimMat = new THREE.MeshStandardMaterial({
       map: tpl.rimMap,
       normalMap: tpl.rimNormalMap,
       normalScale: new THREE.Vector2(0.85, 0.85),
-      color: 0xffffff,
-      emissive: 0x3b2602,
-      emissiveIntensity: 0.26,
-      roughness: 0.26,
-      metalness: 0.66,
+      color: profile.stockRimStyle.color,
+      emissive: profile.stockRimStyle.emissive,
+      emissiveIntensity: profile.stockRimStyle.emissiveIntensity,
+      roughness: profile.stockRimStyle.roughness,
+      metalness: profile.stockRimStyle.metalness,
       envMap: this.envMap,
-      envMapIntensity: 1.35,
+      envMapIntensity: profile.stockRimStyle.envMapIntensity,
     });
     const treadMat = new THREE.MeshStandardMaterial({
-      color: 0x222730,
+      map: tpl.treadMap,
+      color: profile.treadStyle.color,
       normalMap: tpl.treadNormalMap,
       normalScale: new THREE.Vector2(0.9, 0.9),
-      roughness: 0.82,
-      metalness: 0.08,
+      roughness: profile.treadStyle.roughness,
+      metalness: profile.treadStyle.metalness,
       envMap: this.envMap,
-      envMapIntensity: 0.28,
+      envMapIntensity: profile.treadStyle.envMapIntensity,
     });
     this.envMaterials.push(bodyMat, trimMat, chassisMat, windowMat, rimMat, treadMat);
     this.brakeLightMat = new THREE.MeshBasicMaterial({ color: this.brakeIdleColor.clone() });
@@ -1571,23 +1719,26 @@ export class CarRenderer {
       return m;
     };
 
-    // 5 baked chassis meshes aligned 1:1 with RocketSim local car coordinates
+    // Baked chassis meshes aligned 1:1 with RocketSim local car coordinates
     this.bodyMeshGroup.add(
       makeSharedMesh(tpl.bodyGeo, bodyMat, true),
       makeSharedMesh(tpl.trimGeo, trimMat, true),
       makeSharedMesh(tpl.chassisGeo, chassisMat, false),
-      makeSharedMesh(tpl.windowGeo, windowMat, false),
-      makeSharedMesh(tpl.headlightsGeo, headlightsMat, false)
+      makeSharedMesh(tpl.windowGeo, windowMat, false)
     );
+    if (tpl.headlightsGeo) {
+      const headlightsMat = new THREE.MeshBasicMaterial({ color: 0xf4faff });
+      this.bodyMeshGroup.add(makeSharedMesh(tpl.headlightsGeo, headlightsMat, false));
+    }
     this.attachTopper();
 
-    // Exhaust anchors aligned dead-center to the Fennec's dual mid-rear rocket booster thrusters
-    this.exhaustLocalLeft.set(-11.6, 6.1, 57.5);
-    this.exhaustLocalRight.set(11.6, 6.1, 57.5);
+    // Exhaust anchors aligned to the car's dual rear rocket booster thrusters
+    this.exhaustLocalLeft.set(...profile.exhaustLeft);
+    this.exhaustLocalRight.set(...profile.exhaustRight);
     this.boostFlameL.position.copy(this.exhaustLocalLeft);
     this.boostFlameR.position.copy(this.exhaustLocalRight);
 
-    // Exact Bullet Hitbox Wireframe (1:1 Octane/Fennec btBoxShape)
+    // Exact Bullet Hitbox Wireframe (1:1 btBoxShape)
     const boxGeo = new THREE.BoxGeometry(wid, hgt, len);
     const edges = new THREE.EdgesGeometry(boxGeo);
     boxGeo.dispose();
@@ -1603,12 +1754,13 @@ export class CarRenderer {
     this.hitboxWireframe.renderOrder = 997;
     this.bodyMeshGroup.add(this.hitboxWireframe);
 
-    // 4 Live Spinning, Steering, Suspension-Tracked wheels: the model's own Alpha Goldstones on the
-    // Stock wheel, otherwise the chosen wheel style built to the Fennec's wheel sizes.
-    this.frontVisualRadius = 12.41;
-    this.backVisualRadius = 13.38;
-    this.frontVisualTrackX = 29.4;
-    this.backVisualTrackX = 30.2;
+    // 4 Live Spinning, Steering, Suspension-Tracked wheels: the model's own stock wheels
+    // (Diecis on Octane, Cristianos on Dominus, Goldstones on Fennec), otherwise the chosen
+    // custom wheel style built to this car's exact wheel dimensions.
+    this.frontVisualRadius = profile.frontVisualRadius;
+    this.backVisualRadius = profile.backVisualRadius;
+    this.frontVisualTrackX = profile.frontVisualTrackX;
+    this.backVisualTrackX = profile.backVisualTrackX;
     const rearScale = this.backVisualRadius / this.frontVisualRadius;
     const rimCol = RIM_COLORS[this.loadout.rimColor];
     const rimHex = rimCol && rimCol.hex !== null ? (rimCol.hex === 'team' ? (this.team === 0 ? 0x2f8bff : 0xff7a1a) : rimCol.hex) : null;
@@ -1618,9 +1770,10 @@ export class CarRenderer {
     let makeWheel: (isFront: boolean, isLeft: boolean) => WheelParts;
     if (stockWheels) {
       if (rimHex !== null) {
-        // repaint the Goldstones: keep their machined detail (normal map), drop the gold texture
+        // Repaint the stock rims while preserving any normal-map detail
         rimMat.map = null;
         rimMat.emissive.setHex(0x000000);
+        rimMat.emissiveIntensity = 0;
         rimMat.color.setHex(rimHex);
         rimMat.metalness = rimCol.metalness;
         rimMat.roughness = rimCol.roughness;
@@ -1648,8 +1801,8 @@ export class CarRenderer {
           l,
         };
       };
-      const front = look(this.frontVisualRadius, 13.6);
-      const back = look(this.backVisualRadius, 15.6);
+      const front = look(this.frontVisualRadius, profile.customFrontWheelWidth);
+      const back = look(this.backVisualRadius, profile.customBackWheelWidth);
       const pRim = new THREE.MeshStandardMaterial({
         color: paint.rim,
         roughness: front.l.rimRoughness,
@@ -1691,12 +1844,9 @@ export class CarRenderer {
       steerGroup.add(spinGroup);
 
       const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
-      const visOffset = isFront
-        ? this.frontVisualRadius - spec.frontWheelRadius
-        : this.backVisualRadius - spec.backWheelRadius;
       const trackX = isFront ? this.frontVisualTrackX : this.backVisualTrackX;
       const localX = isLeft ? -trackX : trackX;
-      const localY = offset[2] - 8 + visOffset;
+      const localY = -spec.restZ + (isFront ? this.frontVisualRadius : this.backVisualRadius);
       const localZ = -offset[0];
       steerGroup.position.set(localX, localY, localZ);
       this.bodyMeshGroup.add(steerGroup);
@@ -1877,7 +2027,9 @@ export class CarRenderer {
 
       const trackX = isFront ? this.frontVisualTrackX : this.backVisualTrackX;
       const localX = isLeft ? -trackX : trackX;
-      const localY = offset[2] - wState.suspensionLength + visRadiusLift;
+      const restSusp = offset[2] + spec.restZ - (isFront ? spec.frontWheelRadius : spec.backWheelRadius);
+      const suspLen = wState.suspensionLength <= 0.001 ? restSusp : wState.suspensionLength;
+      const localY = offset[2] - suspLen + visRadiusLift;
       const localZ = -offset[0];
       wMesh.position.set(localX, localY, localZ);
       wMesh.rotation.y = isFront ? -wState.steerAngle : 0;
@@ -2026,7 +2178,9 @@ export class CarRenderer {
         : this.backVisualRadius - spec.backWheelRadius;
       const trackX = isFront ? this.frontVisualTrackX : this.backVisualTrackX;
       const localX = isLeft ? -trackX : trackX;
-      const localY = offset[2] - car.wheelSusp[i] + visRadiusLift;
+      const restSusp = offset[2] + spec.restZ - (isFront ? spec.frontWheelRadius : spec.backWheelRadius);
+      const suspLen = car.wheelSusp[i] <= 0.001 ? restSusp : car.wheelSusp[i];
+      const localY = offset[2] - suspLen + visRadiusLift;
       const localZ = -offset[0];
       wMesh.position.set(localX, localY, localZ);
       wMesh.rotation.y = isFront ? -car.wheelSteer[i] : 0;

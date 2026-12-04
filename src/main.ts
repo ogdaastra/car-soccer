@@ -13,6 +13,7 @@ import {
 } from './input/keybinds';
 import { ArenaRenderer, buildStadiumEnvironmentMap } from './render/arenaRenderer';
 import { CarRenderer } from './render/carRenderer';
+import { preloadGlbCarModels } from './render/carAssets';
 import { BallRenderer } from './render/ballRenderer';
 import { VFXManager } from './render/vfxManager';
 import { CameraController, CameraSettings } from './render/cameraController';
@@ -273,6 +274,7 @@ async function bootstrap(): Promise<void> {
   scene.add(arenaRenderer.group);
 
   const carRenderer = new CarRenderer(scene, activeEnvMap);
+  preloadGlbCarModels(labState.carBodyIndex);
   const remoteCarRenderers: CarRenderer[] = [];
   const snowContactBuf = new Float32Array(16);
   const snowBodyBuf = new Float32Array(6);
