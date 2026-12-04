@@ -82,11 +82,11 @@ const WAVE_FRAG = /* glsl */ `
       // supersonic boom: a crisp vapour cone ring with a bright rim
       float w = mix(0.12, 0.05, t) * uThick;
       float front = exp(-pow((rr - (1.0 - w)) / w, 2.0));
-      float vap = smoothstep(0.35, 0.95, rr) * (1.0 - smoothstep(0.9, 1.0, rr)) * 0.35 * (0.5 + 0.5 * vnoise(ang * 12.0 + t * 4.0));
+      float vap = smoothstep(0.35, 0.95, rr) * (1.0 - smoothstep(0.9, 1.0, rr)) * 0.16 * (0.5 + 0.5 * vnoise(ang * 12.0 + t * 4.0));
       a = front + vap;
       col = mix(col, vec3(1.0), front * 0.6);
       a *= pow(1.0 - t, 1.4);
-      col *= 2.0;
+      col *= 1.4;
     }
     a *= uAlpha;
     if (a < 0.004) discard;
@@ -135,6 +135,9 @@ export class ImpactFx {
   constructor() {
     this.group.name = 'impact-fx';
     this.group.add(this.add.mesh, this.alpha.mesh);
+    // big flashes and puffs right in front of the camera would bloom the whole screen white
+    this.add.setNearFade(30, 140);
+    this.alpha.setNearFade(30, 140);
     for (let i = 0; i < 20; i++) {
       const mat = new THREE.ShaderMaterial({
         uniforms: {
@@ -251,10 +254,10 @@ export class ImpactFx {
     }
     // hot core flash
     this.col.setHex(color);
-    s.set({ life: 0.09 + power * 0.05, size0: 50 + power * 80, size1: 90 + power * 120, c0: 0xffffff, c1: color, shape: PS.glow, alpha: 0.8, gravity: 0, drag: 0, stretch: 0, turb: 0, twinkle: 0, spin: 0, delay: 0, gain: 1.2 + power * 0.5 });
+    s.set({ life: 0.09 + power * 0.05, size0: 32 + power * 40, size1: 60 + power * 60, c0: 0xffffff, c1: color, shape: PS.glow, alpha: 0.8, gravity: 0, drag: 0, stretch: 0, turb: 0, twinkle: 0, spin: 0, delay: 0, gain: 1.0 + power * 0.3 });
     this.add.emit(s, p.x, p.y, p.z, 0, 0, 0);
     if (big) {
-      s.set({ life: 0.2, size0: 170 + power * 130, size1: 60, c0: 0xffffff, c1: color, shape: PS.star, alpha: 0.75, gravity: 0, drag: 0, stretch: 0, turb: 0, twinkle: 0, spin: 3, gain: 1.6 });
+      s.set({ life: 0.2, size0: 95 + power * 70, size1: 40, c0: 0xffffff, c1: color, shape: PS.star, alpha: 0.75, gravity: 0, drag: 0, stretch: 0, turb: 0, twinkle: 0, spin: 3, gain: 1.2 });
       this.add.emit(s, p.x, p.y, p.z, 0, 0, 0);
     }
 
@@ -412,8 +415,9 @@ export class ImpactFx {
   /** breaking the sound barrier: a vapour cone ring behind the car */
   boom(p: THREE.Vector3, fwd: THREE.Vector3, carVel: THREE.Vector3): void {
     const s = this.spec;
-    this.wave(p, fwd, { kind: WAVE.boom, color: 0x9be7ff, r0: 60, r1: 320, life: 0.45, alpha: 0.85 });
-    this.wave(p, fwd, { kind: WAVE.boom, color: 0xd8b4fe, r0: 40, r1: 220, life: 0.35, alpha: 0.55, delay: 0.06 });
+    // kept well inside the chase camera's view: a ring this close to the camera that grows past it fills the screen
+    this.wave(p, fwd, { kind: WAVE.boom, color: 0x9be7ff, r0: 40, r1: 210, life: 0.42, alpha: 0.6 });
+    this.wave(p, fwd, { kind: WAVE.boom, color: 0xd8b4fe, r0: 30, r1: 150, life: 0.32, alpha: 0.4, delay: 0.06 });
     s.set({ life: 0.55, size0: 24, size1: 110, c0: 0xf0f9ff, c1: 0xdbeafe, shape: PS.smoke, alpha: 0.22, gravity: 0, drag: 3.5, stretch: 0, turb: 20, twinkle: 0, spin: 1.5, delay: 0, gain: 1 });
     _a.set(Math.abs(fwd.y) < 0.9 ? 0 : 1, Math.abs(fwd.y) < 0.9 ? 1 : 0, 0);
     _b.crossVectors(fwd, _a).normalize();

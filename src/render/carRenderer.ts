@@ -131,7 +131,15 @@ export class CarRenderer {
     uCore: { value: new THREE.Vector3(1.0, 0.99, 0.9) },
     uMid: { value: new THREE.Vector3(1.0, 0.82, 0.28) },
     uTail: { value: new THREE.Vector3(0.92, 0.52, 0.05) },
+    /** strength of the bright shock-diamond bands along the jet */
+    uDiamond: { value: 0 },
   };
+  /** flame cone width multiplier from the equipped trail */
+  private flameWidth = 1;
+  /** whole body merged into one geometry, for holographic afterimages (built on demand) */
+  private ghostGeo: THREE.BufferGeometry | null = null;
+  private ghostGeoBody = -1;
+  private ghostGeoGlb = false;
   private loadout: Loadout = { ...DEFAULT_LOADOUT };
   /** In team matches the body stays team-coloured and the chosen paint becomes the trim */
   private matchMode = false;
@@ -425,6 +433,7 @@ export class CarRenderer {
           uniform vec3 uCore;
           uniform vec3 uMid;
           uniform vec3 uTail;
+          uniform float uDiamond;
           varying vec2 vUv;
           float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float noise(vec2 p) {
@@ -443,6 +452,11 @@ export class CarRenderer {
               inner
                 ? 'vec3 col = mix(uCore, uMid, smoothstep(0.0, 0.8, t));'
                 : 'vec3 col = mix(mix(uCore, uMid, 0.45), uMid, smoothstep(0.0, 0.45, t));\n            col = mix(col, uTail, smoothstep(0.45, 1.0, t));'
+            }
+            if (uDiamond > 0.0) {
+              float dia = uDiamond * pow(0.5 + 0.5 * cos(t * 34.0 - uTime * 4.0), 12.0) * (1.0 - t) * smoothstep(0.02, 0.12, t);
+              col += uCore * dia * 1.1;
+              alpha += dia * 0.35;
             }
             gl_FragColor = vec4(col * ${inner ? '1.15' : '0.92'}, clamp(alpha, 0.0, 1.0));
           }`,
@@ -614,6 +628,8 @@ export class CarRenderer {
         u.uMid.value.z * 0.8 + 0.2
       );
     }
+    u.uDiamond.value = t.diamonds ?? 0;
+    this.flameWidth = t.flameWidth ?? 1;
     const len = t.length;
     if (this.boostFlameL) {
       this.boostFlameL.userData.trailLen = len;
@@ -629,9 +645,82 @@ export class CarRenderer {
     this.rebuildBody(Math.max(0, prevBody));
   }
 
+  /**
+   * The car's visible body merged into one geometry in car-local space (positions and normals
+   * only), for the Prototype boost's holographic afterimages. Rebuilt when the body changes.
+   */
+  public getGhostGeometry(): THREE.BufferGeometry | null {
+    if (this.ghostGeo && this.ghostGeoBody === this.currentBodyIndex && this.ghostGeoGlb === this.fennecLoadedMeshActive) {
+      return this.ghostGeo;
+    }
+    this.ghostGeo?.dispose();
+    this.ghostGeo = null;
+    this.ghostGeoBody = this.currentBodyIndex;
+    this.ghostGeoGlb = this.fennecLoadedMeshActive;
+    this.group.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(this.group.matrixWorld).invert();
+    const rel = new THREE.Matrix4();
+    const nrm = new THREE.Matrix3();
+    const v = new THREE.Vector3();
+    const parts: Array<{ g: THREE.BufferGeometry; m: THREE.Matrix4; n: THREE.Matrix3 }> = [];
+    let verts = 0;
+    let tris = 0;
+    this.bodyMeshGroup.traverseVisible((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || (m as unknown as THREE.InstancedMesh).isInstancedMesh || (m as unknown as THREE.SkinnedMesh).isSkinnedMesh) return;
+      const g = m.geometry;
+      const pos = g?.getAttribute('position');
+      if (!pos || pos.itemSize !== 3) return;
+      rel.multiplyMatrices(inv, m.matrixWorld);
+      parts.push({ g, m: rel.clone(), n: nrm.getNormalMatrix(rel).clone() });
+      verts += pos.count;
+      tris += g.index ? g.index.count : pos.count;
+    });
+    if (!parts.length || verts > 400000 || tris > 900000) return null;
+    const P = new Float32Array(verts * 3);
+    const N = new Float32Array(verts * 3);
+    const I = new Uint32Array(tris);
+    let vo = 0;
+    let io = 0;
+    for (const { g, m, n } of parts) {
+      const pos = g.getAttribute('position');
+      let nor = g.getAttribute('normal');
+      if (!nor) {
+        g.computeVertexNormals();
+        nor = g.getAttribute('normal');
+      }
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m);
+        P[(vo + i) * 3] = v.x;
+        P[(vo + i) * 3 + 1] = v.y;
+        P[(vo + i) * 3 + 2] = v.z;
+        if (nor) v.fromBufferAttribute(nor, i).applyMatrix3(n).normalize();
+        else v.set(0, 1, 0);
+        N[(vo + i) * 3] = v.x;
+        N[(vo + i) * 3 + 1] = v.y;
+        N[(vo + i) * 3 + 2] = v.z;
+      }
+      if (g.index) {
+        const idx = g.index;
+        for (let i = 0; i < idx.count; i++) I[io++] = idx.getX(i) + vo;
+      } else {
+        for (let i = 0; i < pos.count; i++) I[io++] = vo + i;
+      }
+      vo += pos.count;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+    geo.setIndex(new THREE.BufferAttribute(I, 1));
+    geo.computeBoundingSphere();
+    this.ghostGeo = geo;
+    return geo;
+  }
+
   public rebuildBody(bodyIndex: number): void {
     if (bodyIndex === this.currentBodyIndex) return;
     this.currentBodyIndex = bodyIndex;
+    this.ghostGeoBody = -2;
 
     disposeTopper(this.topperRig);
     this.topperRig = null;
@@ -1514,27 +1603,91 @@ export class CarRenderer {
     this.hitboxWireframe.renderOrder = 997;
     this.bodyMeshGroup.add(this.hitboxWireframe);
 
-    // 4 Live Spinning, Steering, Suspension-Tracked Alpha Goldstone + Dieci Wheels!
+    // 4 Live Spinning, Steering, Suspension-Tracked wheels: the model's own Alpha Goldstones on the
+    // Stock wheel, otherwise the chosen wheel style built to the Fennec's wheel sizes.
     this.frontVisualRadius = 12.41;
     this.backVisualRadius = 13.38;
     this.frontVisualTrackX = 29.4;
     this.backVisualTrackX = 30.2;
     const rearScale = this.backVisualRadius / this.frontVisualRadius;
+    const rimCol = RIM_COLORS[this.loadout.rimColor];
+    const rimHex = rimCol && rimCol.hex !== null ? (rimCol.hex === 'team' ? (this.team === 0 ? 0x2f8bff : 0xff7a1a) : rimCol.hex) : null;
+    const stockWheels = this.loadout.wheels === 'stock' || !this.loadout.wheels;
+
+    type WheelParts = { spin: THREE.Object3D[]; steer: THREE.Object3D[] };
+    let makeWheel: (isFront: boolean, isLeft: boolean) => WheelParts;
+    if (stockWheels) {
+      if (rimHex !== null) {
+        // repaint the Goldstones: keep their machined detail (normal map), drop the gold texture
+        rimMat.map = null;
+        rimMat.emissive.setHex(0x000000);
+        rimMat.color.setHex(rimHex);
+        rimMat.metalness = rimCol.metalness;
+        rimMat.roughness = rimCol.roughness;
+        rimMat.needsUpdate = true;
+      }
+      makeWheel = (isFront, isLeft) => {
+        const wPart = isLeft ? tpl.wheelLeft : tpl.wheelRight;
+        const rim = makeSharedMesh(wPart.rimGeo, rimMat, false);
+        const tread = makeSharedMesh(wPart.treadGeo, treadMat, true);
+        if (!isFront) {
+          rim.scale.setScalar(rearScale);
+          tread.scale.setScalar(rearScale);
+        }
+        return { spin: [rim, tread], steer: [] };
+      };
+    } else {
+      const look = (rad: number, w: number) => {
+        const l = buildWheelLook(this.loadout.wheels, rad, w);
+        return {
+          tire: mergeCarGeos([...l.tireGeos, ...l.tireExtraGeos])!,
+          rim: mergeCarGeos(l.rimGeos)!,
+          glow: mergeCarGeos(l.glowGeos),
+          disc: mergeCarGeos(l.brakeDiscGeos),
+          caliper: mergeCarGeos(l.caliperGeos),
+          l,
+        };
+      };
+      const front = look(this.frontVisualRadius, 13.6);
+      const back = look(this.backVisualRadius, 15.6);
+      const pRim = new THREE.MeshStandardMaterial({
+        color: paint.rim,
+        roughness: front.l.rimRoughness,
+        metalness: front.l.rimMetalness,
+        envMap: this.envMap,
+        envMapIntensity: 0.95,
+      });
+      if (front.l.rimColorOverride !== null) pRim.color.setHex(front.l.rimColorOverride);
+      if (rimHex !== null) {
+        pRim.color.setHex(rimHex);
+        pRim.metalness = rimCol.metalness;
+        pRim.roughness = rimCol.roughness;
+      }
+      const pTire = new THREE.MeshStandardMaterial({ color: 0x2a2f36, map: getTireTreadTexture(), roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
+      const pGlow = new THREE.MeshBasicMaterial({ color: paint.accent });
+      const pDisc = new THREE.MeshStandardMaterial({ color: 0x8b929c, metalness: 0.9, roughness: 0.42, envMap: this.envMap, envMapIntensity: 0.6 });
+      const pCaliper = new THREE.MeshStandardMaterial({ color: 0xd61f26, metalness: 0.35, roughness: 0.35 });
+      this.envMaterials.push(pRim, pDisc);
+      makeWheel = (isFront) => {
+        const g = isFront ? front : back;
+        const tire = new THREE.Mesh(g.tire, pTire);
+        tire.castShadow = true;
+        const spin: THREE.Object3D[] = [tire, new THREE.Mesh(g.rim, pRim)];
+        if (g.glow) spin.push(new THREE.Mesh(g.glow, pGlow));
+        if (g.disc) spin.push(new THREE.Mesh(g.disc, pDisc));
+        return { spin, steer: g.caliper ? [new THREE.Mesh(g.caliper, pCaliper)] : [] };
+      };
+    }
 
     for (let i = 0; i < 4; i++) {
       const isFront = i < 2;
       const isLeft = i % 2 === 1;
-      const wPart = isLeft ? tpl.wheelLeft : tpl.wheelRight;
 
       const steerGroup = new THREE.Group();
       const spinGroup = new THREE.Group();
-      spinGroup.add(
-        makeSharedMesh(wPart.rimGeo, rimMat, false),
-        makeSharedMesh(wPart.treadGeo, treadMat, true)
-      );
-      if (!isFront) {
-        spinGroup.scale.setScalar(rearScale);
-      }
+      const parts = makeWheel(isFront, isLeft);
+      spinGroup.add(...parts.spin);
+      if (parts.steer.length) steerGroup.add(...parts.steer);
       steerGroup.add(spinGroup);
 
       const offset = isFront ? spec.frontWheelOffset : spec.backWheelOffset;
@@ -1769,8 +1922,9 @@ export class CarRenderer {
       const lenR = 1.02 - w1 * 0.14 + w2 * 0.12;
       const tl = this.boostTrail.length;
       const fx = this.fxScale;
-      this.boostFlameL.scale.set(rL * fx, rL * fx, lenL * tl * fx);
-      this.boostFlameR.scale.set(rR * fx, rR * fx, lenR * tl * fx);
+      const fw = this.flameWidth;
+      this.boostFlameL.scale.set(rL * fx * fw, rL * fx * fw, lenL * tl * fx);
+      this.boostFlameR.scale.set(rR * fx * fw, rR * fx * fw, lenR * tl * fx);
     }
 
     // Deep, crisp grounded contact shadow directly under car when near turf
@@ -1895,8 +2049,9 @@ export class CarRenderer {
       const rR = 0.94 - w1 * 0.08 + w2 * 0.05;
       const tl = this.boostTrail.length;
       const fx = this.fxScale;
-      this.boostFlameL.scale.set(rL * fx, rL * fx, (1.02 + w1 * 0.16 + w2 * 0.10) * tl * fx);
-      this.boostFlameR.scale.set(rR * fx, rR * fx, (1.02 - w1 * 0.14 + w2 * 0.12) * tl * fx);
+      const fw = this.flameWidth;
+      this.boostFlameL.scale.set(rL * fx * fw, rL * fx * fw, (1.02 + w1 * 0.16 + w2 * 0.10) * tl * fx);
+      this.boostFlameR.scale.set(rR * fx * fw, rR * fx * fw, (1.02 - w1 * 0.14 + w2 * 0.12) * tl * fx);
     }
 
     const heightAboveFloor = Math.max(0, car.posRL[2] - 17);

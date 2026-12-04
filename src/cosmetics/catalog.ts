@@ -49,7 +49,15 @@ export interface BoostTrailStyle {
   poof?: number;
   /** Cloud colour (0..1 rgb); defaults to a soft mix of mid/tail */
   cloud?: [number, number, number];
+  /** A hand-built effect from boostFx.ts that replaces the generic particles and clouds */
+  special?: SpecialBoostKind;
+  /** Strength of bright shock-diamond bands in the flame (0..1) */
+  diamonds?: number;
+  /** Flame cone width multiplier */
+  flameWidth?: number;
 }
+
+export type SpecialBoostKind = 'prototype' | 'hellfire' | 'frostbite' | 'storm' | 'starfall' | 'sakura' | 'prism';
 
 export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
   cumulus: {
@@ -111,9 +119,47 @@ export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
     core: [0.95, 1, 0.8], mid: [0.65, 0.95, 0.2], tail: [0.25, 0.4, 0.05], teamTinted: false, particles: 'bubbles', length: 0.85,
   },
   prototype: {
-    id: 'prototype', name: 'Prototype', blurb: 'Beta exclusive. Cyan-to-magenta fine particle jet.', exclusive: 'beta',
+    id: 'prototype', name: 'Prototype', exclusive: 'beta',
+    blurb: 'Beta exclusive. Experimental warp drive: double-helix plasma, hex warp gates, glitching holographic afterimages and lightning.',
     swatch: ['#ffffff', '#22d3ee', '#d946ef'],
-    core: [1, 1, 1], mid: [0.2, 0.9, 1.0], tail: [0.85, 0.15, 0.95], teamTinted: false, particles: 'sparks', length: 0.95,
+    core: [1, 1, 1], mid: [0.2, 0.9, 1.0], tail: [0.85, 0.15, 0.95], teamTinted: false, particles: 'sparks', length: 1.35,
+    special: 'prototype', diamonds: 0.7, flameWidth: 1.2,
+  },
+  hellfire: {
+    id: 'hellfire', name: 'Hellfire', blurb: 'Roaring flame tongues, a river of fire, black smoke and swirling embers.',
+    swatch: ['#fff1b0', '#ff5a00', '#1c1917'],
+    core: [1, 0.95, 0.7], mid: [1, 0.45, 0.05], tail: [0.6, 0.05, 0.02], teamTinted: false, particles: 'embers', length: 1.25,
+    special: 'hellfire', flameWidth: 1.6,
+  },
+  frostbite: {
+    id: 'frostbite', name: 'Frostbite', blurb: 'Tumbling ice shards, snowflakes, frost mist and crystal halos.',
+    swatch: ['#ffffff', '#a5e8ff', '#3b82f6'],
+    core: [1, 1, 1], mid: [0.7, 0.92, 1.0], tail: [0.25, 0.55, 1.0], teamTinted: false, particles: 'sparks', length: 1.05,
+    special: 'frostbite', diamonds: 0.5, flameWidth: 1.2,
+  },
+  storm: {
+    id: 'storm', name: 'Storm Chaser', blurb: 'A trail of thunderclouds that rains and throws lightning at the pitch.',
+    swatch: ['#e0e7ff', '#818cf8', '#1e293b'],
+    core: [1, 1, 1], mid: [0.65, 0.75, 1.0], tail: [0.45, 0.3, 0.95], teamTinted: false, particles: 'sparks', length: 1.05,
+    special: 'storm', diamonds: 0.3, flameWidth: 1.2,
+  },
+  starfall: {
+    id: 'starfall', name: 'Starfall', blurb: 'A nebula ribbon full of twinkling stars and shooting stars.',
+    swatch: ['#fff1c4', '#a78bfa', '#2dd4bf'],
+    core: [1, 0.97, 1], mid: [0.75, 0.55, 1.0], tail: [0.25, 0.75, 0.95], teamTinted: false, particles: 'sparks', length: 1.05,
+    special: 'starfall', diamonds: 0.25, flameWidth: 1.2,
+  },
+  sakura: {
+    id: 'sakura', name: 'Sakura Storm', blurb: 'A whirlwind of cherry blossom petals and golden pollen.',
+    swatch: ['#fff2f7', '#f9a8d4', '#db2777'],
+    core: [1, 0.96, 0.98], mid: [1, 0.62, 0.8], tail: [0.95, 0.35, 0.62], teamTinted: false, particles: 'sparks', length: 0.95,
+    special: 'sakura', flameWidth: 1.1,
+  },
+  prism: {
+    id: 'prism', name: 'Prism', blurb: 'White light split into a rainbow: spectral ribbon, rainbow shards and dispersion fans.',
+    swatch: ['#f472b6', '#facc15', '#38bdf8'],
+    core: [1, 1, 1], mid: [0.85, 0.75, 1.0], tail: [0.35, 0.8, 1.0], teamTinted: false, particles: 'sparks', length: 1.1,
+    special: 'prism', diamonds: 0.4, flameWidth: 1.2,
   },
   team: {
     id: 'team', name: 'Team Spirit', blurb: 'Fine golden-white core fading into your team colour.',
@@ -191,6 +237,7 @@ export type WheelStyle =
   | 'gear'
   | 'blade';
 export const WHEELS: Record<string, CosmeticItem & { style: WheelStyle }> = {
+  stock: { id: 'stock', style: 'star5', name: 'Stock', blurb: "The car's own wheels (Goldstones on the Fennec, Five Star on the rest).", swatch: ['#fde68a', '#cbd5e1'] },
   star5: { id: 'star5', style: 'star5', name: 'Five Star', blurb: 'Classic five-spoke alloy.', swatch: ['#cbd5e1'] },
   split: { id: 'split', style: 'split', name: 'Split Ten', blurb: 'Five pairs of slim twin spokes.', swatch: ['#e2e8f0', '#475569'] },
   mesh: { id: 'mesh', style: 'mesh', name: 'Lattice', blurb: 'Fine cross-spoke mesh.', swatch: ['#e5e7eb', '#9ca3af'] },
@@ -369,7 +416,7 @@ export const DEFAULT_LOADOUT: Loadout = {
   goalExplosion: 'classic',
   decal: 'none',
   finish: 'gloss',
-  wheels: 'star5',
+  wheels: 'stock',
   topper: 'none',
   engine: 'v8',
   goalHorn: 'stadium',

@@ -142,6 +142,11 @@ export const PS = {
   drop: 8,
   ghost: 9,
   ring: 10,
+  square: 11,
+  shard: 12,
+  hex: 13,
+  flake: 14,
+  flame: 15,
 } as const;
 
 /** Reusable emission settings: set what you need, then call emit() as many times as you like. */
@@ -188,6 +193,7 @@ const PARTICLE_VERT = /* glsl */ `
   attribute vec4 aPh;  // gravity, drag, stretch, shape
   attribute vec4 aM;   // alpha, twinkle, turbulence, spin
   uniform float uTime;
+  uniform vec2 uNear;  // fade particles out between these view distances (off when y = 0)
   varying vec2 vUv;
   varying vec3 vCol;
   varying float vA;
@@ -237,6 +243,8 @@ const PARTICLE_VERT = /* glsl */ `
     vCol = mix(aC0.rgb, aC1.rgb, t);
     float fade = smoothstep(0.0, 0.06, t) * (1.0 - smoothstep(0.55, 1.0, t));
     if (aM.y > 0.0) fade *= 1.0 - aM.y * (0.5 + 0.5 * sin(age * 28.0 + seed * 91.0));
+    // big sprites cover the screen long before their centre reaches the camera, so they fade sooner
+    if (uNear.y > 0.0) fade *= smoothstep(uNear.x + size, uNear.y + size * 2.0, -mv.z);
     vA = aM.x * fade;
     vShape = aPh.w;
     vSeed = seed;
@@ -318,10 +326,50 @@ const PARTICLE_FRAG = /* glsl */ `
       a = body * (0.55 + 0.45 * smoothstep(-1.0, 0.6, p.x));
       col = mix(col, col * 0.05, eyes);
       a = max(a * (1.0 - eyes * 0.7), exp(-r2 * 2.5) * 0.25);
-    } else {
+    } else if (s == 10) {
       // ring
       float r = sqrt(r2);
       a = exp(-pow((r - 0.8) * 9.0, 2.0));
+    } else if (s == 11) {
+      // crisp pixel with a bright rim that glitches on and off
+      vec2 q = abs(p);
+      float d = max(q.x, q.y);
+      a = smoothstep(0.7, 0.62, d) * (0.6 + 0.4 * smoothstep(0.4, 0.55, d));
+      a *= step(0.22, fract(vT * 7.0 + vSeed * 13.0));
+      col += vec3(0.5) * smoothstep(0.45, 0.6, d);
+    } else if (s == 12) {
+      // faceted crystal shard, long along x
+      float d = abs(p.x) * 0.95 + abs(p.y) * 2.6;
+      a = smoothstep(1.0, 0.88, d);
+      col *= 0.62 + 0.55 * step(0.0, p.y) + 0.25 * step(0.0, p.x);
+      col += vec3(1.0) * exp(-p.y * p.y * 160.0) * 0.55;
+      col += vec3(0.7) * smoothstep(0.78, 0.98, d) * a;
+    } else if (s == 13) {
+      // hexagon outline with a faint fill
+      vec2 q = abs(p);
+      float h = max(q.x * 0.866 + q.y * 0.5, q.y);
+      a = exp(-pow((h - 0.74) * 11.0, 2.0)) + 0.14 * step(h, 0.74);
+      col += vec3(0.6) * exp(-pow((h - 0.74) * 26.0, 2.0));
+    } else if (s == 14) {
+      // six-armed snowflake
+      float r = sqrt(r2);
+      float an = atan(p.y, p.x);
+      float sec = mod(an + 0.5236, 1.0472) - 0.5236;
+      vec2 q = r * vec2(cos(sec), sin(sec));
+      float arm = exp(-q.y * q.y * 260.0) * smoothstep(0.95, 0.8, q.x);
+      float tw = exp(-pow(abs(q.y) - (q.x - 0.42) * 0.85, 2.0) * 300.0) * step(0.42, q.x) * smoothstep(0.82, 0.7, q.x);
+      a = max(arm, tw) + exp(-r2 * 40.0) * 0.8;
+      col += vec3(0.5) * exp(-r2 * 30.0);
+    } else if (s == 15) {
+      // licking flame tongue: round base behind, pointed tip at +x
+      float x01 = p.x * 0.5 + 0.5;
+      float wav = sin(p.x * 6.0 - vT * 22.0 + vSeed * 30.0) * 0.12 * x01;
+      float wid = 0.8 * pow(max(1.0 - x01, 0.0), 0.7) * smoothstep(0.0, 0.3, x01) + 0.02;
+      float ay = abs(p.y + wav);
+      a = smoothstep(wid, wid * 0.35, ay);
+      col = mix(col, vec3(1.0, 0.95, 0.75), smoothstep(wid * 0.55, 0.0, ay) * smoothstep(0.85, 0.15, x01) * 0.85);
+    } else {
+      a = exp(-r2 * 3.2);
     }
     a *= vA;
     if (a < 0.003) discard;
@@ -362,7 +410,7 @@ export class GpuParticles {
     geo.setAttribute('aM', new THREE.InterleavedBufferAttribute(this.buf, 4, 20));
     geo.instanceCount = capacity;
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
+      uniforms: { uTime: { value: 0 }, uNear: { value: new THREE.Vector2(0, 0) } },
       vertexShader: PARTICLE_VERT,
       fragmentShader: PARTICLE_FRAG,
       transparent: true,
@@ -378,6 +426,11 @@ export class GpuParticles {
 
   get now(): number {
     return this.time;
+  }
+
+  /** fade particles out as they come within [near, far] of the camera (for trails it flies through) */
+  setNearFade(near: number, far: number): void {
+    (this.mat.uniforms.uNear.value as THREE.Vector2).set(near, far);
   }
 
   emit(s: ParticleSpec, px: number, py: number, pz: number, vx: number, vy: number, vz: number): void {
