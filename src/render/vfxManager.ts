@@ -12,6 +12,7 @@ import { TwinDragons } from './goalfx/twinDragons';
 import { ReapersHarvest } from './goalfx/reapersHarvest';
 import { ButterflyBloom } from './goalfx/butterflyBloom';
 import { ImpactFx, BallTrail } from './impactFx';
+import { BoostFx } from './boostFx';
 
 interface Particle {
   active: boolean;
@@ -358,7 +359,17 @@ export class VFXManager {
   private lastBallSparkTime = -10;
   private boostSpawnAccum = 0;
   /** Garage preview: emit the local boost trail while parked */
-  public previewBoost = false;
+  private previewBoostOn = false;
+  public get previewBoost(): boolean {
+    return this.previewBoostOn;
+  }
+  public set previewBoost(v: boolean) {
+    // the garage stops updating effects when the preview ends, so don't leave a frozen trail behind
+    if (this.previewBoostOn && !v) this.boostFx.clear();
+    this.previewBoostOn = v;
+  }
+  /** Hand-built special boost trails (Prototype, Hellfire, Frostbite...) */
+  public readonly boostFx = new BoostFx();
   private boostRingAccum = new WeakMap<CarRenderer, number>();
   private boostPuffAccum = new WeakMap<CarRenderer, number>();
   private boostRibbons = new Map<CarRenderer, RibbonTrail>();
@@ -406,6 +417,7 @@ export class VFXManager {
     scene.add(this.shapeBurst.group);
     scene.add(this.spotlights.group);
     scene.add(this.goalAlpha.mesh, this.goalAdd.mesh);
+    scene.add(this.boostFx.group);
 
     for (let i = 0; i < this.maxParticles; i++) this.particles.push(makeEmptyParticle());
     for (let i = 0; i < this.maxDust; i++) this.dust.push(makeEmptyParticle());
@@ -570,6 +582,7 @@ export class VFXManager {
     this.goalSphere.visible = false;
     this.goalFlashIntensity = 0;
     for (const r of this.boostRibbons.values()) r.clear();
+    this.boostFx.clear();
     for (const c of this.clouds) c.active = false;
     this.activeClouds = 0;
     if (this.cloudPoints) this.cloudPoints.visible = false;
@@ -1264,6 +1277,10 @@ export class VFXManager {
         ribbon.clear();
       }
     }
+    if (trail.special) {
+      this.boostFx.emit(car, trail.special, boosting, dt, carVel, carFwd, density);
+      return;
+    }
     if (!boosting || dt <= 0) {
       if (density >= 1) this.boostSpawnAccum = 0;
       return;
@@ -1655,6 +1672,7 @@ export class VFXManager {
     // 1. Boost trail particles (style comes from the equipped boost trail)
     const localBoosting = (state.isBoosting || this.previewBoost) && !state.isDemoed;
     this.emitBoostTrail(carRenderer, localBoosting, dt, this.tmpCarVel, this.tmpCarFwd);
+    this.boostFx.update(dt);
 
 
     // 2. Powerslide tire drift smoke + tiny crisp drift sparks when sliding fast on ground

@@ -41,6 +41,25 @@ function mergeStaticGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | n
   return merged;
 }
 
+/** Straight segments between points, parameterised by arc length (for tubes along baked paths). */
+class PolylineCurve extends THREE.Curve<THREE.Vector3> {
+  private readonly cum: number[] = [0];
+  private readonly total: number;
+  constructor(private readonly pts: THREE.Vector3[]) {
+    super();
+    for (let i = 1; i < pts.length; i++) this.cum.push(this.cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
+    this.total = this.cum[this.cum.length - 1] || 1;
+  }
+  override getPoint(t: number, target = new THREE.Vector3()): THREE.Vector3 {
+    const d = THREE.MathUtils.clamp(t, 0, 1) * this.total;
+    let i = 1;
+    while (i < this.cum.length - 1 && this.cum[i] < d) i++;
+    const seg = this.cum[i] - this.cum[i - 1];
+    const k = seg > 0 ? (d - this.cum[i - 1]) / seg : 0;
+    return target.copy(this.pts[i - 1]).lerp(this.pts[i], k);
+  }
+}
+
 /**
  * Generates a studio/stadium PMREM environment map tailored to either Day or Night lighting.
  * Applied ONLY to Car & Ball metallic materials so 96% of screen pixels skip cubemap lookups.
@@ -2455,51 +2474,109 @@ export class ArenaRenderer {
     const orangeGlowGeos: THREE.BufferGeometry[] = [];
     const lineGeos: THREE.BufferGeometry[] = [];
 
-    // Round tube between two points (posts, crossbar, stanchions)
-    const tube = (bucket: THREE.BufferGeometry[], r: number, a: THREE.Vector3, b: THREE.Vector3) => {
-      const len = a.distanceTo(b);
-      const g = new THREE.CylinderGeometry(r, r, len, 16);
-      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
-      g.applyQuaternion(q);
-      g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
-      bucket.push(g);
+    // Round tube along a path of points (curves are baked in as densely sampled arcs)
+    const pathTube = (bucket: THREE.BufferGeometry[], r: number, pts: THREE.Vector3[], radial = 14) => {
+      const curve = new PolylineCurve(pts);
+      const segs = Math.max(8, Math.min(400, Math.round(curve.getLength() / 12)));
+      bucket.push(new THREE.TubeGeometry(curve, segs, r, radial, false));
     };
     const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
+    /*
+     * Goal shape, as in RL: the opening is 1786 x 642.775 and the goal is 880 deep. The collision
+     * net (which the physics uses and the net mesh is drawn from) is square at the front, and its
+     * back edges are all rounded with a 200 uu radius: the roof curves down into the back wall and
+     * the side walls curve in to meet it. The frame follows those curves, and the mouth gets
+     * rounded top corners where the crossbar sweeps into the posts. A ball can't reach far enough
+     * into a top corner to touch the rounded part, so none of this needs a physics change.
+     */
+    const X0 = RL_CONST.GOAL_HALF_WIDTH;
+    const H0 = RL_CONST.GOAL_HEIGHT;
+    const D = RL_CONST.GOAL_DEPTH;
+    const RB = 200; // back edge radius of the collision net
+    const DF = D - RB; // depth where the back rounding starts
+    const R_MOUTH = 95; // corner radius of the post/crossbar centreline
+
+    /** Rounded "upside-down U" of posts and crossbar: half width X, height Y, corner radius R. */
+    const mouthU = (X: number, Y: number, R: number, z: number, y0 = -10): THREE.Vector3[] => {
+      const pts: THREE.Vector3[] = [V(-X, y0, z), V(-X, Y - R, z)];
+      for (let i = 1; i <= 16; i++) {
+        const a = Math.PI - (i / 16) * (Math.PI / 2);
+        pts.push(V(-X + R + R * Math.cos(a), Y - R + R * Math.sin(a), z));
+      }
+      pts.push(V(X - R, Y, z));
+      for (let i = 1; i <= 16; i++) {
+        const a = Math.PI / 2 - (i / 16) * (Math.PI / 2);
+        pts.push(V(X - R + R * Math.cos(a), Y - R + R * Math.sin(a), z));
+      }
+      pts.push(V(X, y0, z));
+      return pts;
+    };
+
     const addGoalFrame = (zMouth: number, glowBucket: THREE.BufferGeometry[], dir: number) => {
       const r = 14; // post radius
-      const halfW = RL_CONST.GOAL_HALF_WIDTH + r;
-      const h = RL_CONST.GOAL_HEIGHT + r;
-      const backZ = zMouth + dir * (RL_CONST.GOAL_DEPTH - 30);
-      // Posts and crossbar, joined by spheres at the corners
-      tube(metalGeos, r, V(-halfW, 0, zMouth), V(-halfW, h, zMouth));
-      tube(metalGeos, r, V(halfW, 0, zMouth), V(halfW, h, zMouth));
-      tube(metalGeos, r, V(-halfW, h, zMouth), V(halfW, h, zMouth));
-      for (const x of [-halfW, halfW]) {
-        const j = new THREE.SphereGeometry(r, 16, 10);
-        j.translate(x, h, zMouth);
-        metalGeos.push(j);
-        // Rear stanchions: thin tubes running back from the crossbar to the back of the net
-        tube(metalGeos, 5, V(x, h - 4, zMouth + dir * 8), V(x * 0.98, h * 0.82, backZ));
-        tube(metalGeos, 5, V(x * 0.98, h * 0.82, backZ), V(x * 0.98, 0, backZ));
-        // Ground bar along each side
-        tube(metalGeos, 5, V(x, 4, zMouth), V(x * 0.98, 4, backZ));
+      const o = 8; // how far the rear rails sit outside the net
+      const Z = (d: number) => zMouth + dir * d;
+
+      // Posts and crossbar in one piece, with rounded top corners
+      pathTube(metalGeos, r, mouthU(X0 + r, H0 + r, R_MOUTH, zMouth), 16);
+
+      for (const sx of [-1, 1]) {
+        // Roof rail along the top side edge of the net: it leaves the rounded mouth corner, runs
+        // back along the roof, then sweeps down and in over the rounded back corner
+        const cx = X0 + r - R_MOUTH;
+        const cy = H0 + r - R_MOUTH;
+        const sx0 = cx + R_MOUTH * Math.SQRT1_2;
+        const sy0 = cy + R_MOUTH * Math.SQRT1_2;
+        const roof: THREE.Vector3[] = [];
+        for (let i = 0; i <= 10; i++) {
+          const d = (i / 10) * 160;
+          const k = THREE.MathUtils.smoothstep(d, 0, 160);
+          roof.push(V(sx * THREE.MathUtils.lerp(sx0, X0 + o, k), THREE.MathUtils.lerp(sy0, H0 + o, k), Z(d)));
+        }
+        roof.push(V(sx * (X0 + o), H0 + o, Z(DF)));
+        for (let i = 1; i <= 20; i++) {
+          const th = (i / 20) * (Math.PI / 2);
+          const c = (RB + o) * Math.cos(th);
+          roof.push(V(sx * (X0 - RB + c), H0 - RB + c, Z(DF + (RB + o) * Math.sin(th))));
+        }
+        // ...and straight down the back corner to the ground
+        roof.push(V(sx * (X0 - RB), -10, Z(D + o)));
+        pathTube(metalGeos, 6, roof, 10);
+
+        // Thin ribs that trace the roof-to-back curve across the net
+        const rx = sx * (X0 - RB) * 0.5;
+        const rib: THREE.Vector3[] = [V(rx, H0 + r * 0.6, Z(0)), V(rx, H0 + o * 0.5, Z(DF))];
+        for (let i = 1; i <= 16; i++) {
+          const th = (i / 16) * (Math.PI / 2);
+          rib.push(V(rx, H0 - RB + (RB + o * 0.5) * Math.cos(th), Z(DF + (RB + o * 0.5) * Math.sin(th))));
+        }
+        rib.push(V(rx, -10, Z(D + o * 0.5)));
+        pathTube(metalGeos, 3.5, rib, 8);
       }
-      tube(metalGeos, 5, V(-halfW * 0.98, 4, backZ), V(halfW * 0.98, 4, backZ));
-      tube(metalGeos, 5, V(-halfW * 0.98, h * 0.82, backZ), V(halfW * 0.98, h * 0.82, backZ));
-      // Slim team-colour accent along the inside of the frame
-      const s = 4;
-      const az = zMouth + dir * (r + 2);
-      const box = (w: number, hh: number, d: number, x: number, y: number, z: number) => {
-        const g = new THREE.BoxGeometry(w, hh, d);
-        g.translate(x, y, z);
-        glowBucket.push(g);
-      };
-      box(s, h - r, s, -halfW + r * 0.6, (h - r) / 2, az);
-      box(s, h - r, s, halfW - r * 0.6, (h - r) / 2, az);
-      box(halfW * 2 - r, s, s, 0, h - r * 0.6, az);
+
+      // Bar across the top of the back wall, joining the two roof rails
+      pathTube(metalGeos, 6, [V(-(X0 - RB), H0 - RB, Z(D + o)), V(X0 - RB, H0 - RB, Z(D + o))], 10);
+
+      // Ground rail wrapping round the base of the net, rounded at the back corners like the net
+      const ground: THREE.Vector3[] = [V(-(X0 + o), 4, Z(0)), V(-(X0 + o), 4, Z(DF))];
+      for (let i = 1; i <= 16; i++) {
+        const th = (i / 16) * (Math.PI / 2);
+        ground.push(V(-(X0 - RB + (RB + o) * Math.cos(th)), 4, Z(DF + (RB + o) * Math.sin(th))));
+      }
+      for (let i = 0; i <= 16; i++) {
+        const th = Math.PI / 2 - (i / 16) * (Math.PI / 2);
+        ground.push(V(X0 - RB + (RB + o) * Math.cos(th), 4, Z(DF + (RB + o) * Math.sin(th))));
+      }
+      ground.push(V(X0 + o, 4, Z(0)));
+      pathTube(metalGeos, 5, ground, 10);
+
+      // Slim team-colour accent along the inside of the frame, following its rounded corners
+      const ins = r * 0.6;
+      pathTube(glowBucket, 2.6, mouthU(X0 + r - ins, H0 + r - ins, R_MOUTH - ins, zMouth + dir * (r + 2), 0), 8);
+
       // Painted goal line across the mouth
-      const line = new THREE.PlaneGeometry(halfW * 2, 14);
+      const line = new THREE.PlaneGeometry((X0 + r) * 2, 14);
       line.rotateX(-Math.PI / 2);
       line.translate(0, 1.2, zMouth - dir * 7);
       lineGeos.push(line);
@@ -2537,12 +2614,14 @@ export class ArenaRenderer {
           uNear: { value: 0 },
           uHit: { value: new THREE.Vector2(0, 0) },
           uSize: { value: new THREE.Vector2(halfW * 2, h) },
+          // matches the inside edge of the frame's rounded corners (centreline radius 95, post radius 14)
+          uCorner: { value: 95 - 14 },
         },
         vertexShader: `
           varying vec2 vUv;
           void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
         fragmentShader: `
-          uniform vec3 uColor; uniform float uTime; uniform float uNear; uniform vec2 uHit; uniform vec2 uSize;
+          uniform vec3 uColor; uniform float uTime; uniform float uNear; uniform vec2 uHit; uniform vec2 uSize; uniform float uCorner;
           varying vec2 vUv;
           // distance to the nearest hex-cell edge
           float hexEdge(vec2 p) {
@@ -2555,9 +2634,13 @@ export class ArenaRenderer {
             vec2 world = vUv * uSize;
             float edge = hexEdge(world / 70.0);
             float hexLine = 1.0 - smoothstep(0.0, 0.08, edge);
-            // frame glow around the border of the mouth
-            vec2 b = min(vUv, 1.0 - vUv) * uSize;
-            float border = 1.0 - smoothstep(0.0, 40.0, min(b.x, b.y));
+            // frame glow around the border of the mouth, whose top corners are rounded like the frame
+            vec2 p = vec2(abs(world.x - uSize.x * 0.5), world.y);
+            vec2 c = vec2(uSize.x * 0.5, uSize.y) - uCorner;
+            float bd = min(min(uSize.x * 0.5 - p.x, uSize.y - p.y), p.y);
+            if (p.x > c.x && p.y > c.y) bd = min(uCorner - length(p - c), p.y);
+            if (bd < 0.0) discard;
+            float border = 1.0 - smoothstep(0.0, 40.0, bd);
             // slow vertical shimmer bands
             float shimmer = 0.5 + 0.5 * sin(world.y * 0.03 - uTime * 2.2 + sin(world.x * 0.01 + uTime) * 1.5);
             // ripple rings around the ball's position when it's close
