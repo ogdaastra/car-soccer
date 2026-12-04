@@ -384,6 +384,38 @@ function butterflies(k: Kit): void {
   }
 }
 
+/** Ground Zero: a sharp crack, a huge sub-bass blast, then a long rolling rumble and roaring wind. */
+function groundzero(k: Kit): void {
+  const t = k.t0;
+  const room = echo(k, 0.21, 0.42, 0.4);
+  // the crack of the flash
+  noiseHit(k, t, 0.12, 'highpass', 5200, 2200, 0.6, 0.4, 0.001, room);
+  // the blast: two stacked sub booms with a distorted body
+  boom(k, t, 0.42, 110, 18, 2.2);
+  boom(k, t + 0.06, 0.3, 70, 16, 2.8);
+  const dist = distortion(k.ctx, 6);
+  const dg = k.ctx.createGain();
+  dg.gain.value = 0.5;
+  dist.connect(dg).connect(room);
+  noiseHit(k, t + 0.01, 1.1, 'lowpass', 2600, 160, 0.8, 0.34, 0.004, dist);
+  // the shock front sweeping past, left to right
+  noiseHit(k, t + 0.18, 0.9, 'bandpass', 1800, 400, 0.8, 0.16, 0.05, pan(k, -0.8));
+  noiseHit(k, t + 0.3, 0.9, 'bandpass', 1800, 400, 0.8, 0.16, 0.05, pan(k, 0.8));
+  // long rolling thunder of the rising cloud
+  for (let i = 0; i < 9; i++) {
+    const at = t + 0.5 + i * rnd(0.32, 0.5);
+    noiseHit(k, at, rnd(0.9, 1.5), 'lowpass', rnd(500, 900), 90, 0.6, 0.16 * (1 - i / 11), 0.12, pan(k, rnd(-0.6, 0.6)));
+    tone(k, at, 1.2, 'sine', rnd(46, 60), 28, 0.1 * (1 - i / 11), 0.08);
+  }
+  // roaring updraft wind
+  noiseHit(k, t + 0.6, 4.2, 'bandpass', 300, 1400, 0.5, 0.12, 1.2, room);
+  // debris pattering back down
+  for (let i = 0; i < 40; i++) {
+    const at = t + 0.8 + Math.pow(Math.random(), 0.8) * 2.6;
+    noiseHit(k, at, 0.05, 'bandpass', rnd(1800, 4200), rnd(900, 1800), 2, rnd(0.015, 0.045), 0.001, pan(k, rnd(-1, 1)));
+  }
+}
+
 const KITS: Record<GoalExplosionKind, (k: Kit) => void> = {
   classic,
   fireworks,
@@ -396,6 +428,7 @@ const KITS: Record<GoalExplosionKind, (k: Kit) => void> = {
   dragons,
   reaper,
   butterflies,
+  groundzero,
 };
 
 /** Play the explosion sound for `kind` into `bus`. */

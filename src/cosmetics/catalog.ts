@@ -180,7 +180,8 @@ export type GoalExplosionKind =
   | 'splash'
   | 'dragons'
   | 'reaper'
-  | 'butterflies';
+  | 'butterflies'
+  | 'groundzero';
 export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosionKind }> = {
   classic: { id: 'classic', kind: 'classic', name: 'Standard Blast', blurb: 'Team-coloured flash and sparks.', swatch: ['#fde68a', '#f97316'] },
   fireworks: { id: 'fireworks', kind: 'fireworks', name: 'Finale', blurb: 'Rockets burst into a fireworks show.', swatch: ['#f472b6', '#facc15', '#60a5fa'] },
@@ -193,6 +194,7 @@ export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosio
   dragons: { id: 'dragons', kind: 'dragons', name: 'Twin Dragons', blurb: 'Two fire-breathing dragons tear out of a blast and duel around the stadium, raining fireworks and flame.', swatch: ['#fde68a', '#ef4444', '#7f1d1d'] },
   reaper: { id: 'reaper', kind: 'reaper', name: 'Reaper\'s Harvest', blurb: 'The lights die, a giant reaper rises over the goal and its scythe slashes the arena in two.', swatch: ['#a3e635', '#14532d', '#020617'] },
   butterflies: { id: 'butterflies', kind: 'butterflies', name: 'Butterfly Bloom', blurb: 'Glowing roots race across the pitch, flowers burst open everywhere and a huge swarm of butterflies takes off.', swatch: ['#fbcfe8', '#c084fc', '#22c55e'] },
+  groundzero: { id: 'groundzero', kind: 'groundzero', name: 'Ground Zero', blurb: 'A blinding flash, a ground shock across the pitch and a towering white mushroom cloud that rolls up out of the net.', swatch: ['#ffffff', '#e2e8f0', '#94a3b8'] },
 };
 
 // ---------- Decals ----------
