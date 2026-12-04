@@ -441,12 +441,95 @@ export class InputManager {
     });
   }
 
-  /** Controller rumble (dual-rumble where supported; silently ignored elsewhere). */
+  // ---------- haptics ----------
+  // Everything is mixed (max per motor) and streamed to the pad as short overlapping effects, so a
+  // boost buzz, a powerslide rumble and a ball-hit kick can all play at once without cutting off.
+  private hapPulses: Array<{ t0: number; dur: number; s: number; w: number; shape: number }> = [];
+  private hapHoldS = 0;
+  private hapHoldW = 0;
+  private hapSentS = 0;
+  private hapSentW = 0;
+  private hapSentAt = 0;
+  /** 0..1.5 overall strength (1 = default) */
+  public hapticScale = 1;
+
+  /** One-shot rumble (kept for older call sites): a quick attack then a smooth decay. */
   rumble(strong: number, weak: number, durationMs: number): void {
-    if (!this.lastDeviceWasGamepad) return;
-    const gp = this.getActiveGamepad() as (Gamepad & { vibrationActuator?: { playEffect?: (t: string, p: object) => Promise<unknown> } }) | null;
+    this.pulse(strong, weak, durationMs);
+  }
+
+  /**
+   * Queue a rumble pulse. shape 0 = decaying kick, 1 = flat, 2 = swell (rises then falls).
+   */
+  pulse(strong: number, weak: number, durationMs: number, delayMs = 0, shape = 0): void {
+    if (this.hapPulses.length > 48) this.hapPulses.shift();
+    this.hapPulses.push({ t0: performance.now() + delayMs, dur: Math.max(16, durationMs), s: strong, w: weak, shape });
+  }
+
+  /** A rhythm of pulses: [delayMs, strong, weak, durationMs][] */
+  pattern(steps: Array<[number, number, number, number]>): void {
+    for (const [d, s, w, ms] of steps) this.pulse(s, w, ms, d);
+  }
+
+  /** Continuous rumble for this frame only (call every frame while it should play). */
+  hold(strong: number, weak: number): void {
+    if (strong > this.hapHoldS) this.hapHoldS = strong;
+    if (weak > this.hapHoldW) this.hapHoldW = weak;
+  }
+
+  /** Stop everything now (pause menus, leaving a match). */
+  stopHaptics(): void {
+    this.hapPulses.length = 0;
+    this.hapHoldS = this.hapHoldW = 0;
+    if (this.hapSentS + this.hapSentW > 0) this.sendRumble(0, 0, 0);
+  }
+
+  /** Mix and stream the rumble. Call once per frame after gameplay has queued its effects. */
+  updateHaptics(): void {
+    const now = performance.now();
+    let s = this.hapHoldS;
+    let w = this.hapHoldW;
+    this.hapHoldS = this.hapHoldW = 0;
+    for (let i = this.hapPulses.length - 1; i >= 0; i--) {
+      const p = this.hapPulses[i];
+      const age = now - p.t0;
+      if (age < 0) continue;
+      if (age > p.dur) {
+        this.hapPulses.splice(i, 1);
+        continue;
+      }
+      const u = age / p.dur;
+      const env = p.shape === 1 ? 1 : p.shape === 2 ? Math.sin(Math.PI * u) : Math.min(1, age / 18) * Math.pow(1 - u, 1.4);
+      if (p.s * env > s) s = p.s * env;
+      if (p.w * env > w) w = p.w * env;
+    }
+    const k = this.hapticScale;
+    s = Math.min(1, s * k);
+    w = Math.min(1, w * k);
+    if (!this.lastDeviceWasGamepad || k <= 0) {
+      if (this.hapSentS + this.hapSentW > 0) this.sendRumble(0, 0, 0);
+      return;
+    }
+    if (s + w < 0.015) {
+      if (this.hapSentS + this.hapSentW > 0) this.sendRumble(0, 0, 0);
+      return;
+    }
+    const changed = Math.abs(s - this.hapSentS) > 0.05 || Math.abs(w - this.hapSentW) > 0.05;
+    if (changed || now - this.hapSentAt > 80) this.sendRumble(s, w, 130);
+  }
+
+  private sendRumble(strong: number, weak: number, durationMs: number): void {
+    this.hapSentS = strong;
+    this.hapSentW = weak;
+    this.hapSentAt = performance.now();
+    const gp = this.getActiveGamepad() as (Gamepad & { vibrationActuator?: { playEffect?: (t: string, p: object) => Promise<unknown>; reset?: () => Promise<unknown> } }) | null;
     const act = gp?.vibrationActuator;
     if (!act?.playEffect) return;
+    if (strong + weak <= 0) {
+      if (act.reset) act.reset().catch(() => {});
+      else act.playEffect('dual-rumble', { startDelay: 0, duration: 10, strongMagnitude: 0, weakMagnitude: 0 }).catch(() => {});
+      return;
+    }
     act
       .playEffect('dual-rumble', {
         startDelay: 0,

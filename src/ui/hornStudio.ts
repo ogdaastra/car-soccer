@@ -71,11 +71,32 @@ export class HornStudio {
     this.root = null;
   }
 
-  private async refreshGallery(): Promise<void> {
-    this.galleryState = 'loading';
+  private refreshing = false;
+
+  /**
+   * Fetch the gallery again. While refreshing, the current list stays on screen; with `announce`
+   * the status line says how many new horns turned up.
+   */
+  private async refreshGallery(announce = false): Promise<void> {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    const before = new Set((this.gallery?.items ?? []).map((c) => c.id));
+    if (!this.gallery) this.galleryState = 'loading';
+    else this.render();
     const g = await listGallery();
-    this.gallery = g;
-    this.galleryState = g ? 'ready' : 'unavailable';
+    this.refreshing = false;
+    if (g) {
+      this.gallery = g;
+      this.galleryState = 'ready';
+      if (announce) {
+        const fresh = g.items.filter((c) => !before.has(c.id)).length;
+        this.msg = fresh ? `Found ${fresh} new horn${fresh === 1 ? '' : 's'}.` : 'No new horns yet. Check back soon!';
+      }
+    } else if (!this.gallery) {
+      this.galleryState = 'unavailable';
+    } else if (announce) {
+      this.msg = 'Could not reach the horn gallery. Try again in a moment.';
+    }
     this.render();
   }
 
@@ -128,7 +149,8 @@ export class HornStudio {
 
     let galleryHtml = '';
     if (this.galleryState === 'loading' || this.galleryState === 'idle') galleryHtml = '<div class="hs-note">Loading the horn gallery…</div>';
-    else if (this.galleryState === 'unavailable' || !this.gallery) galleryHtml = '<div class="hs-note">The shared horn gallery is available on the Azure site.</div>';
+    else if (this.galleryState === 'unavailable' || !this.gallery)
+      galleryHtml = `<div class="hs-note">The shared horn gallery is available on the Azure site. <button class="hud-chip hs-refresh" type="button" ${this.refreshing ? 'disabled' : ''} aria-label="Try loading the horn gallery again"><span class="hs-refresh-icon" aria-hidden="true">⟳</span> Try again</button></div>`;
     else {
       const g = this.gallery;
       const f = this.filter.toLowerCase();
@@ -136,7 +158,9 @@ export class HornStudio {
       galleryHtml = `
         ${g.durable ? '' : '<div class="hs-note warn">Gallery storage isn’t configured on this server yet, so clips may disappear when it restarts.</div>'}
         ${g.mine.length ? `<div class="hs-sub">My horns</div><ul class="hs-list">${g.mine.map((c) => clipRow(c, true)).join('')}</ul>` : ''}
-        <div class="hs-sub">Community gallery <input class="hs-filter" type="search" placeholder="Search" value="${esc(this.filter)}" aria-label="Search the horn gallery" /></div>
+        <div class="hs-sub">Community gallery
+          <button class="hud-chip hs-refresh ${this.refreshing ? 'spinning' : ''}" type="button" ${this.refreshing ? 'disabled' : ''} title="Check for newly uploaded horns" aria-label="Refresh the horn gallery"><span class="hs-refresh-icon" aria-hidden="true">⟳</span> ${this.refreshing ? 'Checking…' : 'Refresh'}</button>
+          <input class="hs-filter" type="search" placeholder="Search" value="${esc(this.filter)}" aria-label="Search the horn gallery" /></div>
         ${items.length ? `<ul class="hs-list">${items.map((c) => clipRow(c, false)).join('')}</ul>` : '<div class="hs-note">No shared horns yet. Be the first!</div>'}`;
     }
 
@@ -175,6 +199,7 @@ export class HornStudio {
     root.querySelector('.hs-save')?.addEventListener('click', () => void this.save(true));
     root.querySelector('.hs-local')?.addEventListener('click', () => void this.save(false));
     root.querySelector('.hs-signin')?.addEventListener('click', () => this.cb.onSignIn());
+    root.querySelector('.hs-refresh')?.addEventListener('click', () => void this.refreshGallery(true));
     root.querySelector<HTMLInputElement>('.hs-filter')?.addEventListener('input', (e) => {
       this.filter = (e.target as HTMLInputElement).value;
       const pos = (e.target as HTMLInputElement).selectionStart ?? this.filter.length;

@@ -112,6 +112,8 @@ export class Garage {
         ? `<button class="hud-chip" data-preview="goal">Replay explosion</button>`
         : slot.id === 'goalHorn'
           ? `<button class="hud-chip" data-preview="horn">Play horn</button>`
+          : slot.id === 'engine'
+            ? `<button class="hud-chip" data-preview="engine">Rev engine</button>`
           : slot.id === 'boostTrail'
             ? `<label class="garage-check"><input type="checkbox" id="garage-boost-preview" ${this.previewBoost ? 'checked' : ''}/> Show boost</label>`
             : '';
@@ -146,6 +148,7 @@ export class Garage {
       this.cb.onPreviewGoalExplosion(GOAL_EXPLOSIONS[this.loadout.goalExplosion]?.kind ?? 'classic')
     );
     this.root.querySelector('[data-preview="horn"]')?.addEventListener('click', () => this.cb.onPreviewHorn(this.loadout.goalHorn));
+    this.root.querySelector('[data-preview="engine"]')?.addEventListener('click', () => this.cb.onPreviewEngine());
     this.root.querySelector<HTMLInputElement>('#garage-boost-preview')?.addEventListener('change', (e) => {
       this.previewBoost = (e.target as HTMLInputElement).checked;
     });

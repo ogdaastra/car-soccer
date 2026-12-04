@@ -13,7 +13,8 @@ export type CosmeticSlot =
   | 'engine'
   | 'goalHorn'
   | 'paint'
-  | 'rimColor';
+  | 'rimColor'
+  | 'decalColor';
 
 export interface CosmeticItem {
   id: string;
@@ -122,7 +123,18 @@ export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
 };
 
 // ---------- Goal explosions ----------
-export type GoalExplosionKind = 'classic' | 'fireworks' | 'dome' | 'confetti' | 'lightning' | 'implode' | 'shapes';
+export type GoalExplosionKind =
+  | 'classic'
+  | 'fireworks'
+  | 'dome'
+  | 'confetti'
+  | 'lightning'
+  | 'implode'
+  | 'shapes'
+  | 'splash'
+  | 'dragons'
+  | 'reaper'
+  | 'butterflies';
 export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosionKind }> = {
   classic: { id: 'classic', kind: 'classic', name: 'Standard Blast', blurb: 'Team-coloured flash and sparks.', swatch: ['#fde68a', '#f97316'] },
   fireworks: { id: 'fireworks', kind: 'fireworks', name: 'Finale', blurb: 'Rockets burst into a fireworks show.', swatch: ['#f472b6', '#facc15', '#60a5fa'] },
@@ -131,6 +143,10 @@ export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosio
   lightning: { id: 'lightning', kind: 'lightning', name: 'Thunderclap', blurb: 'Lightning bolts strike the goal.', swatch: ['#f8fafc', '#a78bfa'] },
   shapes: { id: 'shapes', kind: 'shapes', name: 'Shape Storm', blurb: 'A blue plasma blast that hurls glowing triangles, squares, circles and crosses everywhere.', swatch: ['#e0f2fe', '#38bdf8', '#1d4ed8'] },
   implode: { id: 'implode', kind: 'implode', name: 'Singularity', blurb: 'Everything collapses into a black hole, then pops.', swatch: ['#0f172a', '#7c3aed'] },
+  splash: { id: 'splash', kind: 'splash', name: 'Tidal Splash', blurb: 'The net bursts into a towering wall of water that crashes across the whole pitch and rains down on the stadium.', swatch: ['#e0f7ff', '#22d3ee', '#0369a1'] },
+  dragons: { id: 'dragons', kind: 'dragons', name: 'Twin Dragons', blurb: 'Two fire-breathing dragons tear out of a blast and duel around the stadium, raining fireworks and flame.', swatch: ['#fde68a', '#ef4444', '#7f1d1d'] },
+  reaper: { id: 'reaper', kind: 'reaper', name: 'Reaper\'s Harvest', blurb: 'The lights die, a giant reaper rises over the goal and its scythe slashes the arena in two.', swatch: ['#a3e635', '#14532d', '#020617'] },
+  butterflies: { id: 'butterflies', kind: 'butterflies', name: 'Butterfly Bloom', blurb: 'Glowing roots race across the pitch, flowers burst open everywhere and a huge swarm of butterflies takes off.', swatch: ['#fbcfe8', '#c084fc', '#22c55e'] },
 };
 
 // ---------- Decals ----------
@@ -265,6 +281,41 @@ export const GOAL_HORNS: Record<string, CosmeticItem & { voice: HornVoice }> = {
   custom: { id: 'custom', voice: 'custom', name: 'Your Own Horn (device)', blurb: 'The section you cut from a song, saved on this device only. Only you hear it.', swatch: ['#94a3b8', '#f8fafc'] },
 };
 
+// ---------- Decal secondary colour ----------
+export interface DecalColorDef extends CosmeticItem {
+  /** null = the decal's own second colour; 'team' = your team colour; 'trim' = your paint's trim */
+  hex: number | null | 'team' | 'trim';
+}
+const dcol = (id: string, name: string, hex: number | null | 'team' | 'trim', swatch: string, blurb = ''): DecalColorDef => ({
+  id,
+  name,
+  hex,
+  swatch: [swatch],
+  blurb: blurb || `${name} as the decal's second colour.`,
+});
+/** Recolours the second colour of the equipped decal (stripes' outline, flames' tips, tiger stripes...). */
+export const DECAL_COLORS: Record<string, DecalColorDef> = {
+  auto: dcol('auto', 'Decal Default', null, '#94a3b8', "The decal's own second colour."),
+  trim: dcol('trim', 'Paint Trim', 'trim', '#0c1b33', "Matches your paint's dark trim."),
+  team: dcol('team', 'Team Colour', 'team', '#38bdf8', 'Blue or orange to match your team.'),
+  white: dcol('white', 'White', 0xf8fafc, '#f8fafc'),
+  black: dcol('black', 'Black', 0x0b0f17, '#0b0f17'),
+  silver: dcol('silver', 'Silver', 0xb8c0cc, '#b8c0cc'),
+  gold: dcol('gold', 'Gold', 0xe5b33a, '#e5b33a'),
+  red: dcol('red', 'Red', 0xdc2626, '#dc2626'),
+  orange: dcol('orange', 'Orange', 0xf97316, '#f97316'),
+  yellow: dcol('yellow', 'Yellow', 0xfacc15, '#facc15'),
+  lime: dcol('lime', 'Lime', 0x84cc16, '#84cc16'),
+  green: dcol('green', 'Green', 0x16a34a, '#16a34a'),
+  teal: dcol('teal', 'Teal', 0x14b8a6, '#14b8a6'),
+  cyan: dcol('cyan', 'Cyan', 0x06b6d4, '#06b6d4'),
+  blue: dcol('blue', 'Blue', 0x2563eb, '#2563eb'),
+  purple: dcol('purple', 'Purple', 0x7c3aed, '#7c3aed'),
+  pink: dcol('pink', 'Pink', 0xec4899, '#ec4899'),
+  crimson: dcol('crimson', 'Crimson', 0x9f1239, '#9f1239'),
+  brown: dcol('brown', 'Brown', 0x7c4a1e, '#7c4a1e'),
+};
+
 // ---------- Paint ----------
 export interface PaintColour {
   primary: number;
@@ -301,6 +352,7 @@ export const SLOTS: SlotDef[] = [
   { id: 'boostTrail', label: 'Boost', items: Object.values(BOOST_TRAILS) },
   { id: 'goalExplosion', label: 'Goal Explosion', items: Object.values(GOAL_EXPLOSIONS) },
   { id: 'decal', label: 'Decal', items: Object.values(DECALS) },
+  { id: 'decalColor', label: 'Decal 2nd Colour', items: Object.values(DECAL_COLORS) },
   { id: 'finish', label: 'Paint Finish', items: Object.values(FINISHES) },
   { id: 'wheels', label: 'Wheels', items: Object.values(WHEELS) },
   { id: 'rimColor', label: 'Rim Colour', items: Object.values(RIM_COLORS) },
@@ -323,6 +375,8 @@ export const DEFAULT_LOADOUT: Loadout = {
   goalHorn: 'stadium',
   paint: 'cobalt',
   rimColor: 'stock',
+  // appended last so older online loadout strings still decode slot by slot
+  decalColor: 'auto',
 };
 
 const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
@@ -336,6 +390,7 @@ const SLOT_TABLES: Record<CosmeticSlot, Record<string, unknown>> = {
   goalHorn: GOAL_HORNS,
   paint: PAINTS,
   rimColor: RIM_COLORS,
+  decalColor: DECAL_COLORS,
 };
 
 /** Look up any item by slot + id */

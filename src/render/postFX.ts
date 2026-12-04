@@ -57,10 +57,98 @@ const COMPOSITE_FRAG = /* glsl */ `
   uniform sampler2D tRays;
   uniform vec3 uRayColor;
   uniform float uRayStrength;
+  // goal-explosion lens: 1 water drops, 2 reaper gloom, 3 heat haze, 4 dreamy bloom
+  uniform float uLens;
+  uniform float uLensAmt;
+  uniform float uLensPulse;
+  uniform float uTime;
+  uniform float uAspect;
+  uniform float uDim;
+  uniform vec3 uTint;
+  uniform float uTintAmt;
   varying vec2 vUv;
+  float lh(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5453); }
+  float ln(vec2 p) {
+    vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(lh(i), lh(i + vec2(1, 0)), f.x), mix(lh(i + vec2(0, 1)), lh(i + vec2(1, 1)), f.x), f.y);
+  }
+  // one layer of drops on the lens: returns the refraction offset, mask in z
+  vec3 drops(vec2 uv, float scale, float t, float amt) {
+    vec2 g = uv * vec2(uAspect, 1.0) * scale;
+    vec2 id = floor(g);
+    vec2 f = fract(g) - 0.5;
+    float h = lh(id);
+    float h2 = lh(id + 17.3);
+    // some drops slide down, leaving the cell
+    float slide = h2 > 0.6 ? fract(t * (0.15 + h * 0.35) + h) : 0.5;
+    vec2 c = vec2((h - 0.5) * 0.5, 0.35 - slide * 0.7);
+    vec2 d = (f - c) * vec2(1.0, 0.85);
+    float r = 0.1 + 0.13 * fract(h * 13.1);
+    float m = smoothstep(r, r * 0.7, length(d));
+    // trail of tiny droplets above a sliding drop
+    float trail = h2 > 0.6 ? smoothstep(0.06, 0.0, abs(f.x - c.x)) * step(c.y, f.y) * smoothstep(0.5, 0.0, f.y - c.y) * step(0.5, fract(f.y * 8.0)) * 0.6 : 0.0;
+    float show = step(1.0 - amt * 0.36, h);
+    m = max(m, trail) * show;
+    return vec3(d / r * m, m);
+  }
   void main() {
-    vec3 c = texture2D(tColor, vUv).rgb;
+    vec2 uv = vUv;
+    vec2 cuv = vUv - 0.5;
+    float edge = length(cuv * vec2(uAspect, 1.0)) / length(vec2(uAspect, 1.0) * 0.5);
+    float amt = uLensAmt;
+    int lens = int(uLens + 0.5);
+    float glint = 0.0;
+    if (lens == 1 && amt > 0.001) {
+      vec3 a = drops(uv, 4.0, uTime, amt);
+      vec3 b = drops(uv + 0.37, 9.0, uTime * 1.3, amt);
+      vec2 off = a.xy * 0.022 + b.xy * 0.012;
+      uv -= off;
+      glint = (a.z + b.z) * 0.5;
+    } else if (lens == 3 && amt > 0.001) {
+      float n = ln(vec2(uv.x * 9.0, uv.y * 6.0 - uTime * 1.6)) + ln(vec2(uv.x * 23.0, uv.y * 15.0 - uTime * 3.1)) * 0.5;
+      uv += vec2(n - 0.75, (n - 0.75) * 0.6) * 0.008 * amt * (1.25 - uv.y);
+    }
+    vec3 c;
+    if (lens == 2 && amt > 0.001) {
+      vec2 ca = cuv * (0.003 + uLensPulse * 0.02) * amt;
+      c = vec3(texture2D(tColor, uv + ca).r, texture2D(tColor, uv).g, texture2D(tColor, uv - ca).b);
+    } else {
+      c = texture2D(tColor, uv).rgb;
+    }
+    if (lens == 4 && amt > 0.001) {
+      vec3 acc = vec3(0.0);
+      for (int i = 0; i < 8; i++) {
+        float an = float(i) * 0.785398;
+        acc += texture2D(tColor, uv + vec2(cos(an) / uAspect, sin(an)) * 0.007).rgb;
+      }
+      c = mix(c, max(c, acc / 8.0 * 1.15), 0.6 * amt);
+    }
     c += texture2D(tRays, vUv).rgb * uRayColor * uRayStrength;
+    // stadium lights-out: crush the darks, keep the glows
+    if (uDim > 0.001) {
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c *= mix(1.0, 0.06 + 0.94 * smoothstep(0.1, 1.2 + 1.6 * uDim, l), uDim);
+    }
+    if (uTintAmt > 0.001) c = mix(c, c * uTint, uTintAmt);
+    if (lens == 1 && amt > 0.001) {
+      c = c * (1.0 + glint * 0.25) + vec3(0.6, 0.9, 1.0) * glint * 0.04;
+      c = mix(c, c * vec3(0.85, 1.0, 1.08), amt * 0.3);
+    } else if (lens == 2 && amt > 0.001) {
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(c, vec3(l), 0.4 * amt);
+      c = mix(c, c * vec3(0.6, 1.12, 0.72), 0.55 * amt);
+      c *= mix(1.0, smoothstep(1.15, 0.25, edge), 0.88 * amt);
+      c += vec3(0.25, 1.0, 0.4) * uLensPulse * 0.12 * amt;
+      c += (lh(vUv * 913.0 + fract(uTime * 7.3)) - 0.5) * 0.06 * amt;
+    } else if (lens == 3 && amt > 0.001) {
+      c += vec3(1.0, 0.32, 0.04) * pow(edge, 3.0) * 0.35 * amt;
+      c *= mix(1.0, smoothstep(1.3, 0.4, edge), 0.35 * amt);
+    } else if (lens == 4 && amt > 0.001) {
+      c = mix(c, c * vec3(1.06, 0.93, 1.05) + vec3(0.05, 0.015, 0.04) * pow(edge, 2.0), amt);
+      float leak = smoothstep(0.55, 1.25, vUv.x * 0.8 + vUv.y * 0.5 + 0.15 * sin(uTime * 0.6));
+      c += vec3(1.0, 0.55, 0.75) * leak * 0.14 * amt;
+      c *= mix(1.0, smoothstep(1.4, 0.5, edge), 0.25 * amt);
+    }
     gl_FragColor = vec4(c, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -122,6 +210,14 @@ export class PostFX {
         tRays: { value: this.black },
         uRayColor: { value: this.rayColor },
         uRayStrength: { value: 0 },
+        uLens: { value: 0 },
+        uLensAmt: { value: 0 },
+        uLensPulse: { value: 0 },
+        uTime: { value: 0 },
+        uAspect: { value: 1 },
+        uDim: { value: 0 },
+        uTint: { value: new THREE.Color(1, 1, 1) },
+        uTintAmt: { value: 0 },
       },
       true
     );
@@ -130,8 +226,26 @@ export class PostFX {
     this.quadScene.add(this.quad);
   }
 
+  private lensOn = false;
+
   get active(): boolean {
-    return this.bloomLevel !== 'off' || this.raysLevel !== 'off';
+    return this.bloomLevel !== 'off' || this.raysLevel !== 'off' || this.lensOn;
+  }
+
+  /**
+   * Goal-explosion lens and stadium grade for this frame. While any of it is on, the frame goes
+   * through the post target even if bloom and rays are off.
+   */
+  setLens(kind: number, amt: number, pulse: number, time: number, dim: number, tint: THREE.Color, tintAmt: number): void {
+    const u = this.compMat.uniforms;
+    this.lensOn = (kind > 0 && amt > 0.001) || dim > 0.001 || tintAmt > 0.001;
+    u.uLens.value = kind;
+    u.uLensAmt.value = amt;
+    u.uLensPulse.value = pulse;
+    u.uTime.value = time;
+    u.uDim.value = dim;
+    (u.uTint.value as THREE.Color).copy(tint);
+    u.uTintAmt.value = tintAmt;
   }
 
   configure(bloom: FxLevel, rays: FxLevel, msaa: boolean): void {
@@ -240,6 +354,7 @@ export class PostFX {
     }
 
     const cu = this.compMat.uniforms;
+    cu.uAspect.value = w / h;
     cu.tColor.value = rt.texture;
     cu.tRays.value = rayStrength > 0 && this.raysRT ? this.raysRT.texture : this.black;
     cu.uRayStrength.value = rayStrength;

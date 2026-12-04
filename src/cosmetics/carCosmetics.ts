@@ -318,6 +318,8 @@ export interface PaintMaterialOptions {
   accent: number;
   finishId: string;
   decalId: string;
+  /** Overrides the decal's second colour (null = the decal's own) */
+  decalColor2?: number | null;
   envMap: THREE.Texture | null;
   /** Bounding box of the painted body in car-local space (for decal projection) */
   boundsMin: THREE.Vector3;
@@ -373,7 +375,9 @@ export function createPaintMaterial(o: PaintMaterialOptions): THREE.MeshPhysical
 
   const dc = DECAL_COLORS[pattern];
   const decalA = new THREE.Color(dc.a === 'accent' ? o.accent : dc.a === 'teamLight' ? o.accent : (dc.a as number));
-  const decalB = new THREE.Color(dc.b === 'secondary' ? o.secondary : (dc.b as number));
+  const decalB = new THREE.Color(
+    o.decalColor2 !== undefined && o.decalColor2 !== null ? o.decalColor2 : dc.b === 'secondary' ? o.secondary : (dc.b as number)
+  );
   const shiftColor = new THREE.Color(o.primary).offsetHSL(0.42, 0.1, 0.05);
 
   const uniforms = {

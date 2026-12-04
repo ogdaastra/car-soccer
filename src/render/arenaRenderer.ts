@@ -1244,6 +1244,11 @@ export class ArenaRenderer {
   private timeOfDay: TimeOfDay = 'day';
 
   /** Sky light direction (sun, moon or neon glow), for light rays. */
+  /** Multiply the sky by a colour (white = normal). Used by stadium-wide goal explosions. */
+  public setSkyMood(c: THREE.Color): void {
+    if (this.skyMat) (this.skyMat.uniforms.mood.value as THREE.Color).copy(c);
+  }
+
   public get skySunDir(): THREE.Vector3 {
     return this.skyMat.uniforms.sunDir.value as THREE.Vector3;
   }
@@ -1343,6 +1348,8 @@ export class ArenaRenderer {
         isDay: { value: 1.0 },
         // 1 = sky sits on the far plane, so scenery beyond the dome radius (winter mountains) still shows
         pinFar: { value: 0.0 },
+        // goal explosions darken and tint the whole sky (lights-out moments)
+        mood: { value: new THREE.Color(1, 1, 1) },
       },
       vertexShader: `
         uniform float pinFar;
@@ -1361,6 +1368,7 @@ export class ArenaRenderer {
         uniform vec3 groundColor;
         uniform vec3 sunDir;
         uniform float isDay;
+        uniform vec3 mood;
         varying vec3 vDir;
 
         // Lightweight procedural cumulus cloud bands for crisp sunlit Day sky (0 texture reads!)
@@ -1406,7 +1414,7 @@ export class ArenaRenderer {
           } else {
             col = mix(horizonColor * (isDay > 0.5 ? 0.62 : 0.36), groundColor, smoothstep(0.0, -0.22, y));
           }
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(col * mood, 1.0);
         }
       `,
     });
