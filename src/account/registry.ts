@@ -35,9 +35,9 @@ export async function syncAccount(deviceBeta: boolean): Promise<ServerAccountSta
     if (!res.ok) return null;
     if (!(res.headers.get('content-type') ?? '').includes('json')) return null; // SPA fallback
     const d = (await res.json()) as Partial<ServerAccountStatus> & { signedIn?: boolean };
-    if (!d.signedIn || !d.registered) return null;
+    if (!d.signedIn) return null;
     return {
-      registered: true,
+      registered: !!d.registered,
       beta: !!d.beta,
       betaSource: (d.betaSource as ServerAccountStatus['betaSource']) ?? 'none',
       banned: !!d.banned,
