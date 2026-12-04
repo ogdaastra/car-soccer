@@ -40,8 +40,8 @@ export interface MatchHostCallbacks {
 
 const MATCH_DURATION_SEC = 300; // Standard 5:00 Rocket League match
 const COUNTDOWN_SEC = 3.0;
-const POST_GOAL_TICKS = 360; // Exact 3.0 game seconds (ScoreSlomoCurve)
-const GOAL_REPLAY_SEC = 6.5; // Instant Goal Replay duration unless all players skip
+const POST_GOAL_TICKS = 600; // 5.0 game seconds (~5.53s wall time) to show the full goal explosion
+const GOAL_REPLAY_SEC = 7.6; // Fits full ~7.37s goal replay + slow-mo cleanly within the 8s goal horn window
 const HEATSEEKER_WIN_GOALS = 7;
 
 /** The RuofanGPT boss bot: the only player allowed the huge body (index 7); it demolishes on any contact. */

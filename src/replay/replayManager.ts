@@ -305,18 +305,41 @@ export class ReplayManager {
   }
 
   /**
-   * Snapshots the trailing ~6.8 seconds of the ring buffer (lead-up + goal explosion)
-   * as an Instant Goal Replay clip!
+   * Snapshots a goal-anchored window around the current goal explosion (lead-up + goal explosion)
+   * as an Instant Goal Replay clip, so extending the live post-goal celebration never pushes the
+   * scoring shot out of the replay window. Total wall playback time (including final-touch slow-mo)
+   * stays comfortably inside the 8s goal horn window.
    */
-  captureGoalClip(meta: Omit<ReplayClipMeta, 'recordedAtIso'>, windowSec = 6.8): boolean {
+  captureGoalClip(
+    meta: Omit<ReplayClipMeta, 'recordedAtIso'>,
+    preGoalSec = 3.6,
+    postGoalSec = 3.2
+  ): boolean {
     if (this.ring.length < 20) return false;
-    const endT = this.ring[this.ring.length - 1].t;
-    const startT = Math.max(this.ring[0].t, endT - windowSec);
+    const endIdx = this.ring.length - 1;
+    const endT = this.ring[endIdx].t;
+
+    // Walk backward across the current post-goal celebration frames to find the exact goal moment
+    let goalStartIdx = endIdx;
+    while (
+      goalStartIdx > 0 &&
+      (this.ring[goalStartIdx - 1].goalScoredTeam !== -1 || this.ring[goalStartIdx - 1].ballExploded)
+    ) {
+      goalStartIdx--;
+    }
+    const hasGoalEvent =
+      this.ring[goalStartIdx].goalScoredTeam !== -1 || this.ring[goalStartIdx].ballExploded;
+    const startT = hasGoalEvent
+      ? Math.max(this.ring[0].t, this.ring[goalStartIdx].t - preGoalSec)
+      : Math.max(this.ring[0].t, endT - (preGoalSec + postGoalSec));
+    const endClipT = hasGoalEvent ? Math.min(endT, this.ring[goalStartIdx].t + postGoalSec) : endT;
+
     const slice: ReplayFrame[] = [];
     let firstT = -1;
     for (let i = 0; i < this.ring.length; i++) {
       const f = this.ring[i];
       if (f.t < startT) continue;
+      if (f.t > endClipT) break;
       if (firstT < 0) firstT = f.t;
       slice.push({ ...f, t: f.t - firstT });
     }
@@ -601,12 +624,12 @@ export class ReplayManager {
 // Final-touch slow-mo
 // ------------------------------------------------------------------------------------------------
 
-/** How long before the shot the replay starts slowing, and how slow it gets. */
-const SLOMO_LEAD = 1.1;
-const SLOMO_EASE = 0.35;
-const SLOMO_MIN = 0.3;
+/** How long before the shot the replay starts slowing, and how slow it gets (~0.57s wall overhead). */
+const SLOMO_LEAD = 0.55;
+const SLOMO_EASE = 0.18;
+const SLOMO_MIN = 0.45;
 /** Back to full speed this quickly once the ball is struck. */
-const SLOMO_RELEASE = 0.06;
+const SLOMO_RELEASE = 0.08;
 
 function slomoAt(t: number, touchT: number): number {
   if (touchT < 0) return 1;
