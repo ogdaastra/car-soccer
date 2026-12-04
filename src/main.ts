@@ -1266,7 +1266,10 @@ async function bootstrap(): Promise<void> {
       vfxManager.triggerDemoExplosion(ev.posRL, ev.victimTeam);
       sound.playDemoBoom();
       sound.playCrowd('gasp', 0.8);
-      input.rumble(0.9, 0.6, 260);
+      const iDemoed = ev.attackerSlot === (online.roomState?.yourSlot ?? -2);
+      if (victimIsMe) input.pattern([[0, 1, 1, 320], [340, 0.6, 0.4, 280]]);
+      else if (iDemoed) input.pattern([[0, 0.8, 0.9, 200], [220, 0.4, 0.6, 120]]);
+      else input.pulse(0.35, 0.3, 160);
       cameraController.triggerShake(5.5);
     },
     onChatMessage: (msg) => {
@@ -1366,7 +1369,8 @@ async function bootstrap(): Promise<void> {
     sound.playGoalExplosion(kind);
     playHorn(l.goalHorn, l === loadout);
     sound.playCrowd('cheer', 1);
-    input.rumble(1, 0.8, 420);
+    // boom, then the crowd's rhythm
+    input.pattern([[0, 1, 0.9, 420], [480, 0.45, 0.6, 150], [700, 0.55, 0.7, 150], [920, 0.8, 0.9, 320]]);
   };
 
   const goalPreviewState = () => {
@@ -2040,7 +2044,10 @@ async function bootstrap(): Promise<void> {
       if (st.lastBallHitTick > lastHitTickSeen && !isOnlineMatch) {
         const ev = classifyFreePlayTouch(st.ballPosRL, st.ballVelRL);
         if (ev) pointPopups.show(ev);
-        if (ev === 'epicSave') playEpicSaveHorn();
+        if (ev === 'epicSave') {
+          playEpicSaveHorn();
+          input.pattern([[0, 0.5, 0.8, 140], [170, 0.3, 0.5, 120]]);
+        }
       }
       if (st.lastBallHitTick > lastHitTickSeen) {
         lastHitTickSeen = st.lastBallHitTick;
@@ -2060,7 +2067,14 @@ async function bootstrap(): Promise<void> {
           sound.playBallHit(0.05);
         }
         vfxManager.triggerBallHit(st, intensity);
-        if (intensity > 0.15) input.rumble(intensity * 0.8, intensity, 90 + intensity * 120);
+        if (!isReplayActive) {
+          if (extraSpd < 240) input.pulse(0, 0.1, 35);
+          else {
+            // a sharp crack on the small motor, then a heavy thump for real shots
+            input.pulse(intensity * 0.25, 0.35 + intensity * 0.65, 45 + intensity * 40);
+            if (intensity > 0.3) input.pulse(intensity * 0.95, intensity * 0.35, 110 + intensity * 190, 12);
+          }
+        }
         if (intensity > 0.55) {
           cameraController.triggerShake(intensity * 6.5);
         }
@@ -2107,10 +2121,12 @@ async function bootstrap(): Promise<void> {
       if (sawJumpBurstThisFrame) {
         sound.playJump(false);
         vfxManager.triggerJumpBurst(st, false);
+        if (!isReplayActive) input.pulse(0.05, 0.28, 65);
       }
       if (sawSecondBurstThisFrame) {
         sound.playJump(true);
         vfxManager.triggerJumpBurst(st, true);
+        if (!isReplayActive) input.pulse(0.3, 0.6, 110);
       }
       if (st.isOnGround && !prevOnGround && !st.isDemoed) {
         const gn = st.groundNormalRL;
@@ -2118,14 +2134,24 @@ async function bootstrap(): Promise<void> {
         if (impactSpd > 165) {
           vfxManager.triggerLandingDust(st, impactSpd);
           sound.playLand(impactSpd);
-          input.rumble(0.25, Math.min(1, impactSpd / 900), 70);
+          if (!isReplayActive) input.pulse(Math.min(0.85, impactSpd / 1400), Math.min(1, impactSpd / 900) * 0.7, 80 + Math.min(140, impactSpd / 9));
         }
       }
       if (st.isSupersonic && !prevSupersonic) {
         sound.playSupersonicBoom();
         vfxManager.triggerSupersonicBurst(st);
+        if (!isReplayActive) input.pulse(0.35, 0.55, 220, 0, 2);
       }
       sound.setBoosting(st.isBoosting && !st.isDemoed);
+      // continuous controller rumble: boost buzz, powerslide grind, supersonic hum, road texture
+      if (!st.isDemoed && !isReplayActive && !garage?.isOpen) {
+        if (st.isBoosting) input.hold(0.05, 0.2);
+        if (st.isSupersonic) input.hold(0.04, 0.1);
+        const spd = Math.abs(st.forwardSpeedUU);
+        const slide = st.isOnGround && controls.handbrake && spd > 450 ? Math.min(1, (spd - 450) / 1200) : 0;
+        if (slide > 0) input.hold(0.08 + slide * 0.16, 0.14 + slide * 0.26);
+        if (st.isOnGround && spd > 1400) input.hold(0, 0.03 + Math.min(1, (spd - 1400) / 900) * 0.05);
+      }
       sound.updateEngine(st.forwardSpeedUU, st.isBoosting ? 1 : controls.throttle, !st.isDemoed, st.isOnGround, rawDt);
       sound.setTireSqueal(
         st.isOnGround && controls.handbrake && Math.abs(st.forwardSpeedUU) > 450 && !st.isDemoed
@@ -2134,7 +2160,10 @@ async function bootstrap(): Promise<void> {
       );
       // "+12" / "+100" boost pickup popups (pads only: skip infinite boost & the Dropshot trickle)
       if (prevLocalBoost >= 0 && !st.infiniteBoost && st.carBoost - prevLocalBoost >= 8 && !st.isDemoed) {
-        hud.showBoostPickup(st.carBoost - prevLocalBoost >= 40 ? 100 : 12);
+        const bigPad = st.carBoost - prevLocalBoost >= 40;
+        hud.showBoostPickup(bigPad ? 100 : 12);
+        if (bigPad) input.pulse(0.25, 0.45, 130);
+        else input.pulse(0, 0.22, 50);
       }
       prevLocalBoost = st.carBoost;
       // Crowd "ooh" on a near miss: fast ball skimming past either goal mouth
@@ -2165,10 +2194,12 @@ async function bootstrap(): Promise<void> {
           if (n !== prevCountdownNum) {
             prevCountdownNum = n;
             sound.playCountdown(false);
+            input.pulse(0, 0.3, 70);
           }
         } else if (online.roomState.phase === 'playing' && prevCountdownNum > 0) {
           prevCountdownNum = 0;
           sound.playCountdown(true);
+          input.pulse(0.6, 0.8, 260);
         }
       }
 
@@ -2484,6 +2515,12 @@ async function bootstrap(): Promise<void> {
         gf.goalFx = undefined;
       }
       vfxManager.fxTimeScale = gf.fxFreeze ? 0 : 1;
+      (dbg as { vfx?: unknown }).vfx = vfxManager;
+      const di = dbg as { impact?: { kind: string; pos: number[]; power?: number; t: number } };
+      if (di.impact) {
+        vfxManager.debugImpact(di.impact.kind, di.impact.pos, di.impact.power ?? 0.5, di.impact.t);
+        di.impact = undefined;
+      }
       const dw = dbg as { celWave?: number[]; celWaveDt?: number };
       if (dw.celWave) {
         vfxManager.celWave.trigger(new THREE.Vector3(dw.celWave[0], dw.celWave[1], dw.celWave[2]));
@@ -2497,6 +2534,9 @@ async function bootstrap(): Promise<void> {
     const stFx = vfxManager.stadium;
     postFX.setLens(stFx.lens, stFx.lensAmt, stFx.lensPulse, now / 1000, stFx.dim, stFx.tint, stFx.tintAmt * 0.6);
     const shakeAmt = garage?.isOpen ? 0 : stFx.shake;
+    // big goal explosions rumble the pad in time with the stadium shake
+    if (shakeAmt > 1) input.hold(Math.min(1, shakeAmt / 45), Math.min(1, shakeAmt / 60));
+    input.updateHaptics();
     if (shakeAmt > 0.3) {
       const tt = now / 1000;
       shakeOffset.set(Math.sin(tt * 61.3) + Math.sin(tt * 37.1) * 0.6, Math.sin(tt * 53.7 + 1.3) * 0.8, Math.sin(tt * 47.9 + 2.1) * 0.6 + Math.sin(tt * 71.1) * 0.4).multiplyScalar(shakeAmt);

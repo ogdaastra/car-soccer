@@ -4,7 +4,7 @@ import { BOSS_BODY_INDEX, getCarBodySpec, CAR_PAINT_PRESETS, CarBodySpec, CarPai
 import { MultiCarState, SimSnapshot, rlPosToThree, rlRotToThreeMatrix4 } from '../physics/simClient';
 import { FennecTemplate, getFennecTemplateSync, loadFennecTemplate } from './fennecAsset';
 import { BOSS_BACK_WHEEL_W, BOSS_FRONT_WHEEL_W, buildBossCar } from './bossCar';
-import { BOOST_TRAILS, BoostTrailStyle, DEFAULT_LOADOUT, Loadout, PAINTS, RIM_COLORS, TEAM_RGB } from '../cosmetics/catalog';
+import { BOOST_TRAILS, BoostTrailStyle, DECAL_COLORS, DEFAULT_LOADOUT, Loadout, PAINTS, RIM_COLORS, TEAM_RGB } from '../cosmetics/catalog';
 import {
   TopperRig,
   buildTopper,
@@ -557,6 +557,15 @@ export class CarRenderer {
     }
   }
 
+  /** The decal's chosen second colour (null = the decal's own). */
+  private decalColor2(paint: CarPaintPreset): number | null {
+    const d = DECAL_COLORS[this.loadout.decalColor];
+    if (!d || d.hex === null) return null;
+    if (d.hex === 'team') return this.team === 0 ? 0x2f8bff : 0xff7a1a;
+    if (d.hex === 'trim') return paint.secondary;
+    return d.hex;
+  }
+
   /** Apply a cosmetic loadout (rebuilds the body only when a visual slot actually changed). */
   public setLoadout(loadout: Loadout, team: 0 | 1, matchMode = this.matchMode): void {
     const prev = this.loadout;
@@ -568,6 +577,7 @@ export class CarRenderer {
       prev.finish !== loadout.finish ||
       prev.wheels !== loadout.wheels ||
       prev.rimColor !== loadout.rimColor ||
+      prev.decalColor !== loadout.decalColor ||
       prev.topper !== loadout.topper;
     this.loadout = { ...loadout };
     this.team = team;
@@ -692,6 +702,7 @@ export class CarRenderer {
       accent: paint.accent,
       finishId: this.loadout.finish,
       decalId: this.loadout.decal,
+      decalColor2: this.decalColor2(paint),
       envMap: this.envMap,
       boundsMin: new THREE.Vector3(-42, 0, -65),
       boundsSize: new THREE.Vector3(84, 50, 130),
@@ -1405,6 +1416,7 @@ export class CarRenderer {
       accent: paint.accent,
       finishId: this.loadout.finish,
       decalId: this.loadout.decal,
+      decalColor2: this.decalColor2(paint),
       envMap: this.envMap,
       boundsMin: new THREE.Vector3(-42, 0, -65),
       boundsSize: new THREE.Vector3(84, 50, 130),
@@ -1551,6 +1563,7 @@ export class CarRenderer {
       accent: paint.accent,
       finishId: this.loadout.finish,
       decalId: this.loadout.decal,
+      decalColor2: this.decalColor2(paint),
       envMap: this.envMap,
       boundsMin: new THREE.Vector3(-80, 0, -150),
       boundsSize: new THREE.Vector3(160, 110, 265),
