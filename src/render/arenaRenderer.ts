@@ -214,13 +214,13 @@ function createGroundDetailTexture(kind: 'grass' | 'asphalt'): THREE.CanvasTextu
       });
     }
   } else {
-    // Multi-scale wet urban asphalt aggregate at 1024x1024: pebble mottling + crisp pixel-level crushed stone & quartz specks
-    for (let i = 0; i < 900; i++) {
+    // Tightly rolled damp urban tarmac at 1024x1024: subtle bitumen sheen mottling + fine binder micro-grain + tiny wet quartz glints
+    for (let i = 0; i < 650; i++) {
       const x = rnd() * size;
       const y = rnd() * size;
-      const r = 4 + rnd() * 13;
-      const v = rnd() < 0.5 ? 106 : 150;
-      g.fillStyle = `rgba(${v},${v},${v + 4},0.16)`;
+      const r = 6 + rnd() * 18;
+      const v = rnd() < 0.5 ? 116 : 140;
+      g.fillStyle = `rgba(${v},${v},${v + 3},0.10)`;
       wrap((ox, oy) => {
         g.beginPath();
         g.arc(x + ox, y + oy, r, 0, Math.PI * 2);
@@ -234,9 +234,9 @@ function createGroundDetailTexture(kind: 'grass' | 'asphalt'): THREE.CanvasTextu
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
       const u = (s >>> 8) / 16777216;
       const delta =
-        u < 0.18 ? -46 + u * 120 : u < 0.82 ? (u - 0.5) * 44 : u < 0.96 ? 26 + (u - 0.82) * 180 : 68 + (u - 0.96) * 900;
+        u < 0.16 ? -22 + u * 75 : u < 0.88 ? (u - 0.5) * 24 : u < 0.975 ? 16 + (u - 0.88) * 140 : 48 + (u - 0.975) * 900;
       const base = data[i];
-      const v = Math.max(24, Math.min(248, (base + delta) | 0));
+      const v = Math.max(48, Math.min(242, (base + delta) | 0));
       data[i] = v;
       data[i + 1] = v;
       data[i + 2] = Math.min(255, v + 3);
@@ -253,8 +253,8 @@ function createGroundDetailTexture(kind: 'grass' | 'asphalt'): THREE.CanvasTextu
 }
 
 /**
- * Super high-resolution (3200x4000, 2.56 UU/px exact isotropic) Neo Tokyo urban street floor for Neon City:
- * wet charcoal-slate Tokyo asphalt slabs, expansion joints, repaired bitumen patches, branching tar cracks,
+ * Super high-resolution (3200x4000, 2.56 UU/px exact isotropic) Neo Tokyo urban tarmac floor for Neon City:
+ * sleek rolled damp charcoal-slate tarmac slabs, expansion joints, repaired bitumen patches, branching tar cracks,
  * curved tire drift scrub, storm drain grates & cast-iron Tokyo manhole covers, yellow diagonal corner hazard
  * gore zones (導流帯), double-yellow expressway shoulders & center spine, 4-lane dashed white highway dividers
  * with road studs, Shibuya-style zebra crosswalks (横断歩道) with stop bars (停止線) & Japanese diamond
@@ -262,7 +262,6 @@ function createGroundDetailTexture(kind: 'grass' | 'asphalt'): THREE.CanvasTextu
  * NEO TOKYO / ネオ東京), big boost-pad technical target rings, team-hatched goal creases, and the Neo Tokyo
  * center intersection crest.
  * Texture y = 0 is the orange end (z = -5120), y = h is the blue end (z = +5120).
- * Rain puddles are rendered live on top by NeonSkyline and remain untouched.
  */
 function drawNeoTokyoFloor(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   const tx = (xUU: number) => ((xUU + RL_CONST.ARENA_EXTENT_X) / (RL_CONST.ARENA_EXTENT_X * 2)) * w;
@@ -276,13 +275,11 @@ function drawNeoTokyoFloor(ctx: CanvasRenderingContext2D, w: number, h: number):
     return seed / 2147483647;
   };
 
-  // ---- 1. Rich Wet Charcoal-Slate Tokyo Asphalt Base + Tiled Micro-Aggregate + Paving Strips ----
-  // Calibrated for sRGB->Linear + ACES tone mapping under Neon City night floodlights so aggregate,
-  // road joints, manholes, and markings remain crisp and readable while dark puddles contrast cleanly.
-  ctx.fillStyle = '#363b47';
+  // ---- 1. Sleek Rolled Damp Charcoal-Slate Tokyo Tarmac Base + Fine Binder Grain + Paving Strips ----
+  ctx.fillStyle = '#2f3440';
   ctx.fillRect(0, 0, w, h);
 
-  // Fast pixel-crisp 512x512 asphalt stone aggregate tile stamped across the entire 3200x4000 canvas
+  // Fast pixel-crisp 512x512 fine bitumen-bound tarmac tile stamped across the entire 3200x4000 canvas
   const grainSize = 512;
   const grainCv = document.createElement('canvas');
   grainCv.width = grainSize;
@@ -294,11 +291,11 @@ function drawNeoTokyoFloor(ctx: CanvasRenderingContext2D, w: number, h: number):
   for (let i = 0; i < gData.length; i += 4) {
     gs = (Math.imul(gs, 1664525) + 1013904223) >>> 0;
     const u = (gs >>> 8) / 16777216;
-    // Slight cool blue-slate mineral variation with occasional bright wet quartz specks
-    const n = u < 0.2 ? -15 + u * 50 : u < 0.88 ? (u - 0.5) * 18 : 14 + (u - 0.88) * 190;
-    gData[i] = Math.max(20, Math.min(180, (54 + n) | 0));
-    gData[i + 1] = Math.max(22, Math.min(188, (59 + n) | 0));
-    gData[i + 2] = Math.max(28, Math.min(204, (71 + n * 1.05) | 0));
+    // Tightly rolled tar-bound mineral texture with occasional tiny wet quartz glints
+    const n = u < 0.18 ? -9 + u * 30 : u < 0.92 ? (u - 0.5) * 11 : 10 + (u - 0.92) * 160;
+    gData[i] = Math.max(24, Math.min(165, (47 + n) | 0));
+    gData[i + 1] = Math.max(28, Math.min(172, (52 + n) | 0));
+    gData[i + 2] = Math.max(36, Math.min(190, (64 + n * 1.08) | 0));
     gData[i + 3] = 255;
   }
   gCtx.putImageData(gImg, 0, 0);
@@ -1601,6 +1598,7 @@ export class ArenaRenderer {
   private tarmacTex: THREE.CanvasTexture | null = null;
   private groundDetail: { value: THREE.Texture | null } = { value: null };
   private groundDetailStrength = { value: 0.55 };
+  private tarmacGloss = { value: 0.0 };
   private grassDetailTex: THREE.Texture | null = null;
   private asphaltDetailTex: THREE.Texture | null = null;
   private currentMode: GameModeId = 'soccar';
@@ -1745,10 +1743,12 @@ export class ArenaRenderer {
     if (theme === 'neon') {
       this.asphaltDetailTex ??= createGroundDetailTexture('asphalt');
       this.groundDetail.value = this.asphaltDetailTex;
-      this.groundDetailStrength.value = 0.34;
+      this.groundDetailStrength.value = 0.22;
+      this.tarmacGloss.value = 1.0;
     } else {
       this.groundDetail.value = this.grassDetailTex;
       this.groundDetailStrength.value = 0.55;
+      this.tarmacGloss.value = 0.0;
     }
     if (theme === 'neon') {
       this.pitchMat.color.setHex(0xf4f0ff);
@@ -2399,24 +2399,92 @@ export class ArenaRenderer {
     this.groundDetail.value = createGroundDetailTexture('grass');
     const detailUniform = this.groundDetail;
     const detailStrength = this.groundDetailStrength;
+    const tarmacGlossUniform = this.tarmacGloss;
     this.pitchMat.onBeforeCompile = (shader) => {
       shader.uniforms.uDetail = detailUniform;
       shader.uniforms.uDetailStrength = detailStrength;
+      shader.uniforms.uTarmacGloss = tarmacGlossUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vPitchWorldPos;')
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vPitchWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetail;\nuniform float uDetailStrength;')
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform sampler2D uDetail;
+uniform float uDetailStrength;
+uniform float uTarmacGloss;
+varying vec3 vPitchWorldPos;`
+        )
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
+float tarmacWetPatch = 0.0;
+float tarmacMicroD = 0.0;
+float tarmacDetailFade = 0.0;
 {
-  vec2 duv = vMapUv * vec2(96.0, 120.0);
-  float fade = 1.0 - smoothstep(0.02, 0.35, length(fwidth(duv)));
-  float d = texture2D(uDetail, duv).r * 2.0 - 1.0;
+  vec2 duv = vMapUv * mix(vec2(96.0, 120.0), vec2(116.0, 145.0), uTarmacGloss);
+  tarmacDetailFade = 1.0 - smoothstep(0.02, 0.35, length(fwidth(duv)));
+  tarmacMicroD = texture2D(uDetail, duv).r * 2.0 - 1.0;
   float d2 = texture2D(uDetail, duv * 0.27 + 0.31).r * 2.0 - 1.0;
-  diffuseColor.rgb *= 1.0 + (d * 0.55 + d2 * 0.25) * uDetailStrength * mix(0.25, 1.0, fade);
+  diffuseColor.rgb *= 1.0 + (tarmacMicroD * 0.55 + d2 * 0.25) * uDetailStrength * mix(0.25, 1.0, tarmacDetailFade);
+  if (uTarmacGloss > 0.01) {
+    // Fast organic damp/wet tarmac patches (slightly darker wet bitumen + glossier finish)
+    vec2 wp = vPitchWorldPos.xz * 0.0014;
+    float w = sin(wp.x * 1.7 + sin(wp.y * 1.3 + 0.8)) * cos(wp.y * 1.5 - sin(wp.x * 1.2))
+            + 0.48 * sin(wp.x * 3.4 - wp.y * 2.9 + 1.4)
+            + 0.24 * cos(wp.x * 6.1 + wp.y * 5.3 - 0.6);
+    tarmacWetPatch = smoothstep(-0.05, 0.85, w + d2 * 0.25);
+    diffuseColor.rgb *= mix(1.0, 0.78, tarmacWetPatch * uTarmacGloss);
+  }
 }`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `if (uTarmacGloss > 0.01) {
+  vec3 V = normalize(cameraPosition - vPitchWorldPos);
+  // Cheap screen-space micro-slope from already-sampled tarmac grain (smoother in wet bits)
+  float bumpAmt = mix(0.16, 0.05, tarmacWetPatch) * tarmacDetailFade;
+  vec3 N = normalize(vec3(tarmacMicroD * bumpAmt, 1.0, -tarmacMicroD * bumpAmt * 0.7));
+  float ndv = clamp(dot(N, V), 0.0, 1.0);
+  float om = 1.0 - ndv;
+  float om4 = (om * om) * (om * om);
+  // Subtle glossy tarmac Fresnel across the entire floor, stronger in damp wet bits
+  float fresnel = mix(0.03, 0.10, tarmacWetPatch) + mix(0.22, 0.44, tarmacWetPatch) * om4;
+
+  // Overhead stadium key + cyan/magenta floodlight Blinn-Phong specular sheen
+  vec3 L1 = normalize(vec3(-2600.0, 3900.0, -2400.0) - vPitchWorldPos);
+  vec3 L2 = normalize(vec3(2600.0, 3400.0, 2400.0) - vPitchWorldPos);
+  float h1 = max(dot(N, normalize(L1 + V)), 0.0);
+  float h2 = max(dot(N, normalize(L2 + V)), 0.0);
+  float specExp = mix(22.0, 64.0, tarmacWetPatch);
+  vec3 specLights =
+    vec3(0.95, 0.86, 1.0) * pow(h1, specExp) * mix(0.15, 0.34, tarmacWetPatch) +
+    vec3(0.42, 0.84, 1.0) * pow(h2, specExp * 0.85) * mix(0.09, 0.24, tarmacWetPatch);
+
+  // Grazing Neon City skyline & dome glossy reflection sheen across the whole tarmac
+  vec3 R = reflect(-V, N);
+  float horizon = smoothstep(0.65, 0.02, R.y) * smoothstep(-0.04, 0.10, R.y);
+  float sPink = 0.5 + 0.5 * sin(R.x * 9.0 + R.z * 6.0);
+  float sCyan = 0.5 + 0.5 * sin(R.x * 13.0 - R.z * 11.0 + 1.5);
+  vec3 neonEnv = vec3(0.15, 0.12, 0.26)
+    + (vec3(0.92, 0.22, 0.64) * (sPink * sPink) * 0.42
+     + vec3(0.16, 0.78, 1.0) * (sCyan * sCyan) * 0.42) * horizon;
+
+  // Subtle close-up wet quartz micro-glint
+  float g = max(tarmacMicroD, 0.0);
+  float glint = (g * g) * (g * g) * tarmacDetailFade * mix(0.05, 0.14, tarmacWetPatch) * (0.35 + 0.65 * om);
+
+  outgoingLight += (neonEnv * fresnel * mix(0.55, 1.0, tarmacWetPatch) + specLights + vec3(0.88, 0.92, 1.0) * glint) * uTarmacGloss;
+}
+#include <opaque_fragment>`
         );
     };
-    this.pitchMat.customProgramCacheKey = () => 'pitch-detail-v1';
+    this.pitchMat.customProgramCacheKey = () => 'pitch-detail-v3';
 
     // OPAQUE lower wall-pitch transition lip (0..256 side / 0..160 back): solid, crisp & shadowed!
     this.lipMat = new THREE.MeshLambertMaterial({
