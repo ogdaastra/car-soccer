@@ -71,7 +71,7 @@ function setDeviceGrant(account: Account, on: boolean): void {
  */
 export function resolveBeta(account: Account | null, server: ServerAccountStatus | null): boolean {
   if (!account) return false;
-  if (!server) return claimBeta(account);
+  if (!server || !server.registered) return claimBeta(account); // registry unavailable: keep this device's answer
   setDeviceGrant(account, server.beta);
   return server.beta;
 }

@@ -186,6 +186,19 @@ class MemoryStore {
   }
 }
 
+function httpError(op, status) {
+  const e = new Error(`registry ${op} failed (${status})`);
+  e.op = op;
+  e.status = status;
+  return e;
+}
+
+/** last storage failure on this instance, for the health check (never includes the URL) */
+let lastError = null;
+function noteError(e) {
+  lastError = { at: Date.now(), op: (e && e.op) || 'unknown', status: (e && e.status) || 0, message: String((e && e.message) || e).slice(0, 160) };
+}
+
 /** One JSON block blob reached through a SAS URL. Uses ETags so concurrent writers never clobber. */
 class BlobStore {
   constructor(url, fetchImpl) {
@@ -197,7 +210,7 @@ class BlobStore {
   async load() {
     const res = await this.fetch(this.url, { method: 'GET', headers: { 'x-ms-version': '2021-08-06' } });
     if (res.status === 404) return { db: emptyDb(), etag: null };
-    if (!res.ok) throw new Error(`registry read failed (${res.status})`);
+    if (!res.ok) throw httpError('read', res.status);
     const text = await res.text();
     let parsed = null;
     try {
@@ -217,7 +230,7 @@ class BlobStore {
     else headers['If-None-Match'] = '*';
     const res = await this.fetch(this.url, { method: 'PUT', headers, body: JSON.stringify(db) });
     if (res.status === 412 || res.status === 409) throw new ConflictError('changed');
-    if (!res.ok) throw new Error(`registry write failed (${res.status})`);
+    if (!res.ok) throw httpError('write', res.status);
   }
 }
 
@@ -456,7 +469,16 @@ async function handleManage(req) {
     return json(405, { error: 'method not allowed' });
   } catch (e) {
     console.error('manage:', e && e.message ? e.message : e);
-    return json(500, { error: 'The player registry is unavailable right now.' });
+    noteError(e);
+    const st = e && e.status;
+    return json(500, {
+      error:
+        st === 403 || st === 401
+          ? 'Storage refused the key (403). Check the SAS URL in USERS_BLOB_URL: it needs Read, Create and Write, and must not be expired.'
+          : st === 404 || st === 400
+            ? `Storage said ${st}. USERS_BLOB_URL should point at a file (…/container/users.json?sv=…), not just the container.`
+            : 'The player registry is unavailable right now.',
+    });
   }
 }
 
@@ -465,7 +487,20 @@ async function handleUsersMe(req) {
     return await handleMe(req);
   } catch (e) {
     console.error('users/me:', e && e.message ? e.message : e);
-    return json(503, { error: 'The player registry is unavailable right now.' });
+    noteError(e);
+    // storage is down: still tell the game who is signed in and whether they are the admin
+    const p = parsePrincipal(req.principal);
+    return json(200, {
+      signedIn: !!p,
+      registered: false,
+      registryError: true,
+      beta: false,
+      betaSource: 'none',
+      banned: false,
+      ban: null,
+      isAdmin: isAdmin(p),
+      durable: getStore().durable,
+    });
   }
 }
 
@@ -474,6 +509,48 @@ async function handleUsersMe(req) {
  * registry and fails open if the registry can't be read, so an outage never locks everyone out.
  * Returns the ban ({reason, until}) or null.
  */
+/** GET /api/users/health: is the storage key working? Never returns the URL or signature. */
+async function handleHealth() {
+  const s = getStore();
+  const out = { store: s.kind, durable: s.durable, configured: !!process.env.USERS_BLOB_URL };
+  const raw = process.env.USERS_BLOB_URL || '';
+  if (raw) {
+    try {
+      const u = new URL(raw);
+      const parts = u.pathname.split('/').filter(Boolean);
+      out.key = {
+        https: u.protocol === 'https:',
+        pointsAtFile: parts.length >= 2,
+        hasSignature: u.searchParams.has('sig'),
+        permissions: u.searchParams.get('sp') || '',
+        expires: u.searchParams.get('se') || '',
+        expired: u.searchParams.get('se') ? Date.parse(u.searchParams.get('se')) < Date.now() : false,
+        resourceType: u.searchParams.get('sr') || '',
+      };
+    } catch {
+      out.key = { parseable: false };
+    }
+  }
+  if (s.kind === 'blob') {
+    try {
+      const { db, etag } = await s.load();
+      out.read = { ok: true, exists: !!etag, players: Object.keys(db.users).length };
+    } catch (e) {
+      out.read = { ok: false, status: e.status || 0 };
+    }
+    // write probe: only creates the file if missing; if it exists, Azure answers 409/412 (allowed, untouched)
+    try {
+      await s.save(emptyDb(), null);
+      out.write = { ok: true, created: true };
+    } catch (e) {
+      out.write = e instanceof ConflictError ? { ok: true, created: false } : { ok: false, status: e.status || 0 };
+    }
+  }
+  out.ok = s.kind !== 'blob' || (!!out.read && out.read.ok && !!out.write && out.write.ok);
+  out.lastError = lastError;
+  return json(200, out);
+}
+
 async function banFor(principalHeader) {
   const p = parsePrincipal(principalHeader);
   if (!p) return null;
@@ -492,6 +569,7 @@ function banMessage(ban) {
 }
 
 module.exports = {
+  handleHealth,
   BETA_CUTOFF,
   parsePrincipal,
   isAdmin,
