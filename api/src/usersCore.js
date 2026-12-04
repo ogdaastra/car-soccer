@@ -13,10 +13,8 @@
  * player's device earned before the cutoff (the old per-device grant) also counts. Admins can
  * grant or revoke beta for anyone, which overrides both.
  *
- * Who is an admin: anyone with the Static Web Apps role `admin` (invite them under Role management
- * in the Azure portal), or anyone listed in the ADMIN_USERS app setting. Entries are
- * `github:<username>`, `aad:<email>` or a raw user id, separated by commas. The default is the
- * repository owner's GitHub account.
+ * Who is an admin: only the GitHub account `ogdaastra`. This is fixed in code on purpose: no app
+ * setting, Static Web Apps role or other sign-in provider can grant admin.
  *
  * Storage: the repository is public, so player records are NOT kept there. Set USERS_BLOB_URL to a
  * SAS URL for one block blob in an Azure Storage account (read + write + create permissions) and
@@ -28,7 +26,9 @@
  */
 
 const BETA_CUTOFF = Date.parse(process.env.BETA_CUTOFF || '2026-12-04T14:30:00Z');
-const DEFAULT_ADMINS = 'github:ogdaastra';
+/** the only admin: GitHub sign-in with this username */
+const ADMIN_PROVIDER = 'github';
+const ADMIN_LOGIN = 'ogdaastra';
 const MAX_USERS = 20000;
 const MAX_AUDIT = 500;
 const LIST_LIMIT = 5000;
@@ -59,30 +59,18 @@ function parsePrincipal(headerValue) {
     return {
       userId: String(p.userId).slice(0, 128),
       provider: clean(p.identityProvider, 24).toLowerCase(),
-      // the full userDetails (possibly an email) is only used to match ADMIN_USERS, never stored
+      // the full userDetails (possibly an email) is only used for the admin check, never stored
       details: details.toLowerCase().slice(0, 256),
       name: clean(details.split('@')[0], 32) || 'Player',
-      roles: Array.isArray(p.userRoles) ? p.userRoles.map((r) => String(r).toLowerCase()) : [],
     };
   } catch {
     return null;
   }
 }
 
-function adminEntries() {
-  const raw = process.env.ADMIN_USERS != null ? process.env.ADMIN_USERS : DEFAULT_ADMINS;
-  return raw
-    .split(/[,;\s]+/)
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-}
-
 function isAdmin(p) {
-  if (!p) return false;
-  if (p.roles.includes('admin')) return true;
-  const list = adminEntries();
-  // match the full sign-in name only (GitHub username / Microsoft email), never a shortened form
-  return list.includes(p.userId.toLowerCase()) || list.includes(`${p.provider}:${p.details}`);
+  // exact GitHub username only (SWA reports it as userDetails); roles and settings are ignored
+  return !!p && p.provider === ADMIN_PROVIDER && p.details === ADMIN_LOGIN;
 }
 
 // ------------------------------------------------------------------------------------------------

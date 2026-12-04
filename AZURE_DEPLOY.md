@@ -63,9 +63,7 @@ What it does today:
 More tools (live rooms, horn gallery moderation, announcements, reports) are already in the sidebar as placeholders. Each one is a section in `src/ui/admin/adminPanel.ts`.
 
 ### Who is an admin
-- By default, the repo owner's GitHub account (`github:ogdaastra`).
-- To change the list, set the app setting `ADMIN_USERS` to a comma-separated list. Each entry is `github:<username>`, `aad:<email>` or a raw SWA user id. Setting it replaces the default.
-- Alternatively, give someone the `admin` role in **Static Web App → Role management** (invite them with the role `admin`).
+Only the GitHub account **ogdaastra**, signed in with GitHub. This is fixed in code (`ADMIN_LOGIN` in `api/src/usersCore.js`). No app setting, Static Web Apps role or Microsoft account can grant admin. Everyone else gets 403 from the admin API and never sees the **Admin panel** button.
 
 The admin API is `/api/manage/*` (the Functions host reserves `/api/admin`). It checks admin status on the server for every request, so the panel itself grants nothing.
 
