@@ -12,8 +12,8 @@ const WASM_BINARY = fs.readFileSync(WASM_PATH);
 const PORT = Number(process.env.PORT || 8787);
 const MATCH_DURATION_SEC = 300;
 const COUNTDOWN_SEC = 3.0;
-const POST_GOAL_TICKS = 360;
-const GOAL_REPLAY_SEC = 6.5;
+const POST_GOAL_TICKS = 600;
+const GOAL_REPLAY_SEC = 7.6;
 const HEATSEEKER_WIN_GOALS = 7;
 const DT = 1 / 120;
 

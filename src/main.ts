@@ -2274,7 +2274,7 @@ async function bootstrap(): Promise<void> {
         }
       }
 
-      // Exact RL PostGoalScored flow: 3.0 game s (360 ticks) with ScoreSlomoCurve & Explosion_Large shake
+      // Extended PostGoalScored celebration: 5.0 game s (600 ticks, ~5.53s wall time) so the full goal explosion plays out
       if (st.goalScoredTeam !== -1 && prevGoalTeam === -1 && !isOnlineMatch && st.goalScoredTeam === 1) {
         pointPopups.show('goal');
       }
@@ -2286,7 +2286,7 @@ async function bootstrap(): Promise<void> {
       if (st.goalScoredTeam === -1 && prevGoalTeam !== -1) {
         prevGoalTeam = -1;
       }
-      if (!isOnlineMatch && !training?.isActive && st.goalScoredTeam !== -1 && st.postGoalTicks >= 360) {
+      if (!isOnlineMatch && !training?.isActive && st.goalScoredTeam !== -1 && st.postGoalTicks >= 600) {
         if (
           labState.autoGoalReplay &&
           replayManager.captureGoalClip({
