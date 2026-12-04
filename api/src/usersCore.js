@@ -1,5 +1,7 @@
 'use strict';
 
+const { usersUrl, fileUrl, describeKey } = require('./storage');
+
 /**
  * Player registry and admin tools.
  *
@@ -16,7 +18,7 @@
  * Who is an admin: only the GitHub account `ogdaastra`. This is fixed in code on purpose: no app
  * setting, Static Web Apps role or other sign-in provider can grant admin.
  *
- * Storage: the repository is public, so player records are NOT kept there. Set USERS_BLOB_URL to a
+ * Storage (see storage.js): the repository is public, so player records are NOT kept there. Set STORAGE_URL (or the older USERS_BLOB_URL) to a
  * SAS URL for one block blob in an Azure Storage account (read + write + create permissions) and
  * the registry is saved as a single JSON file with optimistic concurrency (ETag). Without it the
  * registry lives in memory and is lost whenever the API restarts.
@@ -96,6 +98,7 @@ function sanitizeDb(v) {
         visits: Math.max(0, Math.round(Number(u.visits) || 0)),
         deviceBeta: Number(u.deviceBeta) || 0,
         beta: u.beta === 'granted' || u.beta === 'revoked' ? u.beta : 'auto',
+        horns: u.horns === 'granted' || u.horns === 'revoked' ? u.horns : 'auto',
         ban:
           u.ban && typeof u.ban === 'object'
             ? {
@@ -144,6 +147,14 @@ function hasBeta(u) {
   return s === 'granted' || s === 'early' || s === 'device';
 }
 
+/** Horn uploads: a beta reward by default; admins can grant or take it away. Never while banned. */
+function canUploadHorns(u, now = Date.now()) {
+  if (!u || banActive(u, now)) return false;
+  if (u.horns === 'granted') return true;
+  if (u.horns === 'revoked') return false;
+  return hasBeta(u);
+}
+
 function adminView(u, now = Date.now()) {
   return {
     id: u.id,
@@ -156,6 +167,8 @@ function adminView(u, now = Date.now()) {
     betaSource: betaSource(u),
     hasBeta: hasBeta(u),
     deviceBeta: u.deviceBeta || null,
+    horns: u.horns,
+    canUploadHorns: canUploadHorns(u, now),
     banned: banActive(u, now),
     ban: u.ban,
     note: u.note,
@@ -239,8 +252,8 @@ let cache = null; // { db, at }
 
 function getStore() {
   if (!store) {
-    const url = process.env.USERS_BLOB_URL;
-    store = url && /^https:\/\//i.test(url) ? new BlobStore(url) : new MemoryStore();
+    const url = usersUrl();
+    store = url ? new BlobStore(url) : new MemoryStore();
   }
   return store;
 }
@@ -324,6 +337,7 @@ async function handleMe(req) {
         visits: 1,
         deviceBeta: 0,
         beta: 'auto',
+        horns: 'auto',
         ban: null,
         note: '',
       };
@@ -365,6 +379,7 @@ async function handleMe(req) {
     isAdmin: admin,
     durable: getStore().durable,
     betaCutoff: BETA_CUTOFF,
+    canUploadHorns: canUploadHorns(u, now),
   });
 }
 
@@ -384,6 +399,7 @@ async function handleList(admin) {
       players: all.length,
       beta: all.filter(hasBeta).length,
       banned: all.filter((u) => banActive(u, now)).length,
+      hornUploaders: all.filter((u) => canUploadHorns(u, now)).length,
       activeToday: all.filter((u) => now - u.lastSeen < 24 * 3600 * 1000).length,
     },
     store: { durable: getStore().durable, kind: getStore().kind },
@@ -400,7 +416,7 @@ async function handleAction(admin, body) {
   const action = String(body.action || '');
   const userId = String(body.userId || '');
   if (!userId) return json(400, { error: 'No player given.' });
-  if (!['ban', 'unban', 'beta', 'note'].includes(action)) return json(400, { error: `Unknown action: ${action}` });
+  if (!['ban', 'unban', 'beta', 'horns', 'note'].includes(action)) return json(400, { error: `Unknown action: ${action}` });
   if (action === 'ban' && userId === admin.userId) return json(400, { error: "You can't ban yourself." });
 
   let error = null;
@@ -434,6 +450,18 @@ async function handleAction(admin, body) {
       const from = u.beta;
       u.beta = mode;
       audit(d, admin, 'beta', u, `${from} → ${mode}`);
+      return true;
+    }
+    if (action === 'horns') {
+      const mode = String(body.mode || '');
+      if (!['auto', 'granted', 'revoked'].includes(mode)) {
+        error = json(400, { error: 'Horn uploads must be auto, granted or revoked.' });
+        return NO_CHANGE;
+      }
+      if (u.horns === mode) return NO_CHANGE;
+      const from = u.horns;
+      u.horns = mode;
+      audit(d, admin, 'horns', u, `${from} → ${mode}`);
       return true;
     }
     // note
@@ -474,9 +502,9 @@ async function handleManage(req) {
     return json(500, {
       error:
         st === 403 || st === 401
-          ? 'Storage refused the key (403). Check the SAS URL in USERS_BLOB_URL: it needs Read, Create and Write, and must not be expired.'
+          ? 'Storage refused the key (403). Check the SAS URL in STORAGE_URL: it needs Read, Create, Write and Delete, and must not be expired.'
           : st === 404 || st === 400
-            ? `Storage said ${st}. USERS_BLOB_URL should point at a file (…/container/users.json?sv=…), not just the container.`
+            ? `Storage said ${st}. STORAGE_URL should be a container SAS (…/registry?sv=…&sr=c…).`
             : 'The player registry is unavailable right now.',
     });
   }
@@ -512,25 +540,7 @@ async function handleUsersMe(req) {
 /** GET /api/users/health: is the storage key working? Never returns the URL or signature. */
 async function handleHealth() {
   const s = getStore();
-  const out = { store: s.kind, durable: s.durable, configured: !!process.env.USERS_BLOB_URL };
-  const raw = process.env.USERS_BLOB_URL || '';
-  if (raw) {
-    try {
-      const u = new URL(raw);
-      const parts = u.pathname.split('/').filter(Boolean);
-      out.key = {
-        https: u.protocol === 'https:',
-        pointsAtFile: parts.length >= 2,
-        hasSignature: u.searchParams.has('sig'),
-        permissions: u.searchParams.get('sp') || '',
-        expires: u.searchParams.get('se') || '',
-        expired: u.searchParams.get('se') ? Date.parse(u.searchParams.get('se')) < Date.now() : false,
-        resourceType: u.searchParams.get('sr') || '',
-      };
-    } catch {
-      out.key = { parseable: false };
-    }
-  }
+  const out = { store: s.kind, durable: s.durable, key: describeKey() };
   if (s.kind === 'blob') {
     try {
       const { db, etag } = await s.load();
@@ -546,9 +556,39 @@ async function handleHealth() {
       out.write = e instanceof ConflictError ? { ok: true, created: false } : { ok: false, status: e.status || 0 };
     }
   }
-  out.ok = s.kind !== 'blob' || (!!out.read && out.read.ok && !!out.write && out.write.ok);
+  // horns need Delete too: deleting a file that doesn't exist answers 404 when allowed, 403 when not
+  const probe = fileUrl('horns/.delete-probe');
+  if (probe && s.kind === 'blob') {
+    try {
+      const res = await s.fetch(probe, { method: 'DELETE', headers: { 'x-ms-version': '2021-08-06' } });
+      out.delete = { ok: res.status === 404 || res.status === 202, status: res.status };
+    } catch {
+      out.delete = { ok: false, status: 0 };
+    }
+  }
+  out.hornsInContainer = !!probe;
+  out.ok = s.kind !== 'blob' || (!!out.read && out.read.ok && !!out.write && out.write.ok && (!out.delete || out.delete.ok));
   out.lastError = lastError;
   return json(200, out);
+}
+
+/**
+ * May this signed-in player upload a horn? Unlike bans this fails closed: if the registry can't be
+ * read, nobody uploads (so a storage outage can't be used to flood the gallery).
+ */
+async function hornUploadAccess(principalHeader) {
+  const p = parsePrincipal(principalHeader);
+  if (!p) return { ok: false, status: 401, error: 'Sign in to save horns to your account.' };
+  let u;
+  try {
+    u = (await readDb(READ_CACHE_MS)).users[p.userId];
+  } catch {
+    return { ok: false, status: 503, error: 'Horn uploads are unavailable right now.' };
+  }
+  if (!u) return { ok: false, status: 403, error: 'Reload the game, then try again.' };
+  if (banActive(u)) return { ok: false, status: 403, error: banMessage({ reason: u.ban.reason, until: u.ban.until }) };
+  if (!canUploadHorns(u)) return { ok: false, status: 403, error: 'Uploading horns is a beta reward.' };
+  return { ok: true };
 }
 
 async function banFor(principalHeader) {
@@ -570,6 +610,8 @@ function banMessage(ban) {
 
 module.exports = {
   handleHealth,
+  hornUploadAccess,
+  canUploadHorns,
   BETA_CUTOFF,
   parsePrincipal,
   isAdmin,

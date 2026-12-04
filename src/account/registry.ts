@@ -21,6 +21,8 @@ export interface ServerAccountStatus {
   isAdmin: boolean;
   /** false while the registry has no durable storage configured (it resets when the API restarts) */
   durable: boolean;
+  /** may upload horns to the gallery (beta, unless an admin changed it) */
+  canUploadHorns: boolean;
 }
 
 export async function syncAccount(deviceBeta: boolean): Promise<ServerAccountStatus | null> {
@@ -44,6 +46,7 @@ export async function syncAccount(deviceBeta: boolean): Promise<ServerAccountSta
       ban: d.banned && d.ban ? { reason: String(d.ban.reason ?? ''), until: d.ban.until == null ? null : Number(d.ban.until) } : null,
       isAdmin: !!d.isAdmin,
       durable: !!d.durable,
+      canUploadHorns: !!d.canUploadHorns,
     };
   } catch {
     return null;

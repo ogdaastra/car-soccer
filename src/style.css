@@ -3548,6 +3548,10 @@ kbd {
   color: #86efac;
   border-color: rgba(34, 197, 94, 0.4);
 }
+.adm-badge.is-horns {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.45);
+}
 .adm-badge.is-note {
   color: #bae6fd;
   border-color: rgba(56, 189, 248, 0.4);

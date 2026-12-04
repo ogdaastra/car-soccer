@@ -2,7 +2,7 @@ import type { AdminContext, AdminSectionInstance } from './adminPanel';
 import { AdminApiError } from './adminApi';
 import { esc, fmtAgo, fmtDateTime } from './util';
 
-const ACTION_LABEL: Record<string, string> = { ban: 'Ban', unban: 'Unban', beta: 'Beta', note: 'Note' };
+const ACTION_LABEL: Record<string, string> = { ban: 'Ban', unban: 'Unban', beta: 'Beta', horns: 'Horns', note: 'Note' };
 
 /** Audit log: every admin action, newest first. */
 export class AuditSection implements AdminSectionInstance {

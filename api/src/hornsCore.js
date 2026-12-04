@@ -11,9 +11,14 @@
  *   horn-gallery/ with the workflow's built-in token. Committed clips are read back from
  *   raw.githubusercontent.com, so they survive restarts and ship with the code.
  * - HORN_GALLERY_REPO=off switches to a memory-only store (`durable: false`).
+ * - When STORAGE_URL (a private Azure Blob container SAS) is set, horns are kept there instead,
+ *   under horns/index.json and horns/clips/<id>.mp3, and the GitHub sync has nothing to do.
+ *
+ * Only MP3 is accepted, at most 256 KB (about 16 s at 128 kbps; clips are capped at 8.5 s anyway).
+ * Uploading needs beta or admin-granted access (checked in functions/horns.js).
  */
 
-const MAX_BYTES = 640 * 1024;
+const MAX_BYTES = 256 * 1024;
 const MAX_DURATION_MS = 8500;
 const MAX_PER_USER = 12;
 const LIST_LIMIT = 300;
@@ -29,16 +34,32 @@ const GALLERY_DIR = 'horn-gallery';
 
 const crypto = require('crypto');
 
-const MIME_OK = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav']);
-const MIME_EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/wav': 'wav' };
+const { containerUrl, fileUrl } = require('./storage');
 
+const MIME_OK = new Set(['audio/mpeg']);
+const MIME_EXT = { 'audio/mpeg': 'mp3' };
+
+/** A valid MPEG audio frame header at `o`? (layer I-III, real bitrate and sample rate) */
+function isMpegFrame(buf, o) {
+  if (o + 4 > buf.length) return false;
+  const b1 = buf[o + 1];
+  const b2 = buf[o + 2];
+  if (buf[o] !== 0xff || (b1 & 0xe0) !== 0xe0) return false;
+  if (((b1 >> 3) & 3) === 1 || ((b1 >> 1) & 3) === 0) return false; // reserved version / layer
+  const br = b2 >> 4;
+  return br !== 0 && br !== 15 && ((b2 >> 2) & 3) !== 3;
+}
+
+/** MP3 only: an optional ID3v2 tag followed by an MPEG audio frame. Anything else (zip, etc.) is refused. */
 function sniffMime(buf) {
-  if (buf.length < 12) return null;
-  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'audio/webm';
-  if (buf.toString('ascii', 0, 4) === 'OggS') return 'audio/ogg';
-  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') return 'audio/wav';
-  if (buf.toString('ascii', 4, 8) === 'ftyp') return 'audio/mp4';
-  return null;
+  if (!buf || buf.length < 64) return null;
+  let o = 0;
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
+    // ID3v2 size is 4 x 7-bit "syncsafe" bytes
+    const size = ((buf[6] & 0x7f) << 21) | ((buf[7] & 0x7f) << 14) | ((buf[8] & 0x7f) << 7) | (buf[9] & 0x7f);
+    o = 10 + size + (buf[5] & 0x10 ? 10 : 0);
+  }
+  return isMpegFrame(buf, o) ? 'audio/mpeg' : null;
 }
 
 function cleanName(s) {
@@ -270,10 +291,117 @@ class RepoStore {
   }
 }
 
+class ConflictError extends Error {}
+
+/** Horns in the private blob container: horns/index.json (ETag-guarded) + horns/clips/<id>.mp3. */
+class BlobHornStore {
+  constructor(urlFor, fetchImpl) {
+    this.durable = true;
+    this.kind = 'blob';
+    this.urlFor = urlFor;
+    this.fetch = fetchImpl || ((...a) => fetch(...a));
+    this.cached = null; // { list, at }
+    this.bytesCache = new Map();
+    this.bytesCacheSize = 0;
+  }
+  headers(extra) {
+    return { 'x-ms-version': '2021-08-06', ...extra };
+  }
+  async loadIndex() {
+    const res = await this.fetch(this.urlFor('horns/index.json'), { method: 'GET', headers: this.headers() });
+    if (res.status === 404) return { list: [], etag: null };
+    if (!res.ok) throw new Error(`horn index read failed (${res.status})`);
+    let j = null;
+    try {
+      j = JSON.parse(await res.text());
+    } catch {
+      j = null;
+    }
+    const list = Array.isArray(j && j.clips) ? j.clips.map(sanitizeMeta).filter(Boolean) : [];
+    return { list, etag: res.headers.get('etag') };
+  }
+  async saveIndex(list, etag) {
+    const h = this.headers({ 'x-ms-blob-type': 'BlockBlob', 'Content-Type': 'application/json; charset=utf-8' });
+    if (etag) h['If-Match'] = etag;
+    else h['If-None-Match'] = '*';
+    const res = await this.fetch(this.urlFor('horns/index.json'), { method: 'PUT', headers: h, body: JSON.stringify({ version: 1, clips: list }) });
+    if (res.status === 412 || res.status === 409) throw new ConflictError('changed');
+    if (!res.ok) throw new Error(`horn index write failed (${res.status})`);
+  }
+  async editIndex(fn) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const { list, etag } = await this.loadIndex();
+      const next = fn(list);
+      if (!next) return;
+      try {
+        await this.saveIndex(next, etag);
+        this.cached = { list: next, at: Date.now() };
+        return;
+      } catch (e) {
+        if (!(e instanceof ConflictError)) throw e;
+        await new Promise((r) => setTimeout(r, 40 + Math.random() * 120 * (attempt + 1)));
+      }
+    }
+    throw new Error('horn index is busy');
+  }
+  async list() {
+    if (this.cached && Date.now() - this.cached.at < 20000) return this.cached.list;
+    const { list } = await this.loadIndex();
+    this.cached = { list, at: Date.now() };
+    return list;
+  }
+  async get(id) {
+    const meta = (await this.list()).find((m) => m.id === id);
+    if (!meta) return null;
+    let bytes = this.bytesCache.get(id);
+    if (!bytes) {
+      const res = await this.fetch(this.urlFor(blobClipPath(meta)), { method: 'GET', headers: this.headers() });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`clip read failed (${res.status})`);
+      bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length > MAX_BYTES || sniffMime(bytes) !== meta.mime) return null;
+      this.bytesCache.set(id, bytes);
+      this.bytesCacheSize += bytes.length;
+      for (const [k, b] of this.bytesCache) {
+        if (this.bytesCacheSize <= 24 * 1024 * 1024) break;
+        this.bytesCache.delete(k);
+        this.bytesCacheSize -= b.length;
+      }
+    }
+    return { meta, bytes };
+  }
+  async put(meta, bytes) {
+    const res = await this.fetch(this.urlFor(blobClipPath(meta)), {
+      method: 'PUT',
+      headers: this.headers({ 'x-ms-blob-type': 'BlockBlob', 'Content-Type': meta.mime, 'If-None-Match': '*' }),
+      body: bytes,
+    });
+    if (!res.ok) throw new Error(`clip write failed (${res.status})`);
+    await this.editIndex((list) => (list.some((m) => m.id === meta.id) ? null : [...list, meta]));
+  }
+  async remove(id) {
+    const meta = (await this.list()).find((m) => m.id === id);
+    await this.editIndex((list) => (list.some((m) => m.id === id) ? list.filter((m) => m.id !== id) : null));
+    this.bytesCache.delete(id);
+    if (meta) await this.fetch(this.urlFor(blobClipPath(meta)), { method: 'DELETE', headers: this.headers() }).catch(() => undefined);
+  }
+  async syncState() {
+    return { clips: [], deletes: [] }; // nothing for the GitHub sync to do
+  }
+}
+
+/** clips live at horns/… in blob storage */
+function blobClipPath(meta) {
+  return `horns/clips/${meta.id}.${MIME_EXT[meta.mime]}`;
+}
+
 let store = null;
 function getStore() {
   if (store) return store;
-  store = /^(off|none|memory)$/i.test(REPO) ? new MemoryStore() : new RepoStore(REPO, BRANCH);
+  if (containerUrl()) {
+    const s = new BlobHornStore((name) => fileUrl(name));
+    store = s;
+  } else store = /^(off|none|memory)$/i.test(REPO) ? new MemoryStore() : new RepoStore(REPO, BRANCH);
   return store;
 }
 
@@ -349,7 +477,7 @@ async function handleHornRequest(req) {
       if (!bytes || bytes.length < 64) return { status: 400, headers: JSON_HEADERS, jsonBody: { error: 'No audio received.' } };
       if (bytes.length > MAX_BYTES) return { status: 413, headers: JSON_HEADERS, jsonBody: { error: 'Clip is too large.' } };
       const mime = sniffMime(bytes);
-      if (!mime) return { status: 415, headers: JSON_HEADERS, jsonBody: { error: 'Unsupported audio format.' } };
+      if (!mime) return { status: 415, headers: JSON_HEADERS, jsonBody: { error: 'Only MP3 clips are accepted.' } };
       const durationMs = Math.round(Number(req.query.get('dur')));
       if (!Number.isFinite(durationMs) || durationMs < 300 || durationMs > MAX_DURATION_MS) {
         return { status: 400, headers: JSON_HEADERS, jsonBody: { error: 'Clips must be 0.3 - 8 seconds long.' } };
@@ -423,6 +551,8 @@ module.exports = {
   isId,
   MemoryStore,
   RepoStore,
+  BlobHornStore,
+  MAX_DURATION_MS,
   _setStore,
   MAX_BYTES,
   MAX_TOTAL_CLIPS,
