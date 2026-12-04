@@ -46,10 +46,10 @@ export class AccountPanel {
 
   private render(): void {
     const { available, account } = this.status;
-    const betaEnd = new Date(BETA_ENDS_AT).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+    const betaEnd = new Date(BETA_ENDS_AT).toLocaleString(undefined, { year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     const betaLine = isBetaActive()
       ? `Sign in before <strong>${betaEnd}</strong> to unlock the beta-only <strong>Founder's Mark</strong> decal and <strong>Prototype</strong> boost.`
-      : `The beta ended on ${betaEnd}. Beta rewards stay unlocked for players who earned them.`;
+      : `Beta sign-ups closed at ${betaEnd}. Beta rewards stay unlocked for players who signed in before then.`;
 
     let body: string;
     if (!available) {
