@@ -9,7 +9,8 @@ import type { Account } from './account';
  *
  * Edit these two values to control who counts as a beta player.
  */
-export const BETA_ENDS_AT = Date.parse('2027-03-01T00:00:00Z');
+/** 2:30 pm UK time (GMT) on Friday 4 December 2026: only accounts that signed in before this are beta players */
+export const BETA_ENDS_AT = Date.parse('2026-12-04T14:30:00Z');
 
 /** Account usernames (as shown after sign-in, e.g. a GitHub username) that always get beta rewards */
 export const BETA_TESTERS: string[] = [];
