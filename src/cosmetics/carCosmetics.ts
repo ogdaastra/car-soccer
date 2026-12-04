@@ -19,6 +19,7 @@ const DECAL_COLORS: Record<DecalPattern, { a: number | 'accent' | 'teamLight'; b
   checker: { a: 0xf8fafc, b: 0x0b0f17 },
   circuit: { a: 'accent', b: 0x0b1220, glowA: true },
   beta: { a: 0xfacc15, b: 0x0b1220, glowA: true },
+  squall: { a: 0xd9dfe7, b: 0x0d1117 },
 };
 
 const decalTexCache = new Map<DecalPattern, THREE.CanvasTexture>();
@@ -60,6 +61,71 @@ float gSpiral(vec2 d, float t) {
   float a = atan(d.y, d.x);
   float arms = pow(0.5 + 0.5 * cos(2.0 * a - log(r) * 4.2 + t * 0.55), 3.0);
   return arms * exp(-r * 7.5);
+}
+`;
+
+/**
+ * Squall Line (original decal), drawn procedurally rather than from a texture:
+ * - shapes are signed-distance fields in the car's own side/top coordinates, anti-aliased with
+ *   screen-space derivatives, so the edges stay razor sharp at any zoom;
+ * - the bar and pinlines are a raised inlay: the SDF becomes a bevel height that bump-maps both the
+ *   base and the clearcoat normals, so their edges catch light like real thick vinyl;
+ * - the bar is anodized metal: a thin-film interference colour (oxide thickness drifting across the
+ *   body) that slides through the spectrum with the view angle, brushed streaks along its length that
+ *   stretch reflections, and fine metal flakes that glitter;
+ * - the pinlines are polished chrome, and every few seconds a glint races along the bar.
+ */
+const SQUALL_GLSL = /* glsl */ `
+float sqH21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float sqN(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(sqH21(i), sqH21(i + vec2(1.0, 0.0)), f.x), mix(sqH21(i + vec2(0.0, 1.0)), sqH21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 sqH33(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
+// raked parallelogram: the band |y - yc| < hh between the cuts z = z0 + (y - yc) * rake and z = z1 + (y - yc) * rake
+float sqBar(vec2 p, float z0, float z1, float yc, float hh, float rake) {
+  float zz = p.x - (p.y - yc) * rake;
+  float dz = max(z0 - zz, zz - z1) * inversesqrt(1.0 + rake * rake);
+  return max(dz, abs(p.y - yc) - hh);
+}
+const float SQ_RAKE = 0.85;
+const float SQ_YC = 0.585;
+// side view: p.x front -> rear (0..1), p.y up, both in car lengths. Returns (bar, pinline) distances.
+vec2 sqSide(vec2 p, float asp) {
+  float yc = SQ_YC * asp;
+  float hh = 0.055 * asp;
+  float d = sqBar(p, 0.3, 0.975, yc, hh, SQ_RAKE);
+  // the leading edge breaks up into three shrinking gusts
+  float z = 0.3;
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    float z1 = z - 0.013;
+    float z0 = z1 - (0.05 - fi * 0.014);
+    d = min(d, sqBar(p, z0, z1, yc, hh * (0.82 - fi * 0.2), SQ_RAKE));
+    z = z0;
+  }
+  float yp = yc + hh + 0.03 * asp;
+  float dp = sqBar(p, 0.36, 0.95, yp, 0.0042, SQ_RAKE);
+  return vec2(d, dp);
+}
+// top view: p.x front -> rear, p.y across the car (centred), in car lengths
+vec2 sqTop(vec2 p) {
+  float xc = -0.1;
+  float hw = 0.042;
+  float d = sqBar(p, 0.035, 0.93, xc, hw, -0.6);
+  float dp = sqBar(p, 0.06, 0.93, xc - hw - 0.017, 0.0042, -0.6);
+  return vec2(d, dp);
+}
+// bump-map a surface from a height in world units (screen-space derivatives, no tangents needed)
+vec3 sqBump(vec3 pos, vec3 n, float h) {
+  vec3 sx = dFdx(pos);
+  vec3 sy = dFdy(pos);
+  vec3 r1 = cross(sy, n);
+  vec3 r2 = cross(n, sx);
+  float det = dot(sx, r1);
+  vec2 dh = vec2(dFdx(h), dFdy(h));
+  vec3 grad = sign(det) * (dh.x * r1 + dh.y * r2);
+  return normalize(abs(det) * n - grad);
 }
 `;
 
@@ -381,7 +447,7 @@ export function createPaintMaterial(o: PaintMaterialOptions): THREE.MeshPhysical
   const shiftColor = new THREE.Color(o.primary).offsetHSL(0.42, 0.1, 0.05);
 
   const uniforms = {
-    uDecalMap: { value: pattern === 'none' ? null : getDecalTexture(pattern) },
+    uDecalMap: { value: pattern === 'none' || pattern === 'squall' ? null : getDecalTexture(pattern) },
     uDecalA: { value: decalA },
     uDecalB: { value: decalB },
     uDecalGlow: { value: dc.glowA ? 1.0 : 0.0 },
@@ -392,7 +458,8 @@ export function createPaintMaterial(o: PaintMaterialOptions): THREE.MeshPhysical
     uGlowColor: { value: new THREE.Color(o.accent) },
     uCosTime: cosmeticTime,
   };
-  const hasDecal = pattern !== 'none';
+  const squall = pattern === 'squall';
+  const hasDecal = pattern !== 'none' && !squall;
   const galaxy = pattern === 'beta';
   mat.userData.cosUniforms = uniforms;
 
@@ -401,6 +468,7 @@ export function createPaintMaterial(o: PaintMaterialOptions): THREE.MeshPhysical
     shader.defines = shader.defines ?? {};
     if (hasDecal) shader.defines.COS_DECAL = '';
     if (galaxy) shader.defines.COS_GALAXY = '';
+    if (squall) shader.defines.COS_SQUALL = '';
     shader.defines[`COS_FINISH_${finish.toUpperCase()}`] = '';
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vCosPos;\nvarying vec3 vCosNrm;\nuniform vec3 uObjOffset;')
@@ -433,6 +501,16 @@ vec3 cosGalaxyEmit = vec3(0.0);
 #ifdef COS_GALAXY
 varying vec3 vCosView;
 ${GALAXY_GLSL}
+#endif
+float cosSqBarM = 0.0;
+float cosSqPinM = 0.0;
+float cosSqRough = 0.3;
+float cosSqMetal = 0.5;
+float cosSqH = 0.0;
+vec3 cosSqFlake = vec3(0.0);
+vec3 cosSqEmit = vec3(0.0);
+#ifdef COS_SQUALL
+${SQUALL_GLSL}
 #endif`
       )
       .replace(
@@ -528,17 +606,83 @@ ${GALAXY_GLSL}
     cosDecalGlowMask = m.r * uDecalGlow;
     #endif
   #endif
+  #ifdef COS_SQUALL
+  {
+    float L = max(uBoundsSize.z, 1.0);
+    float asp = uBoundsSize.y / L;
+    // the side art reaches up onto sloped shoulders and fenders; the top art only on flat-ish panels
+    float wS = smoothstep(0.16, 0.45, abs(an.x));
+    float wT = smoothstep(0.45, 0.8, an.y) * (1.0 - wS) * smoothstep(0.48, 0.58, rel.y);   // not on bumper tops
+    vec2 ps = vec2(rel.z, rel.y * asp);
+    vec2 pt = vec2(rel.z, (rel.x - 0.5) * uBoundsSize.x / L);
+    vec2 dS = sqSide(ps, asp);
+    vec2 dT = sqTop(pt);
+    vec2 aaS = max(fwidth(dS), vec2(1e-5));
+    vec2 aaT = max(fwidth(dT), vec2(1e-5));
+    vec2 mS = 1.0 - smoothstep(-aaS, aaS, dS);
+    vec2 mT = 1.0 - smoothstep(-aaT, aaT, dT);
+    float mPin = mS.y * wS + mT.y * wT;
+    float mBar = (mS.x * wS + mT.x * wT) * (1.0 - mPin);
+    // raised inlay: bevelled bar edges, rounded chrome pinlines (heights in world units), faded out
+    // once the bevel is smaller than a couple of pixels so distant cars do not sparkle
+    float bw = 0.007;
+    vec2 hS = vec2(smoothstep(0.0, bw, -dS.x) * 0.32, smoothstep(0.0, 0.0042, -dS.y) * 0.3);
+    vec2 hT = vec2(smoothstep(0.0, bw, -dT.x) * 0.32, smoothstep(0.0, 0.0042, -dT.y) * 0.3);
+    vec2 fadeS = smoothstep(vec2(1.0), vec2(3.0), vec2(bw, 0.0042) / aaS);
+    vec2 fadeT = smoothstep(vec2(1.0), vec2(3.0), vec2(bw, 0.0042) / aaT);
+    cosSqH = max(hS.x * fadeS.x, hS.y * fadeS.y) * wS + max(hT.x * fadeT.x, hT.y * fadeT.y) * wT;
+    // anodized thin film: oxide thickness drifts across the body; the colour slides with the angle
+    float ndv = clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0);
+    float thick = 1.0 + 0.3 * sqN(vCosPos.zy * 0.045 + vCosPos.x * 0.02);
+    vec3 film = 0.5 + 0.5 * cos(6.2832 * (thick * (1.7 - 1.0 * ndv) + vec3(0.0, 0.33, 0.67)));
+    float lumB = dot(uDecalB, vec3(0.299, 0.587, 0.114));
+    float graze = pow(1.0 - ndv, 1.6);
+    vec3 barCol = uDecalB * mix(vec3(1.0), 0.45 + 1.1 * film, 0.2 + 0.6 * graze) + film * graze * mix(0.05, 0.16, lumB);
+    // brushed along the bar's length: fine streaks in the roughness (and a touch in the colour)
+    float across = mix(pt.y, ps.y, step(wT, wS));
+    float along = mix(pt.x, ps.x, step(wT, wS));
+    float f1 = across * 140.0;
+    float f2 = across * 520.0;
+    float st1 = mix(0.5, sqN(vec2(f1, along * 5.0)), 1.0 - smoothstep(0.35, 0.8, fwidth(f1)));
+    float st2 = mix(0.5, sqN(vec2(f2, along * 9.0 + 7.0)), 1.0 - smoothstep(0.35, 0.8, fwidth(f2)));
+    float streak = st1 * 0.6 + st2 * 0.4;
+    barCol *= 0.9 + 0.2 * streak;
+    cosSqRough = mix(0.14, 0.46, streak);
+    cosSqMetal = mix(0.2, 0.85, smoothstep(0.03, 0.25, lumB));
+    // metal flakes: a random micro-tilt per tiny cell, faded out before it can alias
+    vec3 fc = vCosPos * 2.6;
+    vec3 fl = sqH33(floor(fc)) - 0.5;
+    float flakeFade = 1.0 - smoothstep(0.3, 0.7, length(fwidth(fc)));
+    cosSqFlake = fl * 0.22 * mBar * flakeFade;
+    // a glint racing along the bar every few seconds
+    float sweep = fract(uCosTime * 0.16) * 1.9 - 0.45;
+    float sAlong = mix(pt.x + pt.y * 0.6, ps.x - (ps.y - SQ_YC * asp) * SQ_RAKE, step(wT, wS));
+    float band = exp(-pow((sAlong - sweep) / 0.018, 2.0));
+    cosSqEmit = (barCol * 0.5 + vec3(0.16)) * band * mBar + vec3(0.5) * band * mPin;
+    diffuseColor.rgb = mix(diffuseColor.rgb, barCol, mBar);
+    diffuseColor.rgb = mix(diffuseColor.rgb, uDecalA, mPin);
+    cosSqBarM = mBar;
+    cosSqPinM = mPin;
+  }
+  #endif
 }`
       )
       .replace(
         '#include <metalnessmap_fragment>',
         `#include <metalnessmap_fragment>
 roughnessFactor = mix(roughnessFactor, 0.1, cosGalaxyMask);
-metalnessFactor = mix(metalnessFactor, 0.0, cosGalaxyMask);`
+metalnessFactor = mix(metalnessFactor, 0.0, cosGalaxyMask);
+roughnessFactor = mix(roughnessFactor, cosSqRough, cosSqBarM);
+metalnessFactor = mix(metalnessFactor, cosSqMetal, cosSqBarM);
+roughnessFactor = mix(roughnessFactor, 0.07, cosSqPinM);
+metalnessFactor = mix(metalnessFactor, 1.0, cosSqPinM);`
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
+#ifdef COS_SQUALL
+normal = normalize(sqBump(-vViewPosition, normal, cosSqH) + cosSqFlake);
+#endif
 float cosFres = 1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
 #ifdef COS_FINISH_SHIFT
   diffuseColor.rgb = mix(diffuseColor.rgb, uShiftColor, smoothstep(0.15, 0.85, cosFres));
@@ -551,10 +695,18 @@ float cosFres = 1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0
   totalEmissiveRadiance += uGlowColor * pow(cosFres, 2.5) * 2.2;
 #endif
 totalEmissiveRadiance += uDecalA * cosDecalGlowMask * 1.6;
-totalEmissiveRadiance += cosGalaxyEmit;`
+totalEmissiveRadiance += cosGalaxyEmit;
+totalEmissiveRadiance += cosSqEmit;`
+      )
+      .replace(
+        '#include <clearcoat_normal_fragment_begin>',
+        `#include <clearcoat_normal_fragment_begin>
+#if defined(COS_SQUALL) && defined(USE_CLEARCOAT)
+clearcoatNormal = sqBump(-vViewPosition, clearcoatNormal, cosSqH);
+#endif`
       );
   };
-  mat.customProgramCacheKey = () => `cos-paint-${finish}-${hasDecal ? 1 : 0}-${galaxy ? 1 : 0}`;
+  mat.customProgramCacheKey = () => `cos-paint-${finish}-${hasDecal ? 1 : 0}-${galaxy ? 1 : 0}-${squall ? 1 : 0}`;
   return mat;
 }
 

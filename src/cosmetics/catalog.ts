@@ -198,7 +198,7 @@ export const GOAL_EXPLOSIONS: Record<string, CosmeticItem & { kind: GoalExplosio
 };
 
 // ---------- Decals ----------
-export type DecalPattern = 'none' | 'stripes' | 'flames' | 'number' | 'camo' | 'tiger' | 'checker' | 'circuit' | 'beta';
+export type DecalPattern = 'none' | 'stripes' | 'flames' | 'number' | 'camo' | 'tiger' | 'checker' | 'circuit' | 'beta' | 'squall';
 export const DECALS: Record<string, CosmeticItem & { pattern: DecalPattern }> = {
   none: { id: 'none', pattern: 'none', name: 'None', blurb: 'Clean paint.', swatch: ['#64748b'] },
   stripes: { id: 'stripes', pattern: 'stripes', name: 'Racing Stripes', blurb: 'Twin stripes nose to tail.', swatch: ['#f8fafc', '#1e293b'] },
@@ -208,6 +208,7 @@ export const DECALS: Record<string, CosmeticItem & { pattern: DecalPattern }> = 
   tiger: { id: 'tiger', pattern: 'tiger', name: 'Prowler', blurb: 'Jagged tiger stripes.', swatch: ['#f59e0b', '#111827'] },
   checker: { id: 'checker', pattern: 'checker', name: 'Finish Line', blurb: 'Checkered flag fade.', swatch: ['#ffffff', '#000000'] },
   circuit: { id: 'circuit', pattern: 'circuit', name: 'Circuitry', blurb: 'Glowing circuit traces.', swatch: ['#0ea5e9', '#0f172a'] },
+  squall: { id: 'squall', pattern: 'squall', name: 'Squall Line', blurb: 'Clean and fast: an anodized bar along the shoulders that breaks up into the wind at the front, chrome pinlines and an off-centre roof bar. The anodizing shifts colour with the angle. Black by default; pick any colour with Decal 2nd Colour. Built around the Fennec.', swatch: ['#0d1117', '#d9dfe7', '#7c3aed'] },
   beta: { id: 'beta', pattern: 'beta', name: "Founder's Mark", blurb: 'Beta exclusive. A living galaxy infects your paint: deep space, spiral arms and glowing veins spreading from gold Founder chevrons.', swatch: ['#fde047', '#7c3aed', '#05030f'], exclusive: 'beta' },
 };
 
