@@ -1,0 +1,58 @@
+/**
+ * Talks to the player registry (`/api/users/me`, Azure Functions) after sign-in.
+ *
+ * The server decides whether the player has the beta rewards, whether they're banned and whether
+ * they're an admin. On hosts without the API (local dev, Vercel) every call returns null and the
+ * game falls back to the per-device beta grant.
+ */
+
+export interface PlayerBan {
+  reason: string;
+  /** ms timestamp, or null for a permanent ban */
+  until: number | null;
+}
+
+export interface ServerAccountStatus {
+  registered: boolean;
+  beta: boolean;
+  betaSource: 'granted' | 'revoked' | 'early' | 'device' | 'none';
+  banned: boolean;
+  ban: PlayerBan | null;
+  isAdmin: boolean;
+  /** false while the registry has no durable storage configured (it resets when the API restarts) */
+  durable: boolean;
+}
+
+export async function syncAccount(deviceBeta: boolean): Promise<ServerAccountStatus | null> {
+  try {
+    const res = await fetch('/api/users/me', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceBeta }),
+    });
+    if (!res.ok) return null;
+    if (!(res.headers.get('content-type') ?? '').includes('json')) return null; // SPA fallback
+    const d = (await res.json()) as Partial<ServerAccountStatus> & { signedIn?: boolean };
+    if (!d.signedIn || !d.registered) return null;
+    return {
+      registered: true,
+      beta: !!d.beta,
+      betaSource: (d.betaSource as ServerAccountStatus['betaSource']) ?? 'none',
+      banned: !!d.banned,
+      ban: d.banned && d.ban ? { reason: String(d.ban.reason ?? ''), until: d.ban.until == null ? null : Number(d.ban.until) } : null,
+      isAdmin: !!d.isAdmin,
+      durable: !!d.durable,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function describeBan(ban: PlayerBan): string {
+  const until = ban.until
+    ? `until ${new Date(ban.until).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
+    : 'permanently';
+  return `Your account is banned ${until}.`;
+}

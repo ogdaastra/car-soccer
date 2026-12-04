@@ -47,3 +47,38 @@ Things to know:
 - Optional app settings: `HORN_GALLERY_REPO` (default `ogdaastra/car-soccer`, or `off` for memory only) and `HORN_GALLERY_BRANCH` (default `main`).
 
 Limits enforced by the API: sign-in is required to upload or delete; each clip is at most 640 KB and 8.5 s long; each player can keep 12 horns; the gallery holds up to 400; uploads are rate-limited. Owners are stored as one-way keys, and account names are shown without the email part.
+
+---
+
+## 4. Admin Panel and Player Registry
+Signed-in players are recorded in a small player registry, and admins can manage them from an **Admin panel**. To open it, sign in as an admin, then use **Admin panel** in the account menu or go to `/#admin`.
+
+What it does today:
+- **Players**: everyone who has signed in, with first/last seen, visits and beta status. You can search, filter (Beta / No beta / Banned) and sort.
+- **Beta**: set a player to *Automatic*, *Granted* or *Revoked*. Automatic means beta if they first signed in before the cutoff, or if their device already held a beta reward from before the registry existed. The device reward only counts in the account's first 24 h in the registry, and the panel lists it as `device` so you can revoke it.
+- **Ban**: 1, 3, 7 or 30 days, or permanently, with a reason the player sees. Banned players can still play offline but can't host or join online rooms or add horns to the gallery. **Unban** lifts it straight away.
+- **Admin note**: a private note on any player.
+- **Audit log**: every admin action, newest first.
+
+More tools (live rooms, horn gallery moderation, announcements, reports) are already in the sidebar as placeholders. Each one is a section in `src/ui/admin/adminPanel.ts`.
+
+### Who is an admin
+- By default, the repo owner's GitHub account (`github:ogdaastra`).
+- To change the list, set the app setting `ADMIN_USERS` to a comma-separated list. Each entry is `github:<username>`, `aad:<email>` or a raw SWA user id. Setting it replaces the default.
+- Alternatively, give someone the `admin` role in **Static Web App → Role management** (invite them with the role `admin`).
+
+The admin API is `/api/manage/*` (the Functions host reserves `/api/admin`). It checks admin status on the server for every request, so the panel itself grants nothing.
+
+### Storage (set this up)
+The registry is a single JSON file in Azure Blob Storage. It is **not** stored in this repo, because the repo is public.
+
+1. Create a Storage account (Standard LRS is fine) and a **private** container, e.g. `registry`.
+2. Under the container, go to **Shared access tokens**. Use blob name `users.json` and permissions **Read, Create, Write**, with a long expiry. Generate the **Blob SAS URL**.
+3. In **Static Web App → Environment variables**, add `USERS_BLOB_URL` = that URL, then save.
+
+Until `USERS_BLOB_URL` is set, the registry lives in memory and resets whenever the API restarts. The panel shows **Memory only** in the sidebar when that's the case. Concurrent writes are safe (the API uses ETags and retries).
+
+Other settings:
+- `BETA_CUTOFF` (optional): ISO time for the beta cutoff. The default is `2026-12-04T14:30:00Z`, which is 2:30 pm UK time on 4 December 2026. Keep it in sync with `BETA_ENDS_AT` in `src/account/beta.ts`.
+
+Privacy: the registry stores the user id, a display name (the part before any `@`), the provider, timestamps, beta and ban state, and admin notes. It never stores email addresses.

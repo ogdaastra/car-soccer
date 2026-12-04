@@ -1,0 +1,522 @@
+'use strict';
+
+/**
+ * Player registry and admin tools.
+ *
+ * - Every signed-in player is registered by `POST /api/users/me` when the game loads. The reply
+ *   tells the game whether the player has the beta rewards, is banned, or is an admin.
+ * - Admins manage players through `/api/manage/users` and see every action in `/api/manage/audit`.
+ *   (The routes avoid an `admin` prefix, which the Functions host reserves.)
+ *
+ * Beta rewards: a player is a beta player if they signed in before BETA_CUTOFF (2:30 pm UK time on
+ * 4 December 2026). The server only started keeping a registry after that, so a beta reward that a
+ * player's device earned before the cutoff (the old per-device grant) also counts. Admins can
+ * grant or revoke beta for anyone, which overrides both.
+ *
+ * Who is an admin: anyone with the Static Web Apps role `admin` (invite them under Role management
+ * in the Azure portal), or anyone listed in the ADMIN_USERS app setting. Entries are
+ * `github:<username>`, `aad:<email>` or a raw user id, separated by commas. The default is the
+ * repository owner's GitHub account.
+ *
+ * Storage: the repository is public, so player records are NOT kept there. Set USERS_BLOB_URL to a
+ * SAS URL for one block blob in an Azure Storage account (read + write + create permissions) and
+ * the registry is saved as a single JSON file with optimistic concurrency (ETag). Without it the
+ * registry lives in memory and is lost whenever the API restarts.
+ *
+ * Privacy: records hold the sign-in id, the provider and the display name (the part of a Microsoft
+ * email address before the @). Email addresses are never stored.
+ */
+
+const BETA_CUTOFF = Date.parse(process.env.BETA_CUTOFF || '2026-12-04T14:30:00Z');
+const DEFAULT_ADMINS = 'github:ogdaastra';
+const MAX_USERS = 20000;
+const MAX_AUDIT = 500;
+const LIST_LIMIT = 5000;
+/** don't rewrite the registry on every page load: refresh "last seen" at most this often */
+const SEEN_REFRESH_MS = 10 * 60 * 1000;
+/** how stale the cached registry may be for read-only checks (ban checks on other endpoints) */
+/** how long after first registering a device's old beta grant still counts */
+const DEVICE_CLAIM_WINDOW_MS = 24 * 3600e3;
+const READ_CACHE_MS = 15 * 1000;
+
+const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+
+function clean(s, max) {
+  return String(s == null ? '' : s)
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+/** The signed-in user that Azure Static Web Apps forwards in x-ms-client-principal (base64 JSON). */
+function parsePrincipal(headerValue) {
+  if (!headerValue) return null;
+  try {
+    const p = JSON.parse(Buffer.from(String(headerValue), 'base64').toString('utf8'));
+    if (!p || !p.userId) return null;
+    const details = String(p.userDetails || '');
+    return {
+      userId: String(p.userId).slice(0, 128),
+      provider: clean(p.identityProvider, 24).toLowerCase(),
+      // the full userDetails (possibly an email) is only used to match ADMIN_USERS, never stored
+      details: details.toLowerCase().slice(0, 256),
+      name: clean(details.split('@')[0], 32) || 'Player',
+      roles: Array.isArray(p.userRoles) ? p.userRoles.map((r) => String(r).toLowerCase()) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function adminEntries() {
+  const raw = process.env.ADMIN_USERS != null ? process.env.ADMIN_USERS : DEFAULT_ADMINS;
+  return raw
+    .split(/[,;\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isAdmin(p) {
+  if (!p) return false;
+  if (p.roles.includes('admin')) return true;
+  const list = adminEntries();
+  // match the full sign-in name only (GitHub username / Microsoft email), never a shortened form
+  return list.includes(p.userId.toLowerCase()) || list.includes(`${p.provider}:${p.details}`);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Records
+// ------------------------------------------------------------------------------------------------
+
+function emptyDb() {
+  return { version: 1, users: {}, audit: [] };
+}
+
+function sanitizeDb(v) {
+  const db = emptyDb();
+  if (!v || typeof v !== 'object') return db;
+  if (v.users && typeof v.users === 'object') {
+    for (const [id, u] of Object.entries(v.users)) {
+      if (!u || typeof u !== 'object' || typeof id !== 'string') continue;
+      db.users[id] = {
+        id,
+        name: clean(u.name, 32) || 'Player',
+        provider: clean(u.provider, 24),
+        firstSeen: Number(u.firstSeen) || Date.now(),
+        lastSeen: Number(u.lastSeen) || Number(u.firstSeen) || Date.now(),
+        visits: Math.max(0, Math.round(Number(u.visits) || 0)),
+        deviceBeta: Number(u.deviceBeta) || 0,
+        beta: u.beta === 'granted' || u.beta === 'revoked' ? u.beta : 'auto',
+        ban:
+          u.ban && typeof u.ban === 'object'
+            ? {
+                reason: clean(u.ban.reason, 200),
+                by: clean(u.ban.by, 32),
+                at: Number(u.ban.at) || 0,
+                until: u.ban.until == null ? null : Number(u.ban.until) || null,
+              }
+            : null,
+        note: clean(u.note, 500),
+      };
+    }
+  }
+  if (Array.isArray(v.audit)) {
+    db.audit = v.audit
+      .filter((a) => a && typeof a === 'object')
+      .slice(-MAX_AUDIT)
+      .map((a) => ({
+        at: Number(a.at) || 0,
+        by: clean(a.by, 32),
+        byId: clean(a.byId, 128),
+        action: clean(a.action, 24),
+        target: clean(a.target, 128),
+        targetName: clean(a.targetName, 32),
+        detail: clean(a.detail, 240),
+      }));
+  }
+  return db;
+}
+
+function banActive(u, now = Date.now()) {
+  return !!(u && u.ban && (u.ban.until == null || u.ban.until > now));
+}
+
+/** Why a player has (or hasn't) got the beta rewards. */
+function betaSource(u) {
+  if (u.beta === 'granted') return 'granted';
+  if (u.beta === 'revoked') return 'revoked';
+  if (u.firstSeen < BETA_CUTOFF) return 'early';
+  if (u.deviceBeta) return 'device';
+  return 'none';
+}
+
+function hasBeta(u) {
+  const s = betaSource(u);
+  return s === 'granted' || s === 'early' || s === 'device';
+}
+
+function adminView(u, now = Date.now()) {
+  return {
+    id: u.id,
+    name: u.name,
+    provider: u.provider,
+    firstSeen: u.firstSeen,
+    lastSeen: u.lastSeen,
+    visits: u.visits,
+    beta: u.beta,
+    betaSource: betaSource(u),
+    hasBeta: hasBeta(u),
+    deviceBeta: u.deviceBeta || null,
+    banned: banActive(u, now),
+    ban: u.ban,
+    note: u.note,
+  };
+}
+
+// ------------------------------------------------------------------------------------------------
+// Stores
+// ------------------------------------------------------------------------------------------------
+
+class ConflictError extends Error {}
+
+class MemoryStore {
+  constructor() {
+    this.durable = false;
+    this.kind = 'memory';
+    this.db = emptyDb();
+    this.version = 0;
+  }
+  async load() {
+    // hand out a copy so a failed mutation never leaves half-applied changes behind
+    return { db: sanitizeDb(JSON.parse(JSON.stringify(this.db))), etag: String(this.version) };
+  }
+  async save(db, etag) {
+    if (etag !== String(this.version)) throw new ConflictError('changed');
+    this.db = db;
+    this.version++;
+  }
+}
+
+/** One JSON block blob reached through a SAS URL. Uses ETags so concurrent writers never clobber. */
+class BlobStore {
+  constructor(url, fetchImpl) {
+    this.durable = true;
+    this.kind = 'blob';
+    this.url = url;
+    this.fetch = fetchImpl || globalThis.fetch;
+  }
+  async load() {
+    const res = await this.fetch(this.url, { method: 'GET', headers: { 'x-ms-version': '2021-08-06' } });
+    if (res.status === 404) return { db: emptyDb(), etag: null };
+    if (!res.ok) throw new Error(`registry read failed (${res.status})`);
+    const text = await res.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    return { db: sanitizeDb(parsed), etag: res.headers.get('etag') };
+  }
+  async save(db, etag) {
+    const headers = {
+      'x-ms-version': '2021-08-06',
+      'x-ms-blob-type': 'BlockBlob',
+      'Content-Type': 'application/json; charset=utf-8',
+    };
+    if (etag) headers['If-Match'] = etag;
+    else headers['If-None-Match'] = '*';
+    const res = await this.fetch(this.url, { method: 'PUT', headers, body: JSON.stringify(db) });
+    if (res.status === 412 || res.status === 409) throw new ConflictError('changed');
+    if (!res.ok) throw new Error(`registry write failed (${res.status})`);
+  }
+}
+
+let store = null;
+let cache = null; // { db, at }
+
+function getStore() {
+  if (!store) {
+    const url = process.env.USERS_BLOB_URL;
+    store = url && /^https:\/\//i.test(url) ? new BlobStore(url) : new MemoryStore();
+  }
+  return store;
+}
+
+/** For tests: swap the store (and clear the cache). */
+function setStore(s) {
+  store = s;
+  cache = null;
+}
+
+async function readDb(maxAgeMs) {
+  const now = Date.now();
+  if (cache && now - cache.at <= maxAgeMs) return cache.db;
+  const { db } = await getStore().load();
+  cache = { db, at: now };
+  return db;
+}
+
+const NO_CHANGE = Symbol('no-change');
+
+/** Read-modify-write with retries on concurrent changes. fn returns a result, or NO_CHANGE. */
+async function mutate(fn) {
+  const s = getStore();
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { db, etag } = await s.load();
+    const result = fn(db);
+    if (result === NO_CHANGE) {
+      cache = { db, at: Date.now() };
+      return { db, result: undefined, changed: false };
+    }
+    try {
+      await s.save(db, etag);
+      cache = { db, at: Date.now() };
+      return { db, result, changed: true };
+    } catch (e) {
+      if (!(e instanceof ConflictError)) throw e;
+      await new Promise((r) => setTimeout(r, 40 + Math.random() * 120 * (attempt + 1)));
+    }
+  }
+  throw new Error('registry is busy');
+}
+
+function audit(db, admin, action, target, detail) {
+  db.audit.push({
+    at: Date.now(),
+    by: admin.name,
+    byId: admin.userId,
+    action,
+    target: target ? target.id : '',
+    targetName: target ? target.name : '',
+    detail: clean(detail, 240),
+  });
+  if (db.audit.length > MAX_AUDIT) db.audit.splice(0, db.audit.length - MAX_AUDIT);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Handlers
+// ------------------------------------------------------------------------------------------------
+
+function json(status, body) {
+  return { status, headers: JSON_HEADERS, jsonBody: body };
+}
+
+/** POST /api/users/me  body: { deviceBeta?: boolean } */
+async function handleMe(req) {
+  const p = parsePrincipal(req.principal);
+  if (!p) return json(200, { signedIn: false });
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const now = Date.now();
+  const { db } = await mutate((d) => {
+    let u = d.users[p.userId];
+    let changed = false;
+    if (!u) {
+      if (Object.keys(d.users).length >= MAX_USERS) return NO_CHANGE;
+      u = d.users[p.userId] = {
+        id: p.userId,
+        name: p.name,
+        provider: p.provider,
+        firstSeen: now,
+        lastSeen: now,
+        visits: 1,
+        deviceBeta: 0,
+        beta: 'auto',
+        ban: null,
+        note: '',
+      };
+      changed = true;
+    } else {
+      if (u.name !== p.name || u.provider !== p.provider) {
+        u.name = p.name;
+        u.provider = p.provider;
+        changed = true;
+      }
+      if (now - u.lastSeen > SEEN_REFRESH_MS) {
+        u.lastSeen = now;
+        u.visits++;
+        changed = true;
+      }
+    }
+    // a beta reward this device earned before the registry existed (admins can revoke it). Only
+    // accepted while the account is new to the registry, so it can't be switched on later.
+    if (body.deviceBeta === true && !u.deviceBeta && now - u.firstSeen < DEVICE_CLAIM_WINDOW_MS) {
+      u.deviceBeta = now;
+      changed = true;
+    }
+    return changed ? true : NO_CHANGE;
+  });
+  const u = db.users[p.userId];
+  const admin = isAdmin(p);
+  if (!u) {
+    // registry full: still answer sensibly
+    return json(200, { signedIn: true, registered: false, beta: false, betaSource: 'none', banned: false, ban: null, isAdmin: admin, durable: getStore().durable });
+  }
+  const banned = banActive(u, now);
+  return json(200, {
+    signedIn: true,
+    registered: true,
+    beta: hasBeta(u),
+    betaSource: betaSource(u),
+    banned,
+    ban: banned ? { reason: u.ban.reason, until: u.ban.until } : null,
+    isAdmin: admin,
+    durable: getStore().durable,
+    betaCutoff: BETA_CUTOFF,
+  });
+}
+
+/** GET /api/manage/users */
+async function handleList(admin) {
+  const db = await readDb(0);
+  const now = Date.now();
+  const all = Object.values(db.users);
+  const users = all
+    .sort((a, b) => b.lastSeen - a.lastSeen)
+    .slice(0, LIST_LIMIT)
+    .map((u) => adminView(u, now));
+  return json(200, {
+    users,
+    total: all.length,
+    stats: {
+      players: all.length,
+      beta: all.filter(hasBeta).length,
+      banned: all.filter((u) => banActive(u, now)).length,
+      activeToday: all.filter((u) => now - u.lastSeen < 24 * 3600 * 1000).length,
+    },
+    store: { durable: getStore().durable, kind: getStore().kind },
+    betaCutoff: BETA_CUTOFF,
+    you: { userId: admin.userId, name: admin.name },
+  });
+}
+
+const DAY = 24 * 3600 * 1000;
+
+/** POST /api/manage/users  body: { action, userId, ... } */
+async function handleAction(admin, body) {
+  if (!body || typeof body !== 'object') return json(400, { error: 'Bad request.' });
+  const action = String(body.action || '');
+  const userId = String(body.userId || '');
+  if (!userId) return json(400, { error: 'No player given.' });
+  if (!['ban', 'unban', 'beta', 'note'].includes(action)) return json(400, { error: `Unknown action: ${action}` });
+  if (action === 'ban' && userId === admin.userId) return json(400, { error: "You can't ban yourself." });
+
+  let error = null;
+  const { db, changed } = await mutate((d) => {
+    const u = d.users[userId];
+    if (!u) {
+      error = json(404, { error: 'That player is not in the registry.' });
+      return NO_CHANGE;
+    }
+    if (action === 'ban') {
+      const reason = clean(body.reason, 200) || 'Breaking the rules';
+      const days = Number(body.days);
+      const until = Number.isFinite(days) && days > 0 ? Date.now() + Math.min(days, 3650) * DAY : null;
+      u.ban = { reason, by: admin.name, at: Date.now(), until };
+      audit(d, admin, 'ban', u, `${until ? `${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'}` : 'permanent'}: ${reason}`);
+      return true;
+    }
+    if (action === 'unban') {
+      if (!u.ban) return NO_CHANGE;
+      u.ban = null;
+      audit(d, admin, 'unban', u, '');
+      return true;
+    }
+    if (action === 'beta') {
+      const mode = String(body.mode || '');
+      if (!['auto', 'granted', 'revoked'].includes(mode)) {
+        error = json(400, { error: 'Beta must be auto, granted or revoked.' });
+        return NO_CHANGE;
+      }
+      if (u.beta === mode) return NO_CHANGE;
+      const from = u.beta;
+      u.beta = mode;
+      audit(d, admin, 'beta', u, `${from} → ${mode}`);
+      return true;
+    }
+    // note
+    const note = clean(body.note, 500);
+    if (u.note === note) return NO_CHANGE;
+    u.note = note;
+    audit(d, admin, 'note', u, note ? 'updated the note' : 'cleared the note');
+    return true;
+  });
+  if (error) return error;
+  const u = db.users[userId];
+  return json(200, { ok: true, changed, user: u ? adminView(u) : null });
+}
+
+/** GET /api/manage/audit */
+async function handleAudit() {
+  const db = await readDb(0);
+  return json(200, { entries: db.audit.slice().reverse(), store: { durable: getStore().durable, kind: getStore().kind } });
+}
+
+/**
+ * Admin routes.
+ * @param {{method: string, path: 'users'|'audit', principal: string|null, body: any}} req
+ */
+async function handleManage(req) {
+  const p = parsePrincipal(req.principal);
+  if (!p) return json(401, { error: 'Sign in first.' });
+  if (!isAdmin(p)) return json(403, { error: 'Admins only.' });
+  try {
+    if (req.path === 'users' && req.method === 'GET') return await handleList(p);
+    if (req.path === 'users' && req.method === 'POST') return await handleAction(p, req.body);
+    if (req.path === 'audit' && req.method === 'GET') return await handleAudit();
+    return json(405, { error: 'method not allowed' });
+  } catch (e) {
+    console.error('manage:', e && e.message ? e.message : e);
+    return json(500, { error: 'The player registry is unavailable right now.' });
+  }
+}
+
+async function handleUsersMe(req) {
+  try {
+    return await handleMe(req);
+  } catch (e) {
+    console.error('users/me:', e && e.message ? e.message : e);
+    return json(503, { error: 'The player registry is unavailable right now.' });
+  }
+}
+
+/**
+ * Ban check for other endpoints (online rooms, horn uploads). Uses a briefly cached copy of the
+ * registry and fails open if the registry can't be read, so an outage never locks everyone out.
+ * Returns the ban ({reason, until}) or null.
+ */
+async function banFor(principalHeader) {
+  const p = parsePrincipal(principalHeader);
+  if (!p) return null;
+  try {
+    const db = await readDb(READ_CACHE_MS);
+    const u = db.users[p.userId];
+    return banActive(u) ? { reason: u.ban.reason, until: u.ban.until } : null;
+  } catch {
+    return null;
+  }
+}
+
+function banMessage(ban) {
+  const when = ban.until ? ` until ${new Date(ban.until).toUTCString()}` : '';
+  return `Your account is banned${when}. Reason: ${ban.reason}`;
+}
+
+module.exports = {
+  BETA_CUTOFF,
+  parsePrincipal,
+  isAdmin,
+  sanitizeDb,
+  betaSource,
+  hasBeta,
+  banActive,
+  MemoryStore,
+  BlobStore,
+  ConflictError,
+  setStore,
+  handleUsersMe,
+  handleManage,
+  banFor,
+  banMessage,
+};

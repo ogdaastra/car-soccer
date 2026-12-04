@@ -1,9 +1,11 @@
 import { Account, AccountStatus, loginUrl, logoutUrl, providerLabel } from '../account/account';
 import { BETA_ENDS_AT, isBetaActive } from '../account/beta';
+import { describeBan, PlayerBan } from '../account/registry';
 
 export interface AccountPanelCallbacks {
   onOpenChange: (open: boolean) => void;
   onOpenGarage: () => void;
+  onOpenAdmin: () => void;
 }
 
 function esc(s: string): string {
@@ -16,6 +18,8 @@ export class AccountPanel {
   private root: HTMLElement;
   private status: AccountStatus = { available: false, account: null };
   private hasBeta = false;
+  private isAdmin = false;
+  private ban: PlayerBan | null = null;
 
   constructor(parent: HTMLElement, private readonly cb: AccountPanelCallbacks) {
     this.root = document.createElement('div');
@@ -29,6 +33,13 @@ export class AccountPanel {
   setStatus(status: AccountStatus, hasBeta: boolean): void {
     this.status = status;
     this.hasBeta = hasBeta;
+    if (this.isOpen) this.render();
+  }
+
+  /** Extra details from the player registry: admin access and any ban in force. */
+  setRegistryInfo(isAdmin: boolean, ban: PlayerBan | null): void {
+    this.isAdmin = isAdmin;
+    this.ban = ban;
     if (this.isOpen) this.render();
   }
 
@@ -72,6 +83,7 @@ export class AccountPanel {
             <div class="acct-sub">Signed in with ${esc(providerLabel(account.provider))}</div>
           </div>
         </div>
+        ${this.ban ? `<p class="acct-note acct-banned">${esc(describeBan(this.ban))}${this.ban.reason ? ` Reason: ${esc(this.ban.reason)}` : ''} Online play is off for this account.</p>` : ''}
         <p class="acct-note">${
           this.hasBeta
             ? "Your beta rewards are unlocked: the <strong>Founder's Mark</strong> decal and the <strong>Prototype</strong> boost. Equip them in the Garage."
@@ -79,6 +91,7 @@ export class AccountPanel {
         }</p>
         <div class="acct-actions">
           ${this.hasBeta ? '<button class="hud-chip hud-chip-primary acct-btn" id="acct-garage">Open Garage</button>' : ''}
+          ${this.isAdmin ? '<button class="hud-chip acct-btn acct-admin-btn" id="acct-admin">Admin panel</button>' : ''}
           <a class="hud-chip acct-btn" href="${logoutUrl()}">Sign out</a>
         </div>`;
     }
@@ -95,6 +108,10 @@ export class AccountPanel {
     this.root.querySelector('#acct-garage')?.addEventListener('click', () => {
       this.setOpen(false);
       this.cb.onOpenGarage();
+    });
+    this.root.querySelector('#acct-admin')?.addEventListener('click', () => {
+      this.setOpen(false);
+      this.cb.onOpenAdmin();
     });
   }
 }

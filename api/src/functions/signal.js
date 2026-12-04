@@ -2,6 +2,7 @@
 
 const { app } = require('@azure/functions');
 const { handleSignalRequest } = require('../signalCore');
+const { banFor, banMessage } = require('../usersCore');
 
 app.http('signal', {
   methods: ['GET', 'POST', 'OPTIONS'],
@@ -14,6 +15,17 @@ app.http('signal', {
         body = await request.json();
       } catch {
         body = null;
+      }
+    }
+    // banned accounts can't host or join online rooms
+    if (body && (body.action === 'create' || body.action === 'join')) {
+      const ban = await banFor(request.headers.get('x-ms-client-principal'));
+      if (ban) {
+        return {
+          status: 403,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+          jsonBody: { ok: false, banned: true, error: banMessage(ban) },
+        };
       }
     }
     const res = handleSignalRequest(request.method, body);

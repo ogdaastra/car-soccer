@@ -1,13 +1,14 @@
 import type { Account } from './account';
+import type { ServerAccountStatus } from './registry';
 
 /**
  * Beta rewards.
  *
- * A player earns the beta rewards by signing in to an account while the beta is running
- * (before BETA_ENDS_AT), or by being listed in BETA_TESTERS. Once earned on a device, the reward
- * stays unlocked for that account on that device after the beta ends.
- *
- * Edit these two values to control who counts as a beta player.
+ * A player earns the beta rewards by having signed in to an account before BETA_ENDS_AT, or by
+ * being listed in BETA_TESTERS. When the player registry (/api/users/me) is reachable it has the
+ * final say: it knows when each account first signed in, honours rewards a device earned before the
+ * registry existed, and lets admins grant or revoke beta. Without it (local dev, other hosts) the
+ * per-device grant below is used on its own.
  */
 /** 2:30 pm UK time (GMT) on Friday 4 December 2026: only accounts that signed in before this are beta players */
 export const BETA_ENDS_AT = Date.parse('2026-12-04T14:30:00Z');
@@ -47,4 +48,30 @@ export function claimBeta(account: Account | null): boolean {
     return true;
   }
   return false;
+}
+
+/** True if this device earned the beta reward for this account (before the cutoff). */
+export function hasDeviceGrant(account: Account | null): boolean {
+  return !!account && readGrants().includes(account.userId);
+}
+
+function setDeviceGrant(account: Account, on: boolean): void {
+  const grants = readGrants().filter((id) => id !== account.userId);
+  if (on) grants.push(account.userId);
+  try {
+    window.localStorage.setItem(GRANTS_KEY, JSON.stringify(grants));
+  } catch {
+    /* storage blocked */
+  }
+}
+
+/**
+ * Final beta decision. The registry wins when it answered (and the device grant is updated to
+ * match, so an admin's grant or revoke sticks); otherwise fall back to the device grant.
+ */
+export function resolveBeta(account: Account | null, server: ServerAccountStatus | null): boolean {
+  if (!account) return false;
+  if (!server) return claimBeta(account);
+  setDeviceGrant(account, server.beta);
+  return server.beta;
 }
