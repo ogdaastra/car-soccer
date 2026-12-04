@@ -240,7 +240,7 @@ export type WheelStyle =
   | 'gear'
   | 'blade';
 export const WHEELS: Record<string, CosmeticItem & { style: WheelStyle }> = {
-  stock: { id: 'stock', style: 'star5', name: 'Stock', blurb: "The car's own wheels (Goldstones on the Fennec, Five Star on the rest).", swatch: ['#fde68a', '#cbd5e1'] },
+  stock: { id: 'stock', style: 'star5', name: 'Stock', blurb: "The car's own wheels (Diecis on Octane, Cristianos on Dominus, Goldstones on Fennec, Five Star on the rest).", swatch: ['#fde68a', '#cbd5e1'] },
   star5: { id: 'star5', style: 'star5', name: 'Five Star', blurb: 'Classic five-spoke alloy.', swatch: ['#cbd5e1'] },
   split: { id: 'split', style: 'split', name: 'Split Ten', blurb: 'Five pairs of slim twin spokes.', swatch: ['#e2e8f0', '#475569'] },
   mesh: { id: 'mesh', style: 'mesh', name: 'Lattice', blurb: 'Fine cross-spoke mesh.', swatch: ['#e5e7eb', '#9ca3af'] },

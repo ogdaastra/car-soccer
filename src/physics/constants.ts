@@ -164,7 +164,7 @@ export const CAR_BODIES: CarBodySpec[] = [
   {
     id: 0,
     name: 'Octane',
-    tagline: 'Tall & balanced · 30.57° max steer',
+    tagline: '3D Buggy + Black Diecis · 30.57° max steer',
     hitboxSize: [120.50738, 86.69941, 38.659073],
     hitboxOffset: [13.87566, 0, 20.754988],
     frontWheelRadius: 12.5,
@@ -176,7 +176,7 @@ export const CAR_BODIES: CarBodySpec[] = [
   {
     id: 1,
     name: 'Dominus',
-    tagline: 'Long flat paddle · 29.92° wide track',
+    tagline: '3D Muscle + Cristianos · 29.92° wide track',
     hitboxSize: [130.42678, 85.77995, 33.8],
     hitboxOffset: [9.0, 0, 15.75],
     frontWheelRadius: 12.0,
