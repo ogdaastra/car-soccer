@@ -41,7 +41,10 @@ import { TabScoreboard } from './ui/tabScoreboard';
 import { PointPopups, PointEvent } from './ui/pointPopups';
 import { fetchAccount } from './account/account';
 import { BotPause } from './ui/botPause';
-import { claimBeta } from './account/beta';
+import { hasDeviceGrant, resolveBeta } from './account/beta';
+import { syncAccount, PlayerBan } from './account/registry';
+import { AdminPanel } from './ui/admin/adminPanel';
+import { BanNotice } from './ui/banNotice';
 import {
   ENGINES,
   enforceUnlocks,
@@ -283,6 +286,10 @@ async function bootstrap(): Promise<void> {
   let playMenu: PlayMenu | null = null;
   let training: TrainingController | null = null;
   let accountPanel: AccountPanel | null = null;
+  let adminPanel: AdminPanel | null = null;
+  let banNotice: BanNotice | null = null;
+  let accountBan: PlayerBan | null = null;
+  let isAdminUser = false;
   let hasBeta = false;
   // Beta items stay locked until an account check proves the player earned them
   loadout = enforceUnlocks(loadout, false);
@@ -832,6 +839,8 @@ async function bootstrap(): Promise<void> {
       !!garage?.isOpen ||
       !!playMenu?.isOpen ||
       !!accountPanel?.isOpen ||
+      !!adminPanel?.isOpen ||
+      !!banNotice?.isOpen ||
       botPause.isPaused() ||
       !!training?.showingSummary;
     // Replays also lock driving, but (like RL) keep tracking held keys/buttons so a player can hold
@@ -1077,6 +1086,11 @@ async function bootstrap(): Promise<void> {
   };
 
   const setOnlineModalOpen = (open: boolean) => {
+    // banned accounts can't play online: explain why instead of opening the lobby
+    if (open && accountBan) {
+      banNotice?.show(accountBan);
+      return;
+    }
     if (open && drawer.isOpen) drawer.setOpen(false);
     onlineModal.setOpen(open);
     syncControlsLock();
@@ -1090,6 +1104,14 @@ async function bootstrap(): Promise<void> {
     }
     if (playMenu?.isOpen) {
       playMenu.setOpen(false);
+      return;
+    }
+    if (adminPanel?.isOpen) {
+      adminPanel.setOpen(false);
+      return;
+    }
+    if (banNotice?.isOpen) {
+      banNotice.setOpen(false);
       return;
     }
     if (accountPanel?.isOpen) {
@@ -1487,12 +1509,35 @@ async function bootstrap(): Promise<void> {
   accountPanel = new AccountPanel(document.body, {
     onOpenChange: () => syncControlsLock(),
     onOpenGarage: () => garage?.setOpen(true),
+    onOpenAdmin: () => adminPanel?.setOpen(true),
+  });
+  adminPanel = new AdminPanel(document.body, { onOpenChange: () => syncControlsLock() });
+  banNotice = new BanNotice(document.body, () => syncControlsLock());
+  // #admin opens the admin panel (admins only)
+  window.addEventListener('hashchange', () => {
+    if (window.location.hash === '#admin' && isAdminUser) adminPanel?.setOpen(true);
   });
   // Equipped beta items saved before the account check finishes
   const savedLoadout = loadLoadout();
-  void fetchAccount().then((status) => {
-    hasBeta = claimBeta(status.account) || (import.meta.env.DEV && localStorage.getItem('rl_dbg_beta') === '1');
+  void fetchAccount().then(async (status) => {
+    // the player registry decides beta / bans / admin when the API is there; null elsewhere
+    const server = status.account ? await syncAccount(hasDeviceGrant(status.account)) : null;
+    hasBeta = resolveBeta(status.account, server) || (import.meta.env.DEV && localStorage.getItem('rl_dbg_beta') === '1');
+    accountBan = server?.banned ? server.ban ?? { reason: '', until: null } : null;
+    const isAdmin = !!server?.isAdmin;
+    isAdminUser = isAdmin;
     accountPanel?.setStatus(status, hasBeta);
+    accountPanel?.setRegistryInfo(isAdmin, accountBan);
+    if (isAdmin && status.account) {
+      adminPanel?.setAdminName(status.account.name);
+      if (window.location.hash === '#admin') adminPanel?.setOpen(true);
+    }
+    if (accountBan) {
+      // a banned player who got into an online room before the check finished is taken out of it
+      if (online.isOnline && !online.isBotMatch) online.disconnect();
+      if (onlineModal.isOpen) onlineModal.setOpen(false);
+      banNotice?.show(accountBan);
+    }
     accountAvailable = status.available;
     signedIn = !!status.account;
     if (status.account) {
@@ -1514,6 +1559,7 @@ async function bootstrap(): Promise<void> {
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
     if (drawer.isOpen || onlineModal.isOpen || hud.isChatInputFocused() || input.isCapturing) return;
+    if (adminPanel?.isOpen || banNotice?.isOpen) return;
     if (e.code === 'KeyG' && !playMenu?.isOpen) {
       garage?.toggle();
       e.preventDefault();

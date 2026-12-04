@@ -23,6 +23,10 @@
   },
   "routes": [
     {
+      "route": "/api/manage/*",
+      "allowedRoles": ["authenticated"]
+    },
+    {
       "route": "/rocketsim.wasm",
       "headers": {
         "Content-Type": "application/wasm",
