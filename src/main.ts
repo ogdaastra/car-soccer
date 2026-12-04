@@ -139,6 +139,7 @@ async function bootstrap(): Promise<void> {
   let moodActive = false;
   const moodBase = { hemiI: 0, sunI: 0, hemiC: new THREE.Color(), hemiG: new THREE.Color(), sunC: new THREE.Color(), fog: new THREE.Color() };
   const moodTmp = new THREE.Color();
+  const moodSky = new THREE.Color();
   const endStadiumMood = () => {
     if (!moodActive) return;
     moodActive = false;
@@ -148,6 +149,7 @@ async function bootstrap(): Promise<void> {
     hemiLight.groundColor.copy(moodBase.hemiG);
     sunLight.color.copy(moodBase.sunC);
     if (scene.fog) scene.fog.color.copy(moodBase.fog);
+    arenaRenderer.setSkyMood(moodTmp.setRGB(1, 1, 1));
   };
   const applyStadiumMood = () => {
     const st = vfxManager.stadium;
@@ -171,6 +173,8 @@ async function bootstrap(): Promise<void> {
     hemiLight.groundColor.copy(moodBase.hemiG).lerp(moodTmp.copy(moodBase.hemiG).multiply(st.tint), st.tintAmt);
     sunLight.color.copy(moodBase.sunC).lerp(moodTmp.copy(moodBase.sunC).multiply(st.tint), st.tintAmt);
     if (scene.fog) scene.fog.color.copy(moodBase.fog).lerp(moodTmp.copy(moodBase.fog).multiply(st.tint), st.tintAmt).multiplyScalar(1 - st.dim * 0.8);
+    moodTmp.setRGB(1, 1, 1).lerp(moodSky.copy(st.tint), st.tintAmt).multiplyScalar(1 - st.dim * 0.9);
+    arenaRenderer.setSkyMood(moodTmp);
   };
   const shakeOffset = new THREE.Vector3();
   let replayWasPlaying = false;

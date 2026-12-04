@@ -9,6 +9,8 @@ import { SupersonicTrail } from './supersonicTrail';
 import { GpuParticles, makeStadiumFx, resetStadiumFx, GoalFx, GoalFxFrame, StadiumFx } from './goalfx/kit';
 import { TidalSplash } from './goalfx/tidalSplash';
 import { TwinDragons } from './goalfx/twinDragons';
+import { ReapersHarvest } from './goalfx/reapersHarvest';
+import { ButterflyBloom } from './goalfx/butterflyBloom';
 
 interface Particle {
   active: boolean;
@@ -998,6 +1000,12 @@ export class VFXManager {
         break;
       case 'dragons':
         fx = new TwinDragons(this.goalAdd, this.goalAlpha, cloud);
+        break;
+      case 'reaper':
+        fx = new ReapersHarvest(this.goalAdd, this.goalAlpha, cloud);
+        break;
+      case 'butterflies':
+        fx = new ButterflyBloom(this.goalAdd, this.goalAlpha, cloud);
         break;
       default:
         break;
