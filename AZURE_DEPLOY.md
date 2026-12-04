@@ -33,7 +33,7 @@ Open the generated `https://rl-physics-azure.<region>.azurecontainerapps.io` lin
 ## 3. Goal Horn Gallery (Free, No Setup)
 The Garage's **Horn Studio** lets signed-in players cut a section (up to 8 s) from their own song, save it to their account and share it in a public gallery. Everyone in an online match then hears that horn when its owner scores.
 
-Horns are stored in this GitHub repository, so there's nothing to pay for and no keys to set:
+When `STORAGE_URL` is set (see section 4), horns are saved in your private Blob container and the steps below don't apply. Without it, horns are stored in this GitHub repository:
 
 1. A new horn is held in memory by `/api/horns` and works straight away.
 2. Every 10 minutes the **Goal horn gallery sync** Action (`.github/workflows/horn-gallery.yml`) picks it up and commits it to `horn-gallery/` using the workflow's built-in `GITHUB_TOKEN`. Those commits don't redeploy the site.
@@ -46,7 +46,7 @@ Things to know:
 - To take a horn down, delete its entry from `horn-gallery/index.json` and its file from `horn-gallery/clips/`.
 - Optional app settings: `HORN_GALLERY_REPO` (default `ogdaastra/car-soccer`, or `off` for memory only) and `HORN_GALLERY_BRANCH` (default `main`).
 
-Limits enforced by the API: sign-in is required to upload or delete; each clip is at most 640 KB and 8.5 s long; each player can keep 12 horns; the gallery holds up to 400; uploads are rate-limited. Owners are stored as one-way keys, and account names are shown without the email part.
+Limits enforced by the API: uploading needs **beta**, or upload access granted in the admin panel (banned players can't upload); deleting needs sign-in; clips must be **MP3** (checked by reading the file itself, so zips and other files are refused), at most **256 KB** and 8.5 s long; each player can keep 12 horns; the gallery holds up to 400; uploads are rate-limited. Owners are stored as one-way keys, and account names are shown without the email part.
 
 ---
 
@@ -57,6 +57,7 @@ What it does today:
 - **Players**: everyone who has signed in, with first/last seen, visits and beta status. You can search, filter (Beta / No beta / Banned) and sort.
 - **Beta**: set a player to *Automatic*, *Granted* or *Revoked*. Automatic means beta if they first signed in before the cutoff, or if their device already held a beta reward from before the registry existed. The device reward only counts in the account's first 24 h in the registry, and the panel lists it as `device` so you can revoke it.
 - **Ban**: 1, 3, 7 or 30 days, or permanently, with a reason the player sees. Banned players can still play offline but can't host or join online rooms or add horns to the gallery. **Unban** lifts it straight away.
+- **Goal horn uploads**: *Automatic* (beta players can upload), *Allowed* or *Blocked*.
 - **Admin note**: a private note on any player.
 - **Audit log**: every admin action, newest first.
 
@@ -68,13 +69,16 @@ Only the GitHub account **ogdaastra**, signed in with GitHub. This is fixed in c
 The admin API is `/api/manage/*` (the Functions host reserves `/api/admin`). It checks admin status on the server for every request, so the panel itself grants nothing.
 
 ### Storage (set this up)
-The registry is a single JSON file in Azure Blob Storage. It is **not** stored in this repo, because the repo is public.
+Player data and goal horns live in one **private** Blob container (e.g. `registry`), never in this public repo:
+- `registry/users.json`: the player registry
+- `registry/horns/index.json` and `registry/horns/clips/<id>.mp3`: the horn gallery
 
 1. Create a Storage account (Standard LRS is fine) and a **private** container, e.g. `registry`.
-2. Under the container, go to **Shared access tokens**. Use blob name `users.json` and permissions **Read, Create, Write**, with a long expiry. Generate the **Blob SAS URL**.
-3. In **Static Web App → Environment variables**, add `USERS_BLOB_URL` = that URL, then save.
+2. Open the container → **Shared access tokens**. Choose **Read, Add, Create, Write, Delete** (List isn't needed), set a long expiry, and click **Generate SAS token and URL**. Copy the **Blob SAS URL**. It looks like `https://<account>.blob.core.windows.net/registry?sp=racwd&...&sr=c&sig=...`.
+3. In **Static Web App → Environment variables**, add `STORAGE_URL` = that URL and save. Remove the old `USERS_BLOB_URL` (or leave it; `STORAGE_URL` wins).
+4. Check `/api/users/health`: it should say `"ok": true`, and `read`, `write` and `delete` should all be ok. It never shows the key.
 
-Until `USERS_BLOB_URL` is set, the registry lives in memory and resets whenever the API restarts. The panel shows **Memory only** in the sidebar when that's the case. Concurrent writes are safe (the API uses ETags and retries).
+If `STORAGE_URL` isn't set, the registry falls back to `USERS_BLOB_URL` (one file), or to memory, which resets when the API restarts. Horns then fall back to the GitHub-repo gallery. Concurrent writes are safe (ETags and retries).
 
 Other settings:
 - `BETA_CUTOFF` (optional): ISO time for the beta cutoff. The default is `2026-12-04T14:30:00Z`, which is 2:30 pm UK time on 4 December 2026. Keep it in sync with `BETA_ENDS_AT` in `src/account/beta.ts`.

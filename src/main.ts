@@ -1378,13 +1378,15 @@ async function bootstrap(): Promise<void> {
   };
   let accountAvailable = false;
   let signedIn = false;
+  /** beta players (or players an admin granted it to) can upload horns; the server checks again */
+  let hornUploadAllowed = false;
   const hornStudio = new HornStudio({
     getContext: () => sound.getContext(),
     previewSection: (buf, start, dur) => sound.previewSection(buf, start, dur),
     playClip: (id) => sound.playClipHorn(id),
     equip: (h) => garage?.equipHorn(h),
     equipped: () => garage?.getLoadout().goalHorn ?? loadout.goalHorn,
-    account: () => ({ signedIn, available: accountAvailable }),
+    account: () => ({ signedIn, available: accountAvailable, canUpload: hornUploadAllowed }),
     onSignIn: () => accountPanel?.setOpen(true),
     displayName: () => onlineModal.playerName || 'Player',
   });
@@ -1528,6 +1530,7 @@ async function bootstrap(): Promise<void> {
     accountBan = server?.banned ? server.ban ?? { reason: '', until: null } : null;
     const isAdmin = !!server?.isAdmin;
     isAdminUser = isAdmin;
+    hornUploadAllowed = !accountBan && (server?.registered ? server.canUploadHorns : hasBeta);
     accountPanel?.setStatus(status, hasBeta);
     accountPanel?.setRegistryInfo(isAdmin, accountBan);
     if (isAdmin && status.account) {

@@ -167,42 +167,15 @@ function sliceMono(ctx: BaseAudioContext, buf: AudioBuffer, start: number, dur: 
   return out;
 }
 
-function encodeWav(buf: AudioBuffer): Blob {
-  const d = buf.getChannelData(0);
-  const rate = buf.sampleRate;
-  const bytes = 44 + d.length * 2;
-  const ab = new ArrayBuffer(bytes);
-  const v = new DataView(ab);
-  const str = (o: number, s: string) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
-  str(0, 'RIFF');
-  v.setUint32(4, bytes - 8, true);
-  str(8, 'WAVE');
-  str(12, 'fmt ');
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true);
-  v.setUint32(24, rate, true);
-  v.setUint32(28, rate * 2, true);
-  v.setUint16(32, 2, true);
-  v.setUint16(34, 16, true);
-  str(36, 'data');
-  v.setUint32(40, d.length * 2, true);
-  for (let i = 0; i < d.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, d[i])) * 0x7fff, true);
-  return new Blob([ab], { type: 'audio/wav' });
-}
-
-function pickRecorderMime(): string | null {
-  if (typeof MediaRecorder === 'undefined') return null;
-  for (const m of ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']) {
-    if (MediaRecorder.isTypeSupported(m)) return m;
-  }
-  return null;
-}
+/** MP3 settings for shared horns: mono, 44.1 kHz, 128 kbps (about 16 KB per second). */
+const MP3_RATE = 44100;
+const MP3_KBPS = 128;
+/** the server's limit, kept in sync with MAX_BYTES in api/src/hornsCore.js */
+export const HORN_MAX_BYTES = 256 * 1024;
 
 /**
- * Encode the chosen section small enough to share: Opus via MediaRecorder where available (the
- * clip is played silently into a recorder in real time, so this takes as long as the clip), else
- * 16-bit mono 22 kHz WAV.
+ * Encode the chosen section as MP3 (the only format the gallery accepts). Runs in the browser with
+ * a small LAME port that is only downloaded when someone saves a horn.
  */
 export async function encodeSection(
   ctx: AudioContext,
@@ -211,33 +184,23 @@ export async function encodeSection(
   dur: number,
   onProgress?: (p: number) => void
 ): Promise<Blob> {
-  const mime = pickRecorderMime();
-  if (!mime) return encodeWav(sliceMono(ctx, buf, start, dur, 22050));
-  const clip = sliceMono(ctx, buf, start, dur, ctx.sampleRate);
-  const dest = ctx.createMediaStreamDestination();
-  const src = ctx.createBufferSource();
-  src.buffer = clip;
-  src.connect(dest);
-  const rec = new MediaRecorder(dest.stream, { mimeType: mime, audioBitsPerSecond: 64000 });
-  const chunks: Blob[] = [];
-  rec.ondataavailable = (e) => {
-    if (e.data.size) chunks.push(e.data);
-  };
-  const done = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
-  if (ctx.state === 'suspended') await ctx.resume().catch(() => undefined);
-  rec.start();
-  src.start();
-  const t0 = performance.now();
-  const timer = window.setInterval(() => onProgress?.(Math.min(1, (performance.now() - t0) / 1000 / dur)), 120);
-  await new Promise<void>((resolve) => (src.onended = () => resolve()));
-  // let the encoder flush the tail
-  await new Promise((r) => window.setTimeout(r, 120));
-  rec.stop();
-  await done;
-  window.clearInterval(timer);
-  src.disconnect();
-  const blob = new Blob(chunks, { type: mime.split(';')[0] });
-  // A broken recording falls back to WAV
-  if (blob.size < 200) return encodeWav(sliceMono(ctx, buf, start, dur, 22050));
-  return blob;
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
+  const clip = sliceMono(ctx, buf, start, dur, MP3_RATE).getChannelData(0);
+  const pcm = new Int16Array(clip.length);
+  for (let i = 0; i < clip.length; i++) pcm[i] = Math.max(-1, Math.min(1, clip[i])) * 0x7fff;
+  const enc = new Mp3Encoder(1, MP3_RATE, MP3_KBPS);
+  const parts: Uint8Array[] = [];
+  const BLOCK = 1152 * 20;
+  for (let i = 0; i < pcm.length; i += BLOCK) {
+    const out = enc.encodeBuffer(pcm.subarray(i, i + BLOCK));
+    if (out.length) parts.push(new Uint8Array(out));
+    if ((i / BLOCK) % 8 === 0) {
+      onProgress?.(i / pcm.length);
+      await new Promise((r) => window.setTimeout(r, 0)); // keep the page responsive
+    }
+  }
+  const tail = enc.flush();
+  if (tail.length) parts.push(new Uint8Array(tail));
+  onProgress?.(1);
+  return new Blob(parts as BlobPart[], { type: 'audio/mpeg' });
 }

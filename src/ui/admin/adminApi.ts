@@ -14,6 +14,8 @@ export interface AdminUser {
   betaSource: BetaSource;
   hasBeta: boolean;
   deviceBeta: number | null;
+  horns: BetaMode;
+  canUploadHorns: boolean;
   banned: boolean;
   ban: { reason: string; by: string; at: number; until: number | null } | null;
   note: string;
@@ -22,7 +24,7 @@ export interface AdminUser {
 export interface UserList {
   users: AdminUser[];
   total: number;
-  stats: { players: number; beta: number; banned: number; activeToday: number };
+  stats: { players: number; beta: number; banned: number; activeToday: number; hornUploaders: number };
   store: { durable: boolean; kind: string };
   betaCutoff: number;
   you: { userId: string; name: string };
@@ -42,6 +44,7 @@ export type UserAction =
   | { action: 'ban'; userId: string; reason: string; days: number | null }
   | { action: 'unban'; userId: string }
   | { action: 'beta'; userId: string; mode: BetaMode }
+  | { action: 'horns'; userId: string; mode: BetaMode }
   | { action: 'note'; userId: string; note: string };
 
 export class AdminApiError extends Error {

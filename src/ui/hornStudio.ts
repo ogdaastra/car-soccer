@@ -6,6 +6,7 @@ import {
   clipIdFromHorn,
   deleteClip,
   encodeSection,
+  HORN_MAX_BYTES,
   hornFromClipId,
   listGallery,
   uploadClip,
@@ -19,7 +20,7 @@ export interface HornStudioCallbacks {
   playClip: (id: string) => void;
   equip: (goalHorn: string) => void;
   equipped: () => string;
-  account: () => { signedIn: boolean; available: boolean };
+  account: () => { signedIn: boolean; available: boolean; canUpload: boolean };
   onSignIn: () => void;
   displayName: () => string;
 }
@@ -145,11 +146,13 @@ export class HornStudio {
           <button class="hud-chip hs-play" type="button">${this.stopPreview ? '■ Stop' : '▶ Play section'}</button>
           <input class="hs-name" type="text" maxlength="40" value="${esc(this.clipName)}" placeholder="Name your horn" aria-label="Horn name" />
         </div>
-        ${acct.signedIn ? `<label class="garage-check hs-share"><input type="checkbox" class="hs-share-box" ${this.share ? 'checked' : ''}/> Share in the public gallery</label>` : ''}
+        ${acct.signedIn && acct.canUpload ? `<label class="garage-check hs-share"><input type="checkbox" class="hs-share-box" ${this.share ? 'checked' : ''}/> Share in the public gallery</label>` : ''}
         <div class="hs-row">
           ${
-            acct.signedIn
+            acct.signedIn && acct.canUpload
               ? `<button class="hud-chip hs-save" type="button" ${this.busy ? 'disabled' : ''}>Save to my account</button>`
+              : acct.signedIn
+                ? `<button class="hud-chip hs-save" type="button" disabled title="Uploading horns is a beta reward">Uploading needs beta</button>`
               : `<button class="hud-chip hs-signin" type="button">${acct.available ? 'Sign in to save &amp; share' : 'Sharing needs the Azure site'}</button>`
           }
           <button class="hud-chip hs-local" type="button" ${this.busy ? 'disabled' : ''}>Use on this device only</button>
@@ -185,7 +188,7 @@ export class HornStudio {
       <div class="hs-head">
         <div class="hs-title">Horn studio</div>
         <button class="hud-chip hs-refresh ${this.refreshing ? 'spinning' : ''}" type="button" ${this.refreshing ? 'disabled' : ''} title="Check for newly uploaded horns" aria-label="Check for newly uploaded horns"><span class="hs-refresh-icon" aria-hidden="true">⟳</span> ${this.refreshing ? 'Checking…' : 'Check for new horns'}</button>
-        <label class="hud-chip garage-upload">${this.buf ? 'Choose another song…' : 'Make a horn from a song…'}<input type="file" accept="audio/*" class="hs-file-input" hidden /></label>
+        <label class="hud-chip garage-upload">${this.buf ? 'Choose another song…' : 'Make a horn from a song…'}<input type="file" accept=".mp3,audio/mpeg" class="hs-file-input" hidden /></label>
       </div>
       <div class="hs-note">Pick the exact section that plays when you score (up to ${MAX_CLIP_SEC} s). Saved horns are heard by everyone in online matches. Only upload audio you have the rights to share.</div>
       ${editor}
@@ -251,8 +254,12 @@ export class HornStudio {
   }
 
   private async loadFile(file: File): Promise<void> {
-    if (file.size > 60 * 1024 * 1024) {
-      this.setMsg('That file is too big (60 MB max).');
+    if (!/\.mp3$/i.test(file.name) && file.type !== 'audio/mpeg') {
+      this.setMsg('Only MP3 files are accepted.');
+      return;
+    }
+    if (file.size > 30 * 1024 * 1024) {
+      this.setMsg('That MP3 is too big (30 MB max).');
       return;
     }
     const ctx = this.cb.getContext();
@@ -264,6 +271,7 @@ export class HornStudio {
     this.setMsg('Reading song…');
     try {
       const ab = await file.arrayBuffer();
+      if (!looksLikeMp3(new Uint8Array(ab, 0, Math.min(ab.byteLength, 4)))) throw new Error('not mp3');
       const buf = await ctx.decodeAudioData(ab);
       this.buf = buf;
       this.fileName = file.name;
@@ -275,7 +283,7 @@ export class HornStudio {
       this.msg = 'Drag the highlighted window to pick your section.';
     } catch {
       this.buf = null;
-      this.msg = 'Could not read that file. Try an MP3, M4A, OGG or WAV.';
+      this.msg = 'Could not read that file. Make sure it is a real MP3.';
     }
     this.render();
   }
@@ -488,6 +496,12 @@ export class HornStudio {
       this.setMsg('Encoding your clip…');
       const blob = await encodeSection(ctx, this.buf, this.start, this.dur, (p) => this.setMsg(`Encoding your clip… ${Math.round(p * 100)}%`));
       if (toAccount) {
+        if (blob.size > HORN_MAX_BYTES) {
+          this.setMsg(`That clip came out too big (${Math.round(blob.size / 1024)} KB, max ${HORN_MAX_BYTES / 1024} KB). Make it shorter.`);
+          this.busy = false;
+          this.render();
+          return;
+        }
         this.setMsg('Uploading…');
         const res = await uploadClip(blob, { name, durationMs: this.dur * 1000, isPublic: this.share, by: this.cb.displayName() });
         if (!res.ok) {
@@ -508,4 +522,11 @@ export class HornStudio {
     this.busy = false;
     this.render();
   }
+}
+
+/** ID3 tag or an MPEG audio frame header */
+function looksLikeMp3(b: Uint8Array): boolean {
+  if (b.length < 3) return false;
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return true;
+  return b[0] === 0xff && (b[1] & 0xe0) === 0xe0;
 }

@@ -185,13 +185,14 @@ export class UsersSection implements AdminSectionInstance {
           <td title="${esc(fmtDateTime(u.firstSeen))}">${esc(fmtAgo(u.firstSeen))}</td>
           <td title="${esc(fmtDateTime(u.lastSeen))}">${esc(fmtAgo(u.lastSeen))}</td>
           <td>${this.betaBadge(u)}</td>
+          <td>${u.canUploadHorns ? `<span class="adm-badge is-ok">Upload</span>${u.horns === 'granted' ? '<span class="adm-badge-why">allowed</span>' : ''}` : u.horns === 'revoked' ? '<span class="adm-badge is-revoked">Blocked</span>' : '<span class="adm-muted">—</span>'}</td>
           <td>${this.statusBadge(u)}</td>
         </tr>`
       )
       .join('');
     wrap.innerHTML = `
       <table class="adm-table">
-        <thead><tr><th>Player</th><th>First seen</th><th>Last seen</th><th>Beta</th><th>Status</th></tr></thead>
+        <thead><tr><th>Player</th><th>First seen</th><th>Last seen</th><th>Beta</th><th>Horns</th><th>Status</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
       ${users.length > ROW_LIMIT ? `<div class="adm-more">Showing ${ROW_LIMIT} of ${users.length}. Search to narrow it down.</div>` : ''}`;
@@ -229,6 +230,13 @@ export class UsersSection implements AdminSectionInstance {
     }
   }
 
+  private hornExplain(u: AdminUser): string {
+    if (u.banned) return 'Can\'t upload horns while banned.';
+    if (u.horns === 'granted') return 'Can upload horns: allowed by an admin.';
+    if (u.horns === 'revoked') return 'Can\'t upload horns: blocked by an admin.';
+    return u.hasBeta ? 'Can upload horns: beta players get this automatically.' : 'Can\'t upload horns: it\'s a beta reward.';
+  }
+
   private renderDetail(): void {
     const aside = this.el.querySelector<HTMLElement>('.adm-detail')!;
     const u = this.data?.users.find((x) => x.id === this.selectedId);
@@ -243,6 +251,8 @@ export class UsersSection implements AdminSectionInstance {
     const isYou = u.id === this.data!.you.userId;
     const modeBtn = (mode: BetaMode, label: string) =>
       `<button role="radio" data-beta="${mode}" class="${u.beta === mode ? 'is-on' : ''}" aria-checked="${u.beta === mode}">${label}</button>`;
+    const hornBtn = (mode: BetaMode, label: string) =>
+      `<button role="radio" data-horns="${mode}" class="${u.horns === mode ? 'is-on' : ''}" aria-checked="${u.horns === mode}">${label}</button>`;
     const banBlock = u.banned
       ? `
         <div class="adm-ban-card">
@@ -291,6 +301,14 @@ export class UsersSection implements AdminSectionInstance {
       </section>
 
       <section class="adm-card">
+        <h3>Goal horn uploads</h3>
+        <div class="adm-seg is-wide" role="radiogroup" aria-label="Horn upload access">
+          ${hornBtn('auto', 'Automatic')}${hornBtn('granted', 'Allowed')}${hornBtn('revoked', 'Blocked')}
+        </div>
+        <p class="adm-hint ${u.canUploadHorns ? 'is-good' : ''}">${esc(this.hornExplain(u))}</p>
+      </section>
+
+      <section class="adm-card">
         <h3>Ban</h3>
         ${banBlock}
       </section>
@@ -313,6 +331,13 @@ export class UsersSection implements AdminSectionInstance {
         const mode = b.dataset.beta as BetaMode;
         if (mode === u.beta) return;
         void this.act({ action: 'beta', userId: u.id, mode }, `Beta set to ${b.textContent} for ${u.name}`);
+      })
+    );
+    aside.querySelectorAll<HTMLButtonElement>('[data-horns]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const mode = b.dataset.horns as BetaMode;
+        if (mode === u.horns) return;
+        void this.act({ action: 'horns', userId: u.id, mode }, `Horn uploads set to ${b.textContent} for ${u.name}`);
       })
     );
     aside.querySelector('#adm-unban')?.addEventListener('click', () => void this.act({ action: 'unban', userId: u.id }, `${u.name} unbanned`));
