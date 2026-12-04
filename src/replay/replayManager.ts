@@ -186,6 +186,10 @@ export class ReplayManager {
   public readonly replaySnapshot: SimSnapshot = createReplaySimBuffer();
   private prevExplodedInReplay = false;
   public justTriggeredGoalExplosionInReplay = false;
+  /** clip time of the shot that went in (the last car touch before the goal); -1 = no slow-mo */
+  private slomoTouchT = -1;
+  /** extra playback rate from the final-touch slow-mo (1 = normal speed) */
+  public slomoFactor = 1;
 
   get isPlaying(): boolean {
     return this.kind !== 'none';
@@ -337,8 +341,15 @@ export class ReplayManager {
     this.durationSec = this.activeFrames[this.activeFrames.length - 1].t;
     this.prevExplodedInReplay = false;
     this.justTriggeredGoalExplosionInReplay = false;
+    this.slomoTouchT = findFinalTouchTime(this.activeFrames);
+    this.slomoFactor = 1;
     this.hydrateAt(0);
     return true;
+  }
+
+  /** Playback rate including the slow-mo, for anything that animates with the replay. */
+  get effectiveSpeed(): number {
+    return this.speed * this.slomoFactor;
   }
 
   /**
@@ -366,6 +377,8 @@ export class ReplayManager {
     // Start near the last 12 seconds by default if buffer is long, or 0 if short
     this.durationSec = last.t;
     this.currentTimeSec = Math.max(0, this.durationSec - 15);
+    this.slomoTouchT = -1;
+    this.slomoFactor = 1;
     this.prevExplodedInReplay = false;
     this.justTriggeredGoalExplosionInReplay = false;
     this.hydrateAt(this.currentTimeSec);
@@ -385,6 +398,8 @@ export class ReplayManager {
     this.cameraMode = 'director';
     this.durationSec = this.activeFrames[this.activeFrames.length - 1].t;
     this.currentTimeSec = 0;
+    this.slomoTouchT = -1;
+    this.slomoFactor = 1;
     this.prevExplodedInReplay = false;
     this.justTriggeredGoalExplosionInReplay = false;
     this.hydrateAt(0);
@@ -416,6 +431,8 @@ export class ReplayManager {
     this.paused = false;
     this.speed = 1.0;
     this.activeFrames = [];
+    this.slomoTouchT = -1;
+    this.slomoFactor = 1;
     this.prevExplodedInReplay = false;
     this.justTriggeredGoalExplosionInReplay = false;
   }
@@ -436,7 +453,8 @@ export class ReplayManager {
     if (!this.isPlaying || this.activeFrames.length < 2) return false;
 
     if (!this.paused) {
-      this.currentTimeSec += dt * this.speed;
+      this.slomoFactor = slomoAt(this.currentTimeSec, this.slomoTouchT);
+      this.currentTimeSec += dt * this.speed * this.slomoFactor;
       if (this.currentTimeSec >= this.durationSec) {
         if (this.kind === 'goal_instant') {
           this.currentTimeSec = this.durationSec;
@@ -577,4 +595,62 @@ export class ReplayManager {
       }
     }
   }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Final-touch slow-mo
+// ------------------------------------------------------------------------------------------------
+
+/** How long before the shot the replay starts slowing, and how slow it gets. */
+const SLOMO_LEAD = 1.1;
+const SLOMO_EASE = 0.35;
+const SLOMO_MIN = 0.3;
+/** Back to full speed this quickly once the ball is struck. */
+const SLOMO_RELEASE = 0.06;
+
+function slomoAt(t: number, touchT: number): number {
+  if (touchT < 0) return 1;
+  const d = touchT - t;
+  if (d > SLOMO_LEAD || d < -SLOMO_RELEASE) return 1;
+  if (d < 0) return SLOMO_MIN + (1 - SLOMO_MIN) * (-d / SLOMO_RELEASE);
+  // ease down into the slow-mo, hold it until the touch
+  const into = Math.min(1, (SLOMO_LEAD - d) / SLOMO_EASE);
+  const e = into * into * (3 - 2 * into);
+  return 1 + (SLOMO_MIN - 1) * e;
+}
+
+/**
+ * Clip time of the last car touch before the ball went in, or -1 when there isn't one inside the
+ * clip (the shot came from before the replay window, or nobody touched it) — then no slow-mo.
+ *
+ * Frames don't store touches, so a touch is a sudden change in the ball's velocity, much more than
+ * gravity gives in one frame, while a car is right next to the ball. Wall and floor bounces change
+ * the velocity too, but with no car beside the ball.
+ */
+export function findFinalTouchTime(frames: readonly ReplayFrame[]): number {
+  let goalIdx = frames.findIndex((f) => f.goalScoredTeam !== -1 || f.ballExploded);
+  if (goalIdx < 0) goalIdx = frames.length - 1;
+  for (let i = goalIdx; i >= 1; i--) {
+    const a = frames[i - 1];
+    const b = frames[i];
+    const dvx = b.ballVel[0] - a.ballVel[0];
+    const dvy = b.ballVel[1] - a.ballVel[1];
+    const dvz = b.ballVel[2] - a.ballVel[2] + 650 * (b.t - a.t);
+    if (dvx * dvx + dvy * dvy + dvz * dvz < 220 * 220) continue;
+    let near = false;
+    for (const f of [a, b]) {
+      for (const c of f.cars) {
+        if (c.flags & 256) continue; // demoed
+        const dx = c.pos[0] - f.ballPos[0];
+        const dy = c.pos[1] - f.ballPos[1];
+        const dz = c.pos[2] - f.ballPos[2];
+        if (dx * dx + dy * dy + dz * dz < 300 * 300) near = true;
+      }
+    }
+    if (!near) continue;
+    const t = a.t;
+    // too close to the start to slow into: the shot was effectively before the replay window
+    return t >= SLOMO_LEAD * 0.6 ? t : -1;
+  }
+  return -1;
 }

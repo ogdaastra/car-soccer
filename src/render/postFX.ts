@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { FxLevel } from './graphicsSettings';
+import { SAFE_HDR } from './shaderSafety';
 
 const QUAD_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -15,10 +16,11 @@ const MASK_FRAG = /* glsl */ `
   uniform float uAspect;
   uniform float uSkyDepth;
   varying vec2 vUv;
+  ${SAFE_HDR}
   void main() {
     float d = texture2D(tDepth, vUv).x;
     float sky = step(uSkyDepth, d);
-    vec3 c = texture2D(tColor, vUv).rgb;
+    vec3 c = safeHdr(texture2D(tColor, vUv).rgb);
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
     vec2 dv = (vUv - uLight) * vec2(uAspect, 1.0);
     float r = length(dv);
@@ -67,6 +69,8 @@ const COMPOSITE_FRAG = /* glsl */ `
   uniform vec3 uTint;
   uniform float uTintAmt;
   varying vec2 vUv;
+  ${SAFE_HDR}
+  vec3 scene(vec2 uv) { return safeHdr(texture2D(tColor, uv).rgb); }
   float lh(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5453); }
   float ln(vec2 p) {
     vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -111,19 +115,19 @@ const COMPOSITE_FRAG = /* glsl */ `
     vec3 c;
     if (lens == 2 && amt > 0.001) {
       vec2 ca = cuv * (0.003 + uLensPulse * 0.02) * amt;
-      c = vec3(texture2D(tColor, uv + ca).r, texture2D(tColor, uv).g, texture2D(tColor, uv - ca).b);
+      c = vec3(scene(uv + ca).r, scene(uv).g, scene(uv - ca).b);
     } else {
-      c = texture2D(tColor, uv).rgb;
+      c = scene(uv);
     }
     if (lens == 4 && amt > 0.001) {
       vec3 acc = vec3(0.0);
       for (int i = 0; i < 8; i++) {
         float an = float(i) * 0.785398;
-        acc += texture2D(tColor, uv + vec2(cos(an) / uAspect, sin(an)) * 0.007).rgb;
+        acc += scene(uv + vec2(cos(an) / uAspect, sin(an)) * 0.007);
       }
       c = mix(c, max(c, acc / 8.0 * 1.15), 0.6 * amt);
     }
-    c += texture2D(tRays, vUv).rgb * uRayColor * uRayStrength;
+    c += safeHdr(texture2D(tRays, vUv).rgb) * uRayColor * uRayStrength;
     // stadium lights-out: crush the darks, keep the glows
     if (uDim > 0.001) {
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -342,7 +346,13 @@ export class PostFX {
     if (this.bloomLevel !== 'off') {
       const bw = this.bloomLevel === 'high' ? w : Math.floor(w / 2);
       const bh = this.bloomLevel === 'high' ? h : Math.floor(h / 2);
-      if (!this.bloom) this.bloom = new UnrealBloomPass(new THREE.Vector2(bw, bh), this.bloomStrength, 0.55, this.bloomThreshold);
+      if (!this.bloom) {
+        this.bloom = new UnrealBloomPass(new THREE.Vector2(bw, bh), this.bloomStrength, 0.55, this.bloomThreshold);
+        // never let a NaN or Inf pixel into the blur, where it would grow into a black block
+        const hp = this.bloom.materialHighPassFilter;
+        hp.fragmentShader = SAFE_HDR + hp.fragmentShader.replace('vec4 texel = texture2D( tDiffuse, vUv );', 'vec4 texel = safeHdr( texture2D( tDiffuse, vUv ) );');
+        hp.needsUpdate = true;
+      }
       else if (this.bloom.resolution.x !== bw || this.bloom.resolution.y !== bh) {
         this.bloom.resolution.set(bw, bh);
         this.bloom.setSize(bw, bh);

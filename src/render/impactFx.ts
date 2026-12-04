@@ -333,53 +333,54 @@ export class ImpactFx {
    * Jump from the ground (flip=false) or a double jump / dodge (flip=true).
    * `under` is just beneath the chassis, `up` the car's up axis, `fwd`/`right` its plane.
    */
+  /**
+   * Jump / double jump / flip: a small puff right under the chassis, about the car's footprint, so
+   * it reads as air pushed out from under the car rather than a big ring around it.
+   */
   jump(under: THREE.Vector3, up: THREE.Vector3, fwd: THREE.Vector3, right: THREE.Vector3, carVel: THREE.Vector3, flip: boolean, grounded: boolean): void {
     const s = this.spec;
     if (flip) {
-      this.wave(under, up, { kind: WAVE.jump, color: 0xbfe9ff, r0: 50, r1: 330, life: 0.42, thick: 1 });
-      this.wave(under, up, { kind: WAVE.jump, color: 0xffffff, r0: 30, r1: 200, life: 0.3, thick: 0.7, alpha: 0.75, delay: 0.04 });
-      s.set({ life: 0.12, size0: 90, size1: 160, c0: 0xffffff, c1: 0x7dd3fc, shape: PS.glow, alpha: 0.7, gravity: 0, drag: 0, stretch: 0, turb: 0, twinkle: 0, spin: 0, delay: 0, gain: 1.4 });
-      this.add.emit(s, under.x, under.y, under.z, carVel.x * 0.5, carVel.y * 0.5, carVel.z * 0.5);
-      // vapour streaks spiral out in the ring plane
-      const n = 26;
-      s.set({ life: 0.32, size0: 9, size1: 2, c0: 0xffffff, c1: 0x7dd3fc, shape: PS.streak, alpha: 0.85, gravity: 0, drag: 3.5, stretch: 0.04, turb: 0, twinkle: 0, spin: 0, gain: 1.8 });
+      this.wave(under, up, { kind: WAVE.jump, color: 0xbfe9ff, r0: 30, r1: 150, life: 0.3, thick: 0.8, alpha: 0.55 });
+      this.wave(under, up, { kind: WAVE.jump, color: 0xffffff, r0: 18, r1: 95, life: 0.22, thick: 0.6, alpha: 0.5, delay: 0.03 });
+      s.set({ life: 0.1, size0: 45, size1: 70, c0: 0xffffff, c1: 0x7dd3fc, shape: PS.glow, alpha: 0.45, gravity: 0, drag: 0, stretch: 0, turb: 0, twinkle: 0, spin: 0, delay: 0, gain: 1.1 });
+      this.add.emit(s, under.x, under.y, under.z, carVel.x * 0.6, carVel.y * 0.6, carVel.z * 0.6);
+      // short vapour streaks pushed out under the car
+      const n = 14;
+      s.set({ life: 0.2, size0: 6, size1: 1.5, c0: 0xffffff, c1: 0x7dd3fc, shape: PS.streak, alpha: 0.7, gravity: 0, drag: 5, stretch: 0.03, turb: 0, twinkle: 0, spin: 0, gain: 1.4 });
       for (let i = 0; i < n; i++) {
         const ang = (i / n) * Math.PI * 2 + Math.random() * 0.2;
-        const sp = 520 + Math.random() * 380;
-        _tmp.copy(carVel).multiplyScalar(0.4)
-          .addScaledVector(right, Math.cos(ang) * sp)
+        const sp = 260 + Math.random() * 180;
+        _tmp.copy(carVel).multiplyScalar(0.6)
+          .addScaledVector(right, Math.cos(ang) * sp * 0.75)
           .addScaledVector(fwd, Math.sin(ang) * sp)
-          .addScaledVector(up, -120 - Math.random() * 80);
-        // a slight swirl
-        _tmp.addScaledVector(right, -Math.sin(ang) * sp * 0.35).addScaledVector(fwd, Math.cos(ang) * sp * 0.35);
-        s.life = 0.22 + Math.random() * 0.16;
+          .addScaledVector(up, -90 - Math.random() * 60);
+        s.life = 0.14 + Math.random() * 0.1;
         this.add.emit(s, under.x, under.y, under.z, _tmp.x, _tmp.y, _tmp.z);
       }
-      // soft condensation wisps
-      s.set({ life: 0.5, size0: 26, size1: 80, c0: 0xf0f9ff, c1: 0xe2e8f0, shape: PS.smoke, alpha: 0.2, gravity: 0, drag: 3.2, stretch: 0, turb: 15, twinkle: 0, spin: 1.5, gain: 1 });
-      for (let i = 0; i < 8; i++) {
-        const ang = (i / 8) * Math.PI * 2;
-        _tmp.copy(carVel).multiplyScalar(0.3).addScaledVector(right, Math.cos(ang) * 320).addScaledVector(fwd, Math.sin(ang) * 320);
+      s.set({ life: 0.35, size0: 16, size1: 45, c0: 0xf0f9ff, c1: 0xe2e8f0, shape: PS.smoke, alpha: 0.14, gravity: 0, drag: 4, stretch: 0, turb: 10, twinkle: 0, spin: 1.5, gain: 1 });
+      for (let i = 0; i < 5; i++) {
+        const ang = (i / 5) * Math.PI * 2;
+        _tmp.copy(carVel).multiplyScalar(0.5).addScaledVector(right, Math.cos(ang) * 150).addScaledVector(fwd, Math.sin(ang) * 180).addScaledVector(up, -60);
         this.alpha.emit(s, under.x, under.y, under.z, _tmp.x, _tmp.y, _tmp.z);
       }
     } else {
-      this.wave(under, up, { kind: grounded ? WAVE.dust : WAVE.jump, color: grounded ? 0xe7e5e4 : 0xdbeafe, r0: 70, r1: 260, life: 0.36, alpha: grounded ? 0.55 : 0.6, thick: 1.1 });
-      this.wave(under, up, { kind: WAVE.jump, color: 0xe0f2fe, r0: 40, r1: 170, life: 0.26, alpha: 0.45, thick: 0.8 });
+      this.wave(under, up, { kind: grounded ? WAVE.dust : WAVE.jump, color: grounded ? 0xe7e5e4 : 0xdbeafe, r0: 40, r1: 135, life: 0.28, alpha: grounded ? 0.45 : 0.5, thick: 0.9 });
+      this.wave(under, up, { kind: WAVE.jump, color: 0xe0f2fe, r0: 25, r1: 90, life: 0.2, alpha: 0.32, thick: 0.7 });
       if (grounded) {
-        // dust kicked out from under the wheels
-        s.set({ life: 0.6, size0: 30, size1: 90, c0: 0xe7e5e4, c1: 0xd6d3d1, shape: PS.smoke, alpha: 0.3, gravity: 30, drag: 3.4, stretch: 0, turb: 20, twinkle: 0, spin: 1.2, delay: 0, gain: 1 });
-        for (let i = 0; i < 12; i++) {
-          const ang = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
-          const sp = 260 + Math.random() * 260;
-          _tmp.copy(carVel).multiplyScalar(0.2).addScaledVector(right, Math.cos(ang) * sp).addScaledVector(fwd, Math.sin(ang) * sp).addScaledVector(up, 40 + Math.random() * 80);
-          s.life = 0.45 + Math.random() * 0.3;
+        // a little dust squeezed out from under the wheels
+        s.set({ life: 0.45, size0: 18, size1: 50, c0: 0xe7e5e4, c1: 0xd6d3d1, shape: PS.smoke, alpha: 0.22, gravity: 20, drag: 4.5, stretch: 0, turb: 12, twinkle: 0, spin: 1.2, delay: 0, gain: 1 });
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2 + Math.random() * 0.3;
+          const sp = 140 + Math.random() * 120;
+          _tmp.copy(carVel).multiplyScalar(0.2).addScaledVector(right, Math.cos(ang) * sp * 0.8).addScaledVector(fwd, Math.sin(ang) * sp).addScaledVector(up, 15 + Math.random() * 30);
+          s.life = 0.35 + Math.random() * 0.2;
           this.alpha.emit(s, under.x, under.y, under.z, _tmp.x, _tmp.y, _tmp.z);
         }
       }
-      s.set({ life: 0.3, size0: 6, size1: 1, c0: 0xffffff, c1: 0xbae6fd, shape: PS.star, alpha: 0.9, gravity: -500, drag: 2.5, stretch: 0, turb: 0, twinkle: 0.4, spin: 0, delay: 0, gain: 1.8 });
-      for (let i = 0; i < 10; i++) {
+      s.set({ life: 0.22, size0: 4, size1: 1, c0: 0xffffff, c1: 0xbae6fd, shape: PS.star, alpha: 0.7, gravity: -400, drag: 3.5, stretch: 0, turb: 0, twinkle: 0.4, spin: 0, delay: 0, gain: 1.4 });
+      for (let i = 0; i < 6; i++) {
         const ang = Math.random() * Math.PI * 2;
-        _tmp.copy(carVel).multiplyScalar(0.3).addScaledVector(right, Math.cos(ang) * 380).addScaledVector(fwd, Math.sin(ang) * 380).addScaledVector(up, 120 + Math.random() * 200);
+        _tmp.copy(carVel).multiplyScalar(0.3).addScaledVector(right, Math.cos(ang) * 200).addScaledVector(fwd, Math.sin(ang) * 220).addScaledVector(up, 30 + Math.random() * 60);
         this.add.emit(s, under.x, under.y, under.z, _tmp.x, _tmp.y, _tmp.z);
       }
     }

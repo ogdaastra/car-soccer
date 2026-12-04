@@ -131,63 +131,90 @@ function echo(k: Kit, time: number, feedback: number, wet: number): AudioNode {
 // ------------------------------------------------------------------------------------------------
 // Existing explosions
 // ------------------------------------------------------------------------------------------------
+/** Standard Blast: a big rolling boom, a bright team-coloured chord and debris rattling down. */
 function classic(k: Kit): void {
   const t = k.t0;
-  boom(k, t, 0.24, 115, 28, 0.6);
-  [220, 277.18, 329.63, 440].forEach((f, i) => tone(k, t + i * 0.035, 0.78, 'sawtooth', f, f, 0.05, 0.01, k.out, 1400));
+  const room = echo(k, 0.11, 0.3, 0.3);
+  noiseHit(k, t, 0.09, 'highpass', 5000, 1800, 0.6, 0.35, 0.001);
+  boom(k, t, 0.38, 120, 24, 1.1);
+  noiseHit(k, t + 0.02, 1.6, 'lowpass', 900, 70, 0.6, 0.22, 0.03, room);
+  [220, 277.18, 329.63, 440, 554.37].forEach((f, i) => tone(k, t + i * 0.03, 1.1, 'sawtooth', f, f * 0.98, 0.045, 0.01, room, 1800));
+  for (let i = 0; i < 16; i++) noiseHit(k, t + 0.25 + Math.random() * 1.1, rnd(0.03, 0.08), 'bandpass', rnd(1500, 4500), rnd(600, 1500), 2, rnd(0.03, 0.07), 0.001, pan(k, rnd(-1, 1)));
 }
 
+/** Finale: a launch thump, rockets whistling up all round, then a barrage of crackling bursts. */
 function fireworks(k: Kit): void {
   const t = k.t0;
-  boom(k, t, 0.2);
-  for (let i = 0; i < 6; i++) {
-    const at = t + 0.1 + i * 0.13;
-    const x = rnd(-0.8, 0.8);
-    tone(k, at, 0.42, 'sine', rnd(500, 700), rnd(1600, 2400), 0.03, 0.02, pan(k, x));
-    const pop = at + 0.45;
-    noiseHit(k, pop, 0.25, 'bandpass', 2600, 600, 0.8, 0.16, 0.002, pan(k, x));
-    for (let c = 0; c < 9; c++) noiseHit(k, pop + 0.08 + c * rnd(0.03, 0.07), 0.04, 'highpass', 5000, 5000, 0.5, 0.05, 0.001, pan(k, x + rnd(-0.3, 0.3)));
+  const room = echo(k, 0.17, 0.35, 0.35);
+  boom(k, t, 0.3, 140, 30, 0.7);
+  for (let i = 0; i < 9; i++) {
+    const at = t + 0.08 + i * 0.11;
+    const x = rnd(-0.9, 0.9);
+    tone(k, at, 0.5, 'sine', rnd(450, 650), rnd(1800, 2800), 0.03, 0.02, pan(k, x));
+    const pop = at + 0.52;
+    boom(k, pop, 0.12, 180, 50, 0.4);
+    noiseHit(k, pop, 0.35, 'bandpass', 2800, 500, 0.8, 0.2, 0.002, room);
+    for (let c = 0; c < 12; c++) noiseHit(k, pop + 0.08 + c * rnd(0.025, 0.06), 0.04, 'highpass', 5200, 5200, 0.5, 0.05, 0.001, pan(k, x + rnd(-0.35, 0.35)));
   }
 }
 
+/** Shock Dome: a deep electric whomp, a humming force-field swell and crackling arcs. */
 function dome(k: Kit): void {
   const t = k.t0;
-  boom(k, t, 0.26, 90, 24, 1.0);
-  tone(k, t, 1.6, 'sawtooth', 55, 110, 0.06, 0.25, k.out, 600);
-  tone(k, t, 1.6, 'sawtooth', 55.6, 111, 0.05, 0.25, k.out, 600);
-  for (let i = 0; i < 18; i++) noiseHit(k, t + 0.1 + Math.random() * 1.3, 0.05, 'highpass', 3500, 6000, 1.2, 0.07, 0.001, pan(k, rnd(-1, 1)));
+  const room = echo(k, 0.09, 0.4, 0.3);
+  boom(k, t, 0.36, 90, 22, 1.3);
+  tone(k, t, 0.5, 'square', 1800, 90, 0.05, 0.002, room, 3000);
+  tone(k, t, 2.0, 'sawtooth', 55, 110, 0.07, 0.25, room, 650);
+  tone(k, t, 2.0, 'sawtooth', 55.6, 111, 0.06, 0.25, room, 650);
+  tone(k, t + 0.1, 1.8, 'sine', 880, 1760, 0.02, 0.4, room);
+  for (let i = 0; i < 28; i++) noiseHit(k, t + 0.08 + Math.random() * 1.7, rnd(0.03, 0.07), 'highpass', 3500, 6500, 1.2, rnd(0.05, 0.1), 0.001, pan(k, rnd(-1, 1)));
 }
 
+/** Party Cannon: a cannon pop, a party-horn squeal and a long rustle of confetti. */
 function confetti(k: Kit): void {
   const t = k.t0;
-  boom(k, t, 0.22, 160, 40, 0.4);
-  noiseHit(k, t, 0.12, 'bandpass', 1800, 900, 1, 0.3, 0.001);
-  tone(k, t + 0.1, 0.5, 'square', 600, 1300, 0.025, 0.02, k.out, 2000);
-  noiseHit(k, t + 0.15, 1.8, 'highpass', 6000, 3000, 0.4, 0.06, 0.1);
+  boom(k, t, 0.32, 170, 40, 0.5);
+  noiseHit(k, t, 0.15, 'bandpass', 1800, 700, 1, 0.38, 0.001);
+  tone(k, t + 0.12, 0.6, 'square', 520, 1250, 0.03, 0.02, pan(k, -0.4), 2200);
+  tone(k, t + 0.2, 0.6, 'square', 640, 1500, 0.025, 0.02, pan(k, 0.4), 2200);
+  noiseHit(k, t + 0.15, 2.6, 'highpass', 6500, 2800, 0.4, 0.08, 0.15);
+  for (let i = 0; i < 22; i++) noiseHit(k, t + 0.3 + Math.random() * 2, 0.06, 'bandpass', rnd(3000, 7000), rnd(2000, 4000), 3, 0.03, 0.002, pan(k, rnd(-1, 1)));
 }
 
+/** Thunderclap: a blinding crack, a huge boom and thunder rolling round the stadium. */
 function lightning(k: Kit): void {
   const t = k.t0;
-  noiseHit(k, t, 0.18, 'highpass', 4000, 1200, 0.6, 0.4, 0.001);
-  boom(k, t + 0.02, 0.3, 90, 22, 1.2);
-  noiseHit(k, t + 0.1, 2.6, 'lowpass', 400, 60, 0.5, 0.28, 0.12);
-  noiseHit(k, t + 0.6, 0.12, 'highpass', 3500, 1500, 0.6, 0.18, 0.001, pan(k, 0.6));
+  const room = echo(k, 0.21, 0.4, 0.35);
+  noiseHit(k, t, 0.2, 'highpass', 4500, 1100, 0.6, 0.5, 0.001);
+  boom(k, t + 0.02, 0.4, 90, 20, 1.5);
+  noiseHit(k, t + 0.1, 3.4, 'lowpass', 420, 50, 0.5, 0.32, 0.12, room);
+  noiseHit(k, t + 0.6, 0.14, 'highpass', 3500, 1500, 0.6, 0.22, 0.001, pan(k, 0.7));
+  noiseHit(k, t + 1.1, 0.12, 'highpass', 3800, 1500, 0.6, 0.18, 0.001, pan(k, -0.7));
+  boom(k, t + 1.12, 0.18, 80, 24, 1.0);
 }
 
+/** Shape Storm: a plasma blast and a flurry of chirping, bleeping shapes flying past. */
 function shapes(k: Kit): void {
   const t = k.t0;
-  boom(k, t, 0.3, 140, 30, 0.9);
-  for (let i = 0; i < 10; i++) {
-    const at = t + 0.05 + i * 0.08;
-    tone(k, at, 0.22, i % 2 ? 'square' : 'triangle', rnd(900, 1800), rnd(120, 300), 0.04, 0.003, pan(k, rnd(-1, 1)), 3000);
+  const room = echo(k, 0.12, 0.35, 0.3);
+  boom(k, t, 0.36, 140, 28, 1.0);
+  tone(k, t, 0.7, 'sawtooth', 2400, 120, 0.06, 0.002, room, 4000);
+  for (let i = 0; i < 18; i++) {
+    const at = t + 0.05 + i * 0.07;
+    tone(k, at, 0.22, i % 3 === 0 ? 'square' : i % 3 === 1 ? 'triangle' : 'sawtooth', rnd(900, 2000), rnd(120, 320), 0.04, 0.003, pan(k, rnd(-1, 1)), 3200);
   }
 }
 
+/** Singularity: everything is sucked in with a rising roar, a moment of silence, then it pops. */
 function implode(k: Kit): void {
   const t = k.t0;
-  noiseHit(k, t, 0.55, 'lowpass', 200, 4500, 1.2, 0.2, 0.5);
-  tone(k, t, 0.55, 'sine', 60, 400, 0.08, 0.5);
-  boom(k, t + 0.56, 0.36, 130, 22, 1.1);
+  const room = echo(k, 0.15, 0.4, 0.35);
+  noiseHit(k, t, 0.6, 'lowpass', 180, 5000, 1.2, 0.24, 0.55);
+  tone(k, t, 0.6, 'sine', 50, 420, 0.1, 0.55);
+  tone(k, t, 0.6, 'sawtooth', 30, 240, 0.04, 0.55, k.out, 900);
+  boom(k, t + 0.66, 0.42, 140, 20, 1.4);
+  noiseHit(k, t + 0.66, 1.4, 'lowpass', 2400, 90, 0.7, 0.2, 0.002, room);
+  tone(k, t + 0.66, 1.4, 'sine', 1200, 300, 0.03, 0.003, room);
 }
 
 // ------------------------------------------------------------------------------------------------

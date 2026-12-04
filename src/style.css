@@ -2847,7 +2847,8 @@ kbd {
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-.hs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.hs-head .hs-refresh { margin-left: auto; padding: 4px 10px; font-size: 12px; }
 .hs-title { font: 700 14px var(--font-display); letter-spacing: 0.04em; text-transform: uppercase; }
 .hs-note { font-size: 11px; line-height: 1.4; color: var(--text-secondary); }
 .hs-note.warn { color: #fcd34d; }
@@ -2928,3 +2929,67 @@ kbd {
 .gfx-row .seg-btn {
   padding: 6px 4px;
 }
+
+/* ==========================================================================
+   TOP BAR: dropdown menu, Online, account
+   ========================================================================== */
+.hud-menu { position: relative; }
+.hud-menu-btn { gap: 8px; }
+.hud-menu-burger { display: inline-flex; flex-direction: column; gap: 2.5px; width: 12px; }
+.hud-menu-burger i { display: block; height: 1.5px; border-radius: 1px; background: currentColor; }
+.hud-menu-caret { font-size: 10px; opacity: 0.8; transition: transform 0.15s ease; }
+.hud-menu-btn[aria-expanded='true'] .hud-menu-caret { transform: rotate(180deg); }
+.hud-menu-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 210px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  animation: hud-menu-in 0.12s ease-out;
+}
+@keyframes hud-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .hud-menu-list { animation: none; } .hud-menu-caret { transition: none; } }
+.hud-menu-list .hud-fp-group { display: flex; flex-direction: column; gap: 2px; }
+.hud-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 10px;
+  font: 500 13px var(--font-sans);
+  color: var(--text-primary);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.hud-menu-item:hover,
+.hud-menu-item:focus-visible { background: rgba(56, 189, 248, 0.16); outline: none; }
+.hud-menu-item kbd { color: var(--text-secondary); }
+.hud-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.hud-account-btn { gap: 7px; padding-left: 5px; max-width: 220px; }
+.hud-account-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font: 700 11px var(--font-display);
+  color: var(--text-secondary);
+  background: rgba(148, 163, 184, 0.18);
+}
+.hud-account-btn.signed-in .hud-account-avatar { color: #04121f; background: var(--blue); }
+.hud-account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
