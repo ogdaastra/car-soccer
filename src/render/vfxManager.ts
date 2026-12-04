@@ -11,6 +11,7 @@ import { TidalSplash } from './goalfx/tidalSplash';
 import { TwinDragons } from './goalfx/twinDragons';
 import { ReapersHarvest } from './goalfx/reapersHarvest';
 import { ButterflyBloom } from './goalfx/butterflyBloom';
+import { GroundZero } from './goalfx/groundZero';
 import { ImpactFx, BallTrail } from './impactFx';
 import { BoostFx } from './boostFx';
 
@@ -906,6 +907,9 @@ export class VFXManager {
         break;
       case 'butterflies':
         fx = new ButterflyBloom(this.goalAdd, this.goalAlpha, cloud);
+        break;
+      case 'groundzero':
+        fx = new GroundZero(this.goalAdd, this.goalAlpha, cloud);
         break;
       default:
         break;

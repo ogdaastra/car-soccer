@@ -2276,6 +2276,11 @@ async function bootstrap(): Promise<void> {
       replayWasPlaying = replayManager.isPlaying;
       vfxManager.clearGoalEffects();
       fxLight.intensity = 0;
+      // the goal horn plays from the very first frame of the goal replay (and only there)
+      if (replayManager.isPlaying && replayManager.kind === 'goal_instant' && labState.soundEnabled) {
+        const repLoadout = scorerLoadout();
+        playHorn(repLoadout.goalHorn, repLoadout === loadout);
+      }
     }
 
     if (replayManager.isPlaying) {
@@ -2288,8 +2293,6 @@ async function bootstrap(): Promise<void> {
         const repKind = GOAL_EXPLOSIONS[repLoadout.goalExplosion]?.kind ?? 'classic';
         vfxManager.triggerGoalExplosion(repSt, repKind);
         sound.playGoalExplosion(repKind);
-        // the goal horn only ever plays here, as the ball crosses the line in the replay
-        if (labState.soundEnabled) playHorn(repLoadout.goalHorn, repLoadout === loadout);
       }
 
       const focusSlot = replayManager.activeMeta?.focusSlot ?? (repSt.cars[0]?.slot ?? 0);
@@ -2569,7 +2572,7 @@ async function bootstrap(): Promise<void> {
 
   // build and compile the stadium goal explosions in the background so the first goal doesn't hitch
   window.setTimeout(() => {
-    (['splash', 'dragons', 'reaper', 'butterflies'] as const).forEach((k, i) =>
+    (['splash', 'dragons', 'reaper', 'butterflies', 'groundzero'] as const).forEach((k, i) =>
       window.setTimeout(() => vfxManager.prepareGoalExplosion(k, renderer, camera), i * 600)
     );
   }, 3500);
