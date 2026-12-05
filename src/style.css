@@ -3386,3 +3386,75 @@ kbd {
   .room-format-row { flex-direction: column; align-items: stretch; gap: 6px; }
   .room-format-row .seg-group { width: 100% !important; }
 }
+
+/* Ground Zero: a blinding white flash that holds, then slowly lets the picture back in */
+.gz-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 45%, #fff 0%, #fff 55%, #fffbe8 100%);
+  animation: gz-flash 4.2s cubic-bezier(0.3, 0, 0.2, 1) forwards;
+}
+@keyframes gz-flash {
+  0% { opacity: 0; }
+  3% { opacity: 1; }
+  30% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gz-flash { animation-duration: 2.4s; }
+}
+
+/* Report a bug */
+.bug-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(4, 8, 16, 0.62);
+  backdrop-filter: blur(4px);
+}
+.bug-backdrop.hidden { display: none; }
+.bug-dialog {
+  width: min(480px, 100%);
+  padding: 22px 22px 18px;
+  border-radius: 14px;
+  background: var(--nk-panel, #111827);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  color: var(--nk-text, #e5e7eb);
+}
+.bug-dialog h2 { margin: 0 0 6px; font-size: 20px; }
+.bug-lede { margin: 0 0 14px; font-size: 14px; line-height: 1.5; opacity: 0.85; }
+.bug-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 120px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(0, 0, 0, 0.28);
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.bug-text:focus-visible { outline: 2px solid var(--nk-accent, #38bdf8); outline-offset: 1px; }
+.bug-meta { margin: 8px 0 0; font-size: 12px; opacity: 0.6; }
+.bug-status { min-height: 1.2em; margin: 8px 0 0; font-size: 13px; }
+.bug-status.is-error { color: #fca5a5; }
+.bug-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.adm-bugs-bar { display: flex; justify-content: flex-end; padding: 10px 14px 0; }
+.adm-bug-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+.adm-bug-agent { font-size: 11px; opacity: 0.6; overflow-wrap: anywhere; }
+.adm-bug-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.adm-bug.is-resolved .adm-bug-text { opacity: 0.6; }
+.adm-btn.is-danger { color: #fca5a5; }
+@media (max-width: 560px) {
+  .adm-bug { flex-wrap: wrap; }
+  .adm-bug-actions { flex-direction: row; width: 100%; justify-content: flex-end; }
+}

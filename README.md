@@ -91,3 +91,9 @@ npm run build:wasm
 ## Licenses
 
 See [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for MIT / zlib notices for RocketSim, RocketGPU, Bullet Physics 3.24, and Three.js.
+
+## Bug reports
+
+The menu has **Report a bug**. Reports go to `POST /api/bugs` (anyone, 5 per sender every 10 minutes) and are kept in `bugs.json` in the `STORAGE_URL` container (memory only without it). The admin reads, marks fixed and removes them under **Bug reports** in the admin panel (`/api/manage/bugs`).
+
+Goal horn uploads are open to every signed-in player who isn't banned; an admin can still turn them off for one player.

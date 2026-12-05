@@ -24,6 +24,7 @@ export interface HudCallbacks {
   onToggleTheme: () => void;
   onOpenReplayTheater: () => void;
   onOpenPhotoMode: () => void;
+  onReportBug: () => void;
   onToggleDrawer: () => void;
   onOpenOnline: () => void;
   onOpenGarage: () => void;
@@ -256,6 +257,7 @@ export class HudController {
                 <button class="hud-menu-item" role="menuitem" id="btn-fp-photo" type="button">Photo mode <kbd>O</kbd></button>
               </span>
               <button class="hud-menu-item" role="menuitem" id="btn-fp-theme" type="button" title="Stadium atmosphere (click to cycle)">Stadium: Day</button>
+              <button class="hud-menu-item" role="menuitem" id="btn-fp-bug" type="button">Report a bug</button>
             </div>
           </div>
           <button class="hud-chip hud-chip-online" id="btn-fp-online" type="button" title="Play online with friends or quick match">Online</button>
@@ -438,6 +440,7 @@ export class HudController {
     this.root.querySelector('#btn-fp-debug')!.addEventListener('click', () => cb.onToggleDebug());
     this.replayBtnEl.addEventListener('click', () => cb.onOpenReplayTheater());
     this.root.querySelector('#btn-fp-photo')!.addEventListener('click', () => cb.onOpenPhotoMode());
+    this.root.querySelector('#btn-fp-bug')!.addEventListener('click', () => cb.onReportBug());
     this.themeBtnEl.addEventListener('click', () => cb.onToggleTheme());
     this.onlineBtnEl.addEventListener('click', () => cb.onOpenOnline());
     this.root.querySelector('#btn-fp-garage')!.addEventListener('click', () => cb.onOpenGarage());

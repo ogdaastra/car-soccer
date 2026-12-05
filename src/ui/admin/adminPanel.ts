@@ -2,6 +2,7 @@ import { adminApi, AdminApi } from './adminApi';
 import { esc, icon } from './util';
 import { UsersSection } from './usersSection';
 import { AuditSection } from './auditSection';
+import { BugsSection } from './bugsSection';
 
 /**
  * Admin panel shell.
@@ -44,6 +45,13 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     mount: (el, ctx) => new UsersSection(el, ctx),
   },
   {
+    id: 'bugs',
+    label: 'Bug reports',
+    icon: 'flag',
+    description: 'What players sent with Report a bug, newest first.',
+    mount: (el, ctx) => new BugsSection(el, ctx),
+  },
+  {
     id: 'audit',
     label: 'Audit log',
     icon: 'audit',
@@ -53,7 +61,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
   { id: 'rooms', label: 'Live rooms', icon: 'rooms', description: '', soon: true },
   { id: 'horns', label: 'Horn gallery', icon: 'horns', description: '', soon: true },
   { id: 'announce', label: 'Announcements', icon: 'megaphone', description: '', soon: true },
-  { id: 'reports', label: 'Reports', icon: 'flag', description: '', soon: true },
+
 ];
 
 export interface AdminPanelCallbacks {

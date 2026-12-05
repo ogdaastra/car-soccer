@@ -2106,7 +2106,7 @@ export class CarRenderer {
     }
 
     // Hide local car cleanly while demolished (3.0 s RL respawn)
-    if (state.isDemoed) {
+    if (state.isDemoed || this.forceDemoed) {
       this.group.visible = false;
       this.contactShadow.visible = false;
       this.boostFlameL.visible = false;
@@ -2138,8 +2138,11 @@ export class CarRenderer {
     }
   }
 
+  /** Ground Zero: blown up by the blast until the next kickoff (render only, the sim is untouched). */
+  public forceDemoed = false;
+
   public updateFromMultiCar(car: MultiCarState, dt: number): void {
-    if (!this.isVisibleFlag || car.isDemoed) {
+    if (!this.isVisibleFlag || car.isDemoed || this.forceDemoed) {
       this.group.visible = false;
       this.contactShadow.visible = false;
       this.boostFlameL.visible = false;

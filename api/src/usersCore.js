@@ -154,12 +154,10 @@ function hasBeta(u) {
   return s === 'granted' || s === 'early' || s === 'device';
 }
 
-/** Horn uploads: a beta reward by default; admins can grant or take it away. Never while banned. */
+/** Horn uploads: open to every signed-in player; admins can take it away. Never while banned. */
 function canUploadHorns(u, now = Date.now()) {
   if (!u || banActive(u, now)) return false;
-  if (u.horns === 'granted') return true;
-  if (u.horns === 'revoked') return false;
-  return hasBeta(u);
+  return u.horns !== 'revoked';
 }
 
 function adminView(u, now = Date.now()) {
@@ -729,7 +727,7 @@ async function hornUploadAccess(principalHeader) {
   }
   if (!u) return { ok: false, status: 403, error: 'Reload the game, then try again.' };
   if (banActive(u)) return { ok: false, status: 403, error: banMessage({ reason: u.ban.reason, until: u.ban.until }) };
-  if (!canUploadHorns(u)) return { ok: false, status: 403, error: 'Uploading horns is a beta reward.' };
+  if (!canUploadHorns(u)) return { ok: false, status: 403, error: 'An admin has turned off horn uploads for your account.' };
   return { ok: true };
 }
 

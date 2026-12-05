@@ -152,7 +152,7 @@ export class HornStudio {
             acct.signedIn && acct.canUpload
               ? `<button class="hud-chip hs-save" type="button" ${this.busy ? 'disabled' : ''}>Save to my account</button>`
               : acct.signedIn
-                ? `<button class="hud-chip hs-save" type="button" disabled title="Uploading horns is a beta reward">Uploading needs beta</button>`
+                ? `<button class="hud-chip hs-save" type="button" disabled title="An admin turned off horn uploads for your account">Uploads turned off</button>`
               : `<button class="hud-chip hs-signin" type="button">${acct.available ? 'Sign in to save &amp; share' : 'Sharing needs the Azure site'}</button>`
           }
           <button class="hud-chip hs-local" type="button" ${this.busy ? 'disabled' : ''}>Use on this device only</button>

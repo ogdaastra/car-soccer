@@ -13,6 +13,8 @@ export class SoundEngine {
 
   private ensureCtx(): AudioContext | null {
     if (!this.enabled) return null;
+    // Ground Zero: every other sound is cut while the ears ring
+    if (this.deafened) return null;
     if (!this.ctx && typeof AudioContext !== 'undefined') {
       this.ctx = new AudioContext();
     }
@@ -745,6 +747,55 @@ export class SoundEngine {
   }
 
   private fxBus: GainNode | null = null;
+  private deafened = false;
+  private deafenTimer = 0;
+
+  /**
+   * Ground Zero: cut every sound in the game and play only a loud ringing, like your ears after a
+   * blast. The game's own audio context is suspended (so engines, crowd and music all stop) and the
+   * ringing plays from a separate one; after `sec` seconds the game's audio comes back.
+   */
+  deafen(sec = 5.5): void {
+    if (!this.enabled || typeof AudioContext === 'undefined') return;
+    this.deafened = true;
+    window.clearTimeout(this.deafenTimer);
+    this.ctx?.suspend().catch(() => {});
+    const rc = new AudioContext();
+    const now = rc.currentTime;
+    const out = rc.createGain();
+    out.gain.setValueAtTime(0.0001, now);
+    out.gain.exponentialRampToValueAtTime(0.5, now + 0.04);
+    out.gain.setValueAtTime(0.5, now + 1.2);
+    out.gain.exponentialRampToValueAtTime(0.12, now + sec * 0.75);
+    out.gain.exponentialRampToValueAtTime(0.0001, now + sec);
+    out.connect(rc.destination);
+    // two close high tones beat against each other, plus a quieter one an octave down
+    const tones: [number, number][] = [[6150, 0.55], [6190, 0.4], [3080, 0.12], [8400, 0.08]];
+    for (const [f, v] of tones) {
+      const o = rc.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f, now);
+      o.frequency.linearRampToValueAtTime(f * 0.985, now + sec);
+      const g = rc.createGain();
+      g.gain.value = v;
+      o.connect(g).connect(out);
+      o.start(now);
+      o.stop(now + sec + 0.1);
+    }
+    // a slow wobble so it feels like it's inside your head
+    const lfo = rc.createOscillator();
+    const lg = rc.createGain();
+    lfo.frequency.value = 0.7;
+    lg.gain.value = 0.12;
+    lfo.connect(lg).connect(out.gain);
+    lfo.start(now);
+    lfo.stop(now + sec + 0.1);
+    this.deafenTimer = window.setTimeout(() => {
+      this.deafened = false;
+      rc.close().catch(() => {});
+      if (this.enabled) this.ctx?.resume().catch(() => {});
+    }, sec * 1000 + 150);
+  }
 
   /**
    * The goal-explosion sound for `kind`. A new one fades out whatever explosion sound is still
