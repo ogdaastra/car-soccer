@@ -79,6 +79,16 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+export interface BugReport {
+  id: string;
+  at: number;
+  text: string;
+  name: string;
+  signedIn: boolean;
+  status: 'open' | 'resolved';
+  context: { mode: string; map: string; online: boolean; screen: string; agent: string; quality: string };
+}
+
 export const adminApi = {
   listUsers: () => call<UserList>('/api/manage/users'),
   updateUser: (a: UserAction) =>
@@ -86,6 +96,13 @@ export const adminApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(a),
+    }),
+  bugs: () => call<{ reports: BugReport[]; durable: boolean }>('/api/manage/bugs'),
+  bugAction: (id: string, action: 'resolve' | 'reopen' | 'remove') =>
+    call<{ reports: BugReport[]; durable: boolean }>('/api/manage/bugs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, action }),
     }),
   audit: () => call<{ entries: AuditEntry[]; store: { durable: boolean; kind: string } }>('/api/manage/audit'),
 };

@@ -15,7 +15,7 @@
  *   under horns/index.json and horns/clips/<id>.mp3, and the GitHub sync has nothing to do.
  *
  * Only MP3 is accepted, at most 256 KB (about 16 s at 128 kbps; clips are capped at 8.5 s anyway).
- * Uploading needs beta or admin-granted access (checked in functions/horns.js).
+ * Any signed-in player can upload unless an admin revoked it (checked in functions/horns.js).
  */
 
 const MAX_BYTES = 256 * 1024;

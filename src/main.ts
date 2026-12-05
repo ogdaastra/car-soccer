@@ -23,6 +23,7 @@ import { VFXManager } from './render/vfxManager';
 import { CameraController, CameraSettings } from './render/cameraController';
 import { FreeCam } from './render/freeCam';
 import { PhotoModeBar } from './ui/photoMode';
+import { BugReportDialog } from './ui/bugReport';
 import { HudController } from './ui/hud';
 import { SettingsDrawer, LabState } from './ui/settingsDrawer';
 import { OnlineModal } from './ui/onlineModal';
@@ -300,6 +301,7 @@ async function bootstrap(): Promise<void> {
   let training: TrainingController | null = null;
   let accountPanel: AccountPanel | null = null;
   let adminPanel: AdminPanel | null = null;
+  let bugReport: BugReportDialog | null = null;
   let banNotice: BanNotice | null = null;
   let accountBan: PlayerBan | null = null;
   let isAdminUser = false;
@@ -914,6 +916,7 @@ async function bootstrap(): Promise<void> {
       !!accountPanel?.isOpen ||
       !!cratesPanel?.isOpen ||
       !!adminPanel?.isOpen ||
+      !!bugReport?.isOpen ||
       !!banNotice?.isOpen ||
       botPause.isPaused() ||
       photoMode ||
@@ -1249,6 +1252,7 @@ async function bootstrap(): Promise<void> {
     },
     onOpenReplayTheater: openReplayTheater,
     onOpenPhotoMode: () => setPhotoMode(true),
+    onReportBug: () => bugReport?.setOpen(true),
     onToggleDrawer: toggleDrawer,
     onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
     onOpenGarage: () => garage?.toggle(),
@@ -1516,6 +1520,38 @@ async function bootstrap(): Promise<void> {
     onSignIn: () => accountPanel?.setOpen(true),
     displayName: () => onlineModal.playerName || 'Player',
   });
+  /**
+   * Ground Zero: a blinding white flash, a crack of the blast, then nothing but ringing ears while
+   * every car on the pitch is blown up. Each client plays this from the same goal event, so online
+   * everyone sees every car go; cars come back at the kickoff as usual.
+   */
+  let groundZeroDemoed = false;
+  const groundZeroBlast = (force = false) => {
+    const flash = document.createElement('div');
+    flash.className = 'gz-flash';
+    document.body.appendChild(flash);
+    window.setTimeout(() => flash.remove(), 4200);
+    window.setTimeout(() => sound.deafen(5.5), 140);
+    input.pattern([[0, 1, 1, 900]]);
+    window.setTimeout(() => {
+      if (!force && sim.state.goalScoredTeam === -1) return;
+      const st = sim.state;
+      const blow = (pos: [number, number, number], team: number) =>
+        vfxManager.triggerDemoExplosion(pos, (team === 1 ? 1 : 0) as 0 | 1);
+      if (st.carCount > 1) for (let i = 0; i < st.carCount; i++) blow(st.cars[i].posRL, st.cars[i].team);
+      else blow(st.carPosRL, 0);
+      groundZeroDemoed = true;
+      carRenderer.forceDemoed = true;
+      for (const r of remoteCarRenderers) r.forceDemoed = true;
+    }, 650);
+  };
+  const clearGroundZero = () => {
+    if (!groundZeroDemoed) return;
+    groundZeroDemoed = false;
+    carRenderer.forceDemoed = false;
+    for (const r of remoteCarRenderers) r.forceDemoed = false;
+  };
+
   const celebrateGoal = (snap: typeof sim.state) => {
     const l = scorerLoadout();
     const kind = GOAL_EXPLOSIONS[l.goalExplosion]?.kind ?? 'classic';
@@ -1523,6 +1559,7 @@ async function bootstrap(): Promise<void> {
     // the explosion's own sound only: the goal horn waits for the replay
     sound.playGoalExplosion(kind);
     sound.playCrowd('cheer', 1);
+    if (kind === 'groundzero') groundZeroBlast();
     // boom, then the crowd's rhythm
     input.pattern([[0, 1, 0.9, 420], [480, 0.45, 0.6, 150], [700, 0.55, 0.7, 150], [920, 0.8, 0.9, 320]]);
   };
@@ -1662,6 +1699,21 @@ async function bootstrap(): Promise<void> {
     onOpenCrates: () => cratesPanel?.setOpen(true),
   });
   adminPanel = new AdminPanel(document.body, { onOpenChange: () => syncControlsLock() });
+  bugReport = new BugReportDialog(document.body, {
+    onOpenChange: () => syncControlsLock(),
+    getName: () => onlineModal.playerName || 'Guest',
+    getContext: () => {
+      const room = online.roomState;
+      const inRoom = !!room && room.phase !== 'lobby';
+      return {
+        mode: inRoom ? `${room.gameMode ?? labState.gameMode} ${room.format ?? ''}`.trim() : training?.isActive ? 'training' : labState.gameMode,
+        map: labState.mapTheme,
+        online: inRoom && !online.isHost,
+        screen: `${window.innerWidth}x${window.innerHeight}`,
+        quality: String(labState.graphicsQuality),
+      };
+    },
+  });
 
   // ---------- Progression: XP from wins, levels, Nitro crates ----------
   cratesPanel = new CratesPanel(document.body, progress, {
@@ -1770,7 +1822,7 @@ async function bootstrap(): Promise<void> {
     accountBan = server?.banned ? server.ban ?? { reason: '', until: null } : null;
     const isAdmin = !!server?.isAdmin;
     isAdminUser = isAdmin;
-    hornUploadAllowed = !accountBan && (server?.registered ? server.canUploadHorns : hasBeta);
+    hornUploadAllowed = !accountBan && (server?.registered ? server.canUploadHorns : signedIn);
     accountPanel?.setStatus(status, hasBeta);
     accountPanel?.setRegistryInfo(isAdmin, accountBan);
     if (isAdmin && status.account) {
@@ -2003,6 +2055,10 @@ async function bootstrap(): Promise<void> {
   // Zero-overhead test & inspection hook (window.__rlLab)
   const rlLabHandle = {
     ready: true,
+    /** dev builds only: play the Ground Zero blast without scoring */
+    debugGroundZero: import.meta.env.DEV ? () => groundZeroBlast(true) : undefined,
+    debugClearGroundZero: import.meta.env.DEV ? () => clearGroundZero() : undefined,
+    debugAudio: import.meta.env.DEV ? () => ({ ctx: sound.getContext()?.state ?? 'none' }) : undefined,
     snapshot: () => ({
       tickCount: sim.state.tickCount,
       gameMode: sim.state.gameMode,
@@ -2562,6 +2618,7 @@ async function bootstrap(): Promise<void> {
       }
       if (st.goalScoredTeam === -1 && prevGoalTeam !== -1) {
         prevGoalTeam = -1;
+        clearGroundZero();
       }
       if (!isOnlineMatch && !training?.isActive && st.goalScoredTeam !== -1 && st.postGoalTicks >= 600) {
         if (
