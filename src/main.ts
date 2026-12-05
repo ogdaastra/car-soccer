@@ -47,10 +47,11 @@ import { TrainingController } from './training/trainingController';
 import { AccountPanel } from './ui/accountPanel';
 import { TabScoreboard } from './ui/tabScoreboard';
 import { PointPopups, PointEvent } from './ui/pointPopups';
-import { fetchAccount } from './account/account';
+import { fetchAccount, AccountStatus } from './account/account';
 import { BotPause } from './ui/botPause';
 import { hasDeviceGrant, resolveBeta } from './account/beta';
-import { syncAccount, PlayerBan } from './account/registry';
+import { syncAccount, setTagEnabled, PlayerBan } from './account/registry';
+import { PlayerTagId, resolvePlayerTags, writeLocalHiddenTags } from './account/tags';
 import { AdminPanel } from './ui/admin/adminPanel';
 import { ProgressService, WinResult } from './progress/progressService';
 import { CRATES, ITEM_RARITY, REWARDS, WinReport } from './progress/rules';
@@ -306,6 +307,12 @@ async function bootstrap(): Promise<void> {
   let accountBan: PlayerBan | null = null;
   let isAdminUser = false;
   let hasBeta = false;
+  let currentAccountStatus: AccountStatus = { available: false, account: null };
+  let registryConnected = false;
+  let localUnlockedTags: PlayerTagId[] = [];
+  let localActiveTags: PlayerTagId[] = [];
+  let localGalaxyName = false;
+  let lastSentMetaKey = '';
   let cratesPanel: CratesPanel | null = null;
   // Level, XP, crates and the garage items this player owns (guest: this device; signed in: server)
   const progress = new ProgressService();
@@ -1236,6 +1243,9 @@ async function bootstrap(): Promise<void> {
     steerSens: labState.input.steerSensitivity,
     aerialSens: labState.input.aerialSensitivity,
     cosmetics: encodeLoadout(loadout),
+    level: progress.progress.level,
+    tags: localActiveTags.length ? localActiveTags.slice() : undefined,
+    galaxyName: localGalaxyName || undefined,
   });
 
   hud = new HudController(hudRoot, {
@@ -1324,9 +1334,25 @@ async function bootstrap(): Promise<void> {
           myStatBaseline = now;
           // In rooms the body uses the team colour; your Garage paint becomes the trim (no-op unless changed)
           carRenderer.setLoadout(loadout, localTeam, true);
-          // Share our cosmetics with the room (host, guests & dedicated server all accept it)
+          // Share our cosmetics, level, tags & galaxy status with the room (loop-safe for older hosts)
           const code = encodeLoadout(loadout);
-          if (myP.cosmetics !== code) online.updateLocalProfile({ cosmetics: code });
+          const myLevel = progress.progress.level;
+          const desiredTags = localActiveTags.length ? localActiveTags.slice() : [];
+          const curTags = myP.tags ?? [];
+          const tagsDiffer = curTags.length !== desiredTags.length || curTags.some((t, i) => t !== desiredTags[i]);
+          const metaKey = JSON.stringify([state.roomCode, state.yourId, code, myLevel, desiredTags, localGalaxyName]);
+          if (
+            metaKey !== lastSentMetaKey &&
+            (myP.cosmetics !== code || myP.level !== myLevel || tagsDiffer || !!myP.galaxyName !== localGalaxyName)
+          ) {
+            lastSentMetaKey = metaKey;
+            online.updateLocalProfile({
+              cosmetics: code,
+              level: myLevel,
+              tags: desiredTags,
+              galaxyName: localGalaxyName,
+            });
+          }
         }
         if (state.phase === 'goal_replay' && prevMatchPhase !== 'goal_replay') {
           const ev = lastOnlineGoalEvent;
@@ -1393,6 +1419,7 @@ async function bootstrap(): Promise<void> {
       hud.pushChatMessage(msg);
     },
     onDisconnect: () => {
+      lastSentMetaKey = '';
       restoreOfflineFreePlay();
     },
   });
@@ -1693,14 +1720,111 @@ async function bootstrap(): Promise<void> {
   });
   window.setInterval(() => tabScoreboard.update(online.roomState, formatClock()), 250);
 
-  // ---------- Accounts (Azure Static Web Apps sign-in) + beta rewards ----------
+  // ---------- Accounts (Azure Static Web Apps sign-in) + beta rewards + scoreboard tags ----------
+  const syncLocalMetaToRoom = () => {
+    if (!online.isOnline) return;
+    lastSentMetaKey = '';
+    online.updateLocalProfile({
+      level: progress.progress.level,
+      tags: localActiveTags.slice(),
+      galaxyName: localGalaxyName,
+    });
+    tabScoreboard.update(online.roomState, formatClock());
+  };
+
+  let accountSyncPromise: Promise<void> | null = null;
+  const syncAccountAndTags = async (status: AccountStatus, isInitial: boolean): Promise<void> => {
+    currentAccountStatus = status;
+    // the player registry decides beta / bans / admin / tags when the API is there; null elsewhere
+    const server = status.account ? await syncAccount(hasDeviceGrant(status.account)) : null;
+    if (!isInitial && status.account && (!server || !server.registered)) {
+      // Transient failure during a background refresh: preserve the already-loaded account & tag state
+      return;
+    }
+    registryConnected = !!server?.registered;
+    hasBeta = resolveBeta(status.account, server) || (import.meta.env.DEV && localStorage.getItem('rl_dbg_beta') === '1');
+    progress.setBeta(hasBeta);
+    // signed in with the registry up: progress lives on the server; otherwise on this device
+    if (server?.registered && server.progress) progress.useServer(server.progress);
+    else if (isInitial) progress.useLocal();
+
+    const resolvedTags = resolvePlayerTags(status.account, server, hasBeta);
+    localUnlockedTags = resolvedTags.unlocked;
+    localActiveTags = resolvedTags.active;
+    localGalaxyName = resolvedTags.galaxyName;
+
+    accountBan = server?.banned ? server.ban ?? { reason: '', until: null } : null;
+    const isAdmin = !!server?.isAdmin;
+    isAdminUser = isAdmin;
+    accountAvailable = status.available;
+    signedIn = !!status.account;
+    hornUploadAllowed = !accountBan && (server?.registered ? server.canUploadHorns : signedIn);
+
+    accountPanel?.setStatus(status, hasBeta);
+    accountPanel?.setRegistryInfo(isAdmin, accountBan);
+    accountPanel?.setTagState(localUnlockedTags, localActiveTags, localGalaxyName, status.account?.name || onlineModal.playerName);
+    if (isAdmin && status.account) {
+      adminPanel?.setAdminName(status.account.name);
+      if (isInitial && window.location.hash === '#admin') adminPanel?.setOpen(true);
+    }
+    if (accountBan) {
+      // a banned player who got into an online room before the check finished is taken out of it
+      if (online.isOnline && !online.isBotMatch) online.disconnect();
+      if (onlineModal.isOpen) onlineModal.setOpen(false);
+      banNotice?.show(accountBan);
+    }
+    if (status.account) {
+      hud.setAccountLabel(status.account.name, hasBeta);
+      onlineModal.adoptAccountName(status.account.name);
+    } else {
+      hud.setAccountLabel('Sign in', false);
+    }
+    syncLocalMetaToRoom();
+  };
+
+  const refreshAccountFromServer = () => {
+    if (!currentAccountStatus.account || accountSyncPromise) return;
+    accountSyncPromise = syncAccountAndTags(currentAccountStatus, false).finally(() => {
+      accountSyncPromise = null;
+    });
+  };
+
   accountPanel = new AccountPanel(document.body, {
     onOpenChange: () => syncControlsLock(),
     onOpenGarage: () => garage?.setOpen(true),
     onOpenAdmin: () => adminPanel?.setOpen(true),
     onOpenCrates: () => cratesPanel?.setOpen(true),
+    onRefreshAccount: refreshAccountFromServer,
+    onToggleTag: (tag, enabled) => {
+      if (!localUnlockedTags.includes(tag)) return;
+      const activeSet = new Set(localActiveTags);
+      if (enabled) activeSet.add(tag);
+      else activeSet.delete(tag);
+      localActiveTags = localUnlockedTags.filter((t) => activeSet.has(t));
+      const storageId = currentAccountStatus.account?.userId ?? 'guest';
+      writeLocalHiddenTags(
+        storageId,
+        localUnlockedTags.filter((t) => !activeSet.has(t))
+      );
+      accountPanel?.setTagState(localUnlockedTags, localActiveTags, localGalaxyName, currentAccountStatus.account?.name || onlineModal.playerName);
+      syncLocalMetaToRoom();
+      if (registryConnected && currentAccountStatus.account) {
+        void setTagEnabled(tag, enabled).then((res) => {
+          if (!res) return;
+          localUnlockedTags = res.unlockedTags;
+          localActiveTags = res.activeTags;
+          accountPanel?.setTagState(localUnlockedTags, localActiveTags, localGalaxyName, currentAccountStatus.account?.name || onlineModal.playerName);
+          syncLocalMetaToRoom();
+        });
+      }
+    },
   });
-  adminPanel = new AdminPanel(document.body, { onOpenChange: () => syncControlsLock() });
+  adminPanel = new AdminPanel(document.body, {
+    onOpenChange: () => syncControlsLock(),
+    onUserUpdated: (userId) => {
+      if (currentAccountStatus.account?.userId === userId) refreshAccountFromServer();
+    },
+  });
   bugReport = new BugReportDialog(document.body, {
     onOpenChange: () => syncControlsLock(),
     getName: () => onlineModal.playerName || 'Guest',
@@ -1737,10 +1861,18 @@ async function bootstrap(): Promise<void> {
       if (rank >= 4) sound.playCrowd('cheer', rank >= 5 ? 1 : 0.5);
     },
   });
+  let lastSyncedLevel = -1;
   const onProgressChange = () => {
     const p = progress.progress;
     hud.setProgress(p.level, p.crates.length);
     accountPanel?.setProgress(p, progress.mode === 'server');
+    if (p.level !== lastSyncedLevel) {
+      lastSyncedLevel = p.level;
+      if (online.isOnline) {
+        lastSentMetaKey = '';
+        online.updateLocalProfile({ level: p.level });
+      }
+    }
     // an admin can take items away: anything no longer owned goes back to the starter
     const gated = progress.enforce(loadout);
     if (JSON.stringify(gated) !== JSON.stringify(loadout)) {
@@ -1814,37 +1946,7 @@ async function bootstrap(): Promise<void> {
   // Equipped beta items saved before the account check finishes
   const savedLoadout = loadLoadout();
   void fetchAccount().then(async (status) => {
-    // the player registry decides beta / bans / admin when the API is there; null elsewhere
-    const server = status.account ? await syncAccount(hasDeviceGrant(status.account)) : null;
-    hasBeta = resolveBeta(status.account, server) || (import.meta.env.DEV && localStorage.getItem('rl_dbg_beta') === '1');
-    progress.setBeta(hasBeta);
-    // signed in with the registry up: progress lives on the server; otherwise on this device
-    if (server?.registered && server.progress) progress.useServer(server.progress);
-    else progress.useLocal();
-    accountBan = server?.banned ? server.ban ?? { reason: '', until: null } : null;
-    const isAdmin = !!server?.isAdmin;
-    isAdminUser = isAdmin;
-    hornUploadAllowed = !accountBan && (server?.registered ? server.canUploadHorns : signedIn);
-    accountPanel?.setStatus(status, hasBeta);
-    accountPanel?.setRegistryInfo(isAdmin, accountBan);
-    if (isAdmin && status.account) {
-      adminPanel?.setAdminName(status.account.name);
-      if (window.location.hash === '#admin') adminPanel?.setOpen(true);
-    }
-    if (accountBan) {
-      // a banned player who got into an online room before the check finished is taken out of it
-      if (online.isOnline && !online.isBotMatch) online.disconnect();
-      if (onlineModal.isOpen) onlineModal.setOpen(false);
-      banNotice?.show(accountBan);
-    }
-    accountAvailable = status.available;
-    signedIn = !!status.account;
-    if (status.account) {
-      hud.setAccountLabel(status.account.name, hasBeta);
-      onlineModal.adoptAccountName(status.account.name);
-    } else {
-      hud.setAccountLabel('Sign in', false);
-    }
+    await syncAccountAndTags(status, true);
     // Restore the items the player had equipped, if they own them
     const restored = progress.enforce(savedLoadout);
     if (JSON.stringify(restored) !== JSON.stringify(loadout)) {

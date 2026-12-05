@@ -30,6 +30,7 @@ import {
   HostAdminCommand,
 } from './protocol';
 import { SnapshotInterpolator } from './snapshotInterpolator';
+import type { PlayerTagId } from '../account/tags';
 
 export type OnlineMode = 'offline' | 'p2p_host' | 'p2p_guest' | 'ws_client';
 export type AzureConnectionPref = 'auto' | 'relay';
@@ -42,6 +43,9 @@ export interface LocalPlayerProfile {
   steerSens: number;
   aerialSens: number;
   cosmetics?: string;
+  level?: number;
+  tags?: PlayerTagId[];
+  galaxyName?: boolean;
 }
 
 export interface BackendCapabilities {
@@ -509,7 +513,13 @@ export class OnlineManager {
       profile.dodgeDeadzone,
       profile.steerSens,
       profile.aerialSens,
-      true
+      true,
+      {
+        cosmetics: profile.cosmetics,
+        level: profile.level,
+        tags: profile.tags,
+        galaxyName: profile.galaxyName,
+      }
     );
     this.hostEngine = engine;
     if (this.localMap) engine.setMap(this.localMap.theme, this.localMap.tod);
@@ -1197,7 +1207,13 @@ export class OnlineManager {
           msg.dodgeDeadzone,
           msg.steerSens,
           msg.aerialSens,
-          false
+          false,
+          {
+            cosmetics: msg.cosmetics,
+            level: msg.level,
+            tags: msg.tags,
+            galaxyName: msg.galaxyName,
+          }
         );
         if (!added) {
           this.sendToAzureGuest(
@@ -1381,6 +1397,10 @@ export class OnlineManager {
           dodgeDeadzone: this.azureGuestProfile.dodgeDeadzone,
           steerSens: this.azureGuestProfile.steerSens,
           aerialSens: this.azureGuestProfile.aerialSens,
+          cosmetics: this.azureGuestProfile.cosmetics,
+          level: this.azureGuestProfile.level,
+          tags: this.azureGuestProfile.tags,
+          galaxyName: this.azureGuestProfile.galaxyName,
         };
         ctrl.send(JSON.stringify(hello));
       }
@@ -1498,6 +1518,10 @@ export class OnlineManager {
         dodgeDeadzone: this.azureGuestProfile.dodgeDeadzone,
         steerSens: this.azureGuestProfile.steerSens,
         aerialSens: this.azureGuestProfile.aerialSens,
+        cosmetics: this.azureGuestProfile.cosmetics,
+        level: this.azureGuestProfile.level,
+        tags: this.azureGuestProfile.tags,
+        galaxyName: this.azureGuestProfile.galaxyName,
       };
       this.enqueueAzureGuestCtrl(JSON.stringify(hello), 'hello');
     }
@@ -1818,11 +1842,16 @@ export class OnlineManager {
         profile.dodgeDeadzone,
         profile.steerSens,
         profile.aerialSens,
-        true
+        true,
+        {
+          cosmetics: profile.cosmetics,
+          level: profile.level,
+          tags: profile.tags,
+          galaxyName: profile.galaxyName,
+        }
       );
       this.hostEngine = engine;
       if (this.localMap) engine.setMap(this.localMap.theme, this.localMap.tod);
-    if (this.localMap) engine.setMap(this.localMap.theme, this.localMap.tod);
       this.broadcastP2PRoomState();
       this.setStatus(`P2P Room ${code} Ready (Share invite link!)`);
     });
@@ -1942,6 +1971,10 @@ export class OnlineManager {
           dodgeDeadzone: profile.dodgeDeadzone,
           steerSens: profile.steerSens,
           aerialSens: profile.aerialSens,
+          cosmetics: profile.cosmetics,
+          level: profile.level,
+          tags: profile.tags,
+          galaxyName: profile.galaxyName,
         };
         ctrl.send(JSON.stringify(hello));
         this.startPingLoop();
@@ -2005,7 +2038,13 @@ export class OnlineManager {
         msg.dodgeDeadzone,
         msg.steerSens,
         msg.aerialSens,
-        false
+        false,
+        {
+          cosmetics: msg.cosmetics,
+          level: msg.level,
+          tags: msg.tags,
+          galaxyName: msg.galaxyName,
+        }
       );
       if (!added) {
         conn.send(JSON.stringify({ type: 'error', message: 'Room is full!' } satisfies ServerControlMsg));
@@ -2195,6 +2234,10 @@ export class OnlineManager {
       dodgeDeadzone: profile.dodgeDeadzone,
       steerSens: profile.steerSens,
       aerialSens: profile.aerialSens,
+      cosmetics: profile.cosmetics,
+      level: profile.level,
+      tags: profile.tags,
+      galaxyName: profile.galaxyName,
     }));
   }
 
@@ -2213,6 +2256,10 @@ export class OnlineManager {
       dodgeDeadzone: profile.dodgeDeadzone,
       steerSens: profile.steerSens,
       aerialSens: profile.aerialSens,
+      cosmetics: profile.cosmetics,
+      level: profile.level,
+      tags: profile.tags,
+      galaxyName: profile.galaxyName,
     }));
   }
 
@@ -2226,6 +2273,10 @@ export class OnlineManager {
       dodgeDeadzone: profile.dodgeDeadzone,
       steerSens: profile.steerSens,
       aerialSens: profile.aerialSens,
+      cosmetics: profile.cosmetics,
+      level: profile.level,
+      tags: profile.tags,
+      galaxyName: profile.galaxyName,
     }));
   }
 
@@ -2381,9 +2432,22 @@ export class OnlineManager {
     });
     engine.setFormat(format);
     engine.setGameMode(gameMode);
-    engine.addPlayer(localId, sanitizePlayerName(profile.name), profile.bodyIndex, profile.paintIndex,
-      profile.dodgeDeadzone, profile.steerSens, profile.aerialSens, true);
-    if (loadoutCode) engine.updatePlayerProfile(localId, { cosmetics: loadoutCode });
+    engine.addPlayer(
+      localId,
+      sanitizePlayerName(profile.name),
+      profile.bodyIndex,
+      profile.paintIndex,
+      profile.dodgeDeadzone,
+      profile.steerSens,
+      profile.aerialSens,
+      true,
+      {
+        cosmetics: loadoutCode ?? profile.cosmetics,
+        level: profile.level,
+        tags: profile.tags,
+        galaxyName: profile.galaxyName,
+      }
+    );
     const perTeam = FORMAT_MAX_PER_TEAM[format] ?? 1;
     const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
     // RuofanGPT boss: joins first so it is the first bot on the other team (bots fill the shorter team)

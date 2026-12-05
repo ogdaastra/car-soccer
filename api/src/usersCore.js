@@ -76,9 +76,38 @@ function parsePrincipal(headerValue) {
   }
 }
 
+const TAG_IDS = ['dev', 'beta', 'contributor'];
+
 function isAdmin(p) {
   // exact GitHub username only (SWA reports it as userDetails); roles and settings are ignored
   return !!p && p.provider === ADMIN_PROVIDER && p.details === ADMIN_LOGIN;
+}
+
+/** Only the GitHub `ogdaastra` account gets the rippling galaxy scoreboard name. */
+function isGalaxyAccount(p) {
+  return isAdmin(p);
+}
+
+function userHasGalaxyName(u) {
+  return !!u && u.provider === ADMIN_PROVIDER && String(u.name || '').toLowerCase() === ADMIN_LOGIN;
+}
+
+function sanitizeTags(raw) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  return {
+    dev: !!t.dev,
+    contributor: !!t.contributor,
+    beta: t.beta === 'granted' || t.beta === 'revoked' ? t.beta : 'auto',
+  };
+}
+
+function sanitizeHiddenTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  const set = new Set();
+  for (const x of raw) {
+    if (TAG_IDS.includes(x)) set.add(x);
+  }
+  return TAG_IDS.filter((id) => set.has(id));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -105,6 +134,8 @@ function sanitizeDb(v) {
         deviceBeta: Number(u.deviceBeta) || 0,
         beta: u.beta === 'granted' || u.beta === 'revoked' ? u.beta : 'auto',
         horns: u.horns === 'granted' || u.horns === 'revoked' ? u.horns : 'auto',
+        tags: sanitizeTags(u.tags),
+        hiddenTags: sanitizeHiddenTags(u.hiddenTags),
         ban:
           u.ban && typeof u.ban === 'object'
             ? {
@@ -154,6 +185,29 @@ function hasBeta(u) {
   return s === 'granted' || s === 'early' || s === 'device';
 }
 
+/** Scoreboard name tags: DEV and CONTRIBUTOR are admin-granted only; BETA follows beta status unless overridden. */
+function hasTag(u, tag) {
+  if (!u) return false;
+  const t = sanitizeTags(u.tags);
+  if (tag === 'dev') return t.dev;
+  if (tag === 'contributor') return t.contributor;
+  if (tag === 'beta') {
+    if (t.beta === 'granted') return true;
+    if (t.beta === 'revoked') return false;
+    return hasBeta(u);
+  }
+  return false;
+}
+
+function unlockedTags(u) {
+  return TAG_IDS.filter((id) => hasTag(u, id));
+}
+
+function activeTags(u) {
+  const hidden = new Set(Array.isArray(u && u.hiddenTags) ? u.hiddenTags : []);
+  return unlockedTags(u).filter((id) => !hidden.has(id));
+}
+
 /** Horn uploads: open to every signed-in player; admins can take it away. Never while banned. */
 function canUploadHorns(u, now = Date.now()) {
   if (!u || banActive(u, now)) return false;
@@ -174,6 +228,10 @@ function adminView(u, now = Date.now()) {
     deviceBeta: u.deviceBeta || null,
     horns: u.horns,
     canUploadHorns: canUploadHorns(u, now),
+    tags: sanitizeTags(u.tags),
+    unlockedTags: unlockedTags(u),
+    activeTags: activeTags(u),
+    galaxyName: userHasGalaxyName(u),
     banned: banActive(u, now),
     ban: u.ban,
     note: u.note,
@@ -344,6 +402,8 @@ async function handleMe(req) {
         deviceBeta: 0,
         beta: 'auto',
         horns: 'auto',
+        tags: sanitizeTags(null),
+        hiddenTags: [],
         ban: null,
         note: '',
         prog: prog.emptyProgress(),
@@ -371,9 +431,22 @@ async function handleMe(req) {
   });
   const u = db.users[p.userId];
   const admin = isAdmin(p);
+  const galaxyName = isGalaxyAccount(p);
   if (!u) {
     // registry full: still answer sensibly
-    return json(200, { signedIn: true, registered: false, beta: false, betaSource: 'none', banned: false, ban: null, isAdmin: admin, durable: getStore().durable });
+    return json(200, {
+      signedIn: true,
+      registered: false,
+      beta: false,
+      betaSource: 'none',
+      banned: false,
+      ban: null,
+      isAdmin: admin,
+      galaxyName,
+      unlockedTags: [],
+      activeTags: [],
+      durable: getStore().durable,
+    });
   }
   const banned = banActive(u, now);
   return json(200, {
@@ -384,6 +457,9 @@ async function handleMe(req) {
     banned,
     ban: banned ? { reason: u.ban.reason, until: u.ban.until } : null,
     isAdmin: admin,
+    galaxyName,
+    unlockedTags: unlockedTags(u),
+    activeTags: activeTags(u),
     durable: getStore().durable,
     betaCutoff: BETA_CUTOFF,
     canUploadHorns: canUploadHorns(u, now),
@@ -424,7 +500,7 @@ async function handleAction(admin, body) {
   const action = String(body.action || '');
   const userId = String(body.userId || '');
   if (!userId) return json(400, { error: 'No player given.' });
-  if (!['ban', 'unban', 'beta', 'horns', 'note', 'items', 'crate', 'clearCrates', 'level', 'resetProgress'].includes(action)) {
+  if (!['ban', 'unban', 'beta', 'horns', 'tag', 'note', 'items', 'crate', 'clearCrates', 'level', 'resetProgress'].includes(action)) {
     return json(400, { error: `Unknown action: ${action}` });
   }
   if (action === 'ban' && userId === admin.userId) return json(400, { error: "You can't ban yourself." });
@@ -472,6 +548,35 @@ async function handleAction(admin, body) {
       const from = u.horns;
       u.horns = mode;
       audit(d, admin, 'horns', u, `${from} → ${mode}`);
+      return true;
+    }
+    if (action === 'tag') {
+      const tag = String(body.tag || '');
+      const mode = String(body.mode || '');
+      if (!TAG_IDS.includes(tag)) {
+        error = json(400, { error: 'Unknown tag.' });
+        return NO_CHANGE;
+      }
+      u.tags = sanitizeTags(u.tags);
+      if (tag === 'beta') {
+        if (!['auto', 'granted', 'revoked'].includes(mode)) {
+          error = json(400, { error: 'BETA tag must be auto, granted or revoked.' });
+          return NO_CHANGE;
+        }
+        if (u.tags.beta === mode) return NO_CHANGE;
+        const from = u.tags.beta;
+        u.tags.beta = mode;
+        audit(d, admin, 'tag', u, `BETA tag ${from} → ${mode}`);
+        return true;
+      }
+      if (!['granted', 'none'].includes(mode)) {
+        error = json(400, { error: 'Tag must be granted or none.' });
+        return NO_CHANGE;
+      }
+      const next = mode === 'granted';
+      if (u.tags[tag] === next) return NO_CHANGE;
+      u.tags[tag] = next;
+      audit(d, admin, 'tag', u, `${tag.toUpperCase()} tag ${next ? 'granted' : 'revoked'}`);
       return true;
     }
     if (action === 'items') {
@@ -667,8 +772,54 @@ async function handleUsersMe(req) {
       banned: false,
       ban: null,
       isAdmin: isAdmin(p),
+      galaxyName: isGalaxyAccount(p),
+      unlockedTags: [],
+      activeTags: [],
       durable: getStore().durable,
     });
+  }
+}
+
+/** POST /api/users/tags  body: { tag: 'dev'|'beta'|'contributor', enabled: boolean } */
+async function handleUserTags(req) {
+  const p = parsePrincipal(req.principal);
+  if (!p) return json(401, { error: 'Sign in first.' });
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const tag = String(body.tag || '');
+  if (!TAG_IDS.includes(tag) || typeof body.enabled !== 'boolean') {
+    return json(400, { error: 'Bad tag toggle request.' });
+  }
+  try {
+    let error = null;
+    const { db } = await mutate((d) => {
+      const u = d.users[p.userId];
+      if (!u) {
+        error = json(404, { error: 'Reload the game, then try again.' });
+        return NO_CHANGE;
+      }
+      if (!hasTag(u, tag)) {
+        error = json(403, { error: 'You have not unlocked that tag.' });
+        return NO_CHANGE;
+      }
+      const hidden = new Set(sanitizeHiddenTags(u.hiddenTags));
+      const had = hidden.has(tag);
+      if (body.enabled) {
+        if (!had) return NO_CHANGE;
+        hidden.delete(tag);
+      } else {
+        if (had) return NO_CHANGE;
+        hidden.add(tag);
+      }
+      u.hiddenTags = TAG_IDS.filter((id) => hidden.has(id));
+      return true;
+    });
+    if (error) return error;
+    const u = db.users[p.userId];
+    return json(200, { ok: true, unlockedTags: unlockedTags(u), activeTags: activeTags(u) });
+  } catch (e) {
+    console.error('users/tags:', e && e.message ? e.message : e);
+    noteError(e);
+    return json(503, { error: 'Could not save tag preference right now.' });
   }
 }
 
@@ -753,17 +904,23 @@ module.exports = {
   hornUploadAccess,
   canUploadHorns,
   BETA_CUTOFF,
+  TAG_IDS,
   parsePrincipal,
   isAdmin,
+  isGalaxyAccount,
   sanitizeDb,
   betaSource,
   hasBeta,
+  hasTag,
+  unlockedTags,
+  activeTags,
   banActive,
   MemoryStore,
   BlobStore,
   ConflictError,
   setStore,
   handleUsersMe,
+  handleUserTags,
   handleManage,
   handleProgress,
   banFor,

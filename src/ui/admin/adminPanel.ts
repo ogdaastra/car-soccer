@@ -3,6 +3,7 @@ import { esc, icon } from './util';
 import { UsersSection } from './usersSection';
 import { AuditSection } from './auditSection';
 import { BugsSection } from './bugsSection';
+import { notifyGalaxyVisibility } from '../galaxyNameShader';
 
 /**
  * Admin panel shell.
@@ -20,6 +21,8 @@ export interface AdminContext {
   setSubtitle: (text: string) => void;
   /** the store kind reported by the server (for the status pill) */
   setStoreStatus: (durable: boolean) => void;
+  /** notifies the game when an admin updates a player (so self changes reflect right away) */
+  onUserUpdated?: (userId: string) => void;
 }
 
 export interface AdminSectionInstance {
@@ -41,7 +44,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     id: 'users',
     label: 'Players',
     icon: 'users',
-    description: 'Everyone who has signed in. Ban players, change beta, manage levels, crates and garages, and keep notes.',
+    description: 'Everyone who has signed in. Ban players, change beta, grant tags, manage levels, crates and garages, and keep notes.',
     mount: (el, ctx) => new UsersSection(el, ctx),
   },
   {
@@ -66,6 +69,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
 
 export interface AdminPanelCallbacks {
   onOpenChange: (open: boolean) => void;
+  onUserUpdated?: (userId: string) => void;
 }
 
 export class AdminPanel {
@@ -105,6 +109,7 @@ export class AdminPanel {
           ? 'The player registry is saved to Azure Storage.'
           : 'No storage configured: the registry resets whenever the API restarts. Set USERS_BLOB_URL in the Azure app settings.';
       },
+      onUserUpdated: (userId) => this.cb.onUserUpdated?.(userId),
     };
   }
 
@@ -128,6 +133,7 @@ export class AdminPanel {
       this.current?.inst.destroy?.();
       this.current = null;
       this.root.innerHTML = '';
+      notifyGalaxyVisibility();
     }
     this.cb.onOpenChange(open);
   }

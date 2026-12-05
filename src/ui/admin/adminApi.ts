@@ -1,8 +1,15 @@
 /** Typed client for the admin endpoints (`/api/manage/*`). Only admins get anything but 401/403. */
 import type { CrateTier, ProgressView } from '../../progress/rules';
+import type { PlayerTagId } from '../../account/tags';
 
 export type BetaMode = 'auto' | 'granted' | 'revoked';
 export type BetaSource = 'granted' | 'revoked' | 'early' | 'device' | 'none';
+
+export interface AdminUserTags {
+  dev: boolean;
+  contributor: boolean;
+  beta: BetaMode;
+}
 
 export interface AdminUser {
   id: string;
@@ -17,6 +24,10 @@ export interface AdminUser {
   deviceBeta: number | null;
   horns: BetaMode;
   canUploadHorns: boolean;
+  tags?: AdminUserTags;
+  unlockedTags?: PlayerTagId[];
+  activeTags?: PlayerTagId[];
+  galaxyName?: boolean;
   banned: boolean;
   ban: { reason: string; by: string; at: number; until: number | null } | null;
   note: string;
@@ -48,6 +59,7 @@ export type UserAction =
   | { action: 'unban'; userId: string }
   | { action: 'beta'; userId: string; mode: BetaMode }
   | { action: 'horns'; userId: string; mode: BetaMode }
+  | { action: 'tag'; userId: string; tag: PlayerTagId; mode: BetaMode | 'none' }
   | { action: 'note'; userId: string; note: string }
   | { action: 'items'; userId: string; add: string[]; remove: string[] }
   | { action: 'crate'; userId: string; tier: CrateTier; count: number }

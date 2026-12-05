@@ -4,6 +4,7 @@
 import { BOSS_BODY_INDEX, GameModeId, MapLightingTheme } from '../physics/constants';
 import type { TimeOfDay } from '../render/graphicsSettings';
 import { CarControlsInput, RocketSimClient } from '../physics/simClient';
+import type { PlayerTagId } from '../account/tags';
 import {
   ChatMessagePayload,
   DemoEventPayload,
@@ -19,7 +20,9 @@ import {
   RoomStatePayload,
   rotMatToQuat,
   sanitizeChatText,
+  sanitizePlayerLevel,
   sanitizePlayerName,
+  sanitizePlayerTags,
 } from './protocol';
 
 export interface ManagedPlayer extends PlayerInfo {
@@ -133,7 +136,8 @@ export class MatchHostEngine {
     dodgeDeadzone = 0.5,
     steerSens = 1.3,
     aerialSens = 1.3,
-    isHost = false
+    isHost = false,
+    meta?: { cosmetics?: string; level?: number; tags?: PlayerTagId[]; galaxyName?: boolean }
   ): ManagedPlayer | null {
     const existing = this.players.find((p) => p.id === id);
     if (existing) return existing;
@@ -155,6 +159,10 @@ export class MatchHostEngine {
       slot: -1,
       bodyIndex: clampBody(id, bodyIndex),
       paintIndex: team === 0 ? (paintIndex === 1 ? 0 : paintIndex) : 1,
+      cosmetics: typeof meta?.cosmetics === 'string' ? meta.cosmetics.slice(0, 200) : undefined,
+      level: isBot ? undefined : sanitizePlayerLevel(meta?.level),
+      tags: isBot ? undefined : sanitizePlayerTags(meta?.tags),
+      galaxyName: isBot ? undefined : meta?.galaxyName === true ? true : undefined,
       isHost,
       goals: 0,
       demos: 0,
@@ -225,7 +233,17 @@ export class MatchHostEngine {
     // With bot fill on, a bot takes over the leaver's car so the match carries on without a reset
     const inMatch = this.phase !== 'lobby' && this.phase !== 'post_match';
     if (inMatch && this.fillWithBots && leaving.slot >= 0 && this.players.some((p) => !p.id.startsWith('bot-'))) {
-      const bot: ManagedPlayer = { ...leaving, id: `bot-f${this.botSeq++}`, name: 'Bot ' + leaving.name.slice(0, 10), isHost: false, latestInput: zeroControls(), pingMs: 0 };
+      const bot: ManagedPlayer = {
+        ...leaving,
+        id: `bot-f${this.botSeq++}`,
+        name: 'Bot ' + leaving.name.slice(0, 10),
+        level: undefined,
+        tags: undefined,
+        galaxyName: undefined,
+        isHost: false,
+        latestInput: zeroControls(),
+        pingMs: 0,
+      };
       this.players.push(bot);
       if (this.hostId === id) {
         const nextHost = this.players.find((p) => !p.id.startsWith('bot-'));
@@ -263,7 +281,18 @@ export class MatchHostEngine {
 
   updatePlayerProfile(
     id: string,
-    patch: { name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number; cosmetics?: string }
+    patch: {
+      name?: string;
+      bodyIndex?: number;
+      paintIndex?: number;
+      dodgeDeadzone?: number;
+      steerSens?: number;
+      aerialSens?: number;
+      cosmetics?: string;
+      level?: number;
+      tags?: PlayerTagId[];
+      galaxyName?: boolean;
+    }
   ): void {
     const p = this.players.find((x) => x.id === id);
     if (!p) return;
@@ -274,6 +303,11 @@ export class MatchHostEngine {
     if (patch.steerSens !== undefined) p.steerSens = patch.steerSens;
     if (patch.aerialSens !== undefined) p.aerialSens = patch.aerialSens;
     if (typeof patch.cosmetics === 'string') p.cosmetics = patch.cosmetics.slice(0, 200);
+    if (!p.id.startsWith('bot-')) {
+      if (patch.level !== undefined) p.level = sanitizePlayerLevel(patch.level);
+      if (patch.tags !== undefined) p.tags = sanitizePlayerTags(patch.tags);
+      if (patch.galaxyName !== undefined) p.galaxyName = patch.galaxyName === true ? true : undefined;
+    }
     if (p.slot >= 0) {
       this.sim.setCarConfig(p.slot, p.bodyIndex, p.dodgeDeadzone, p.steerSens, p.aerialSens);
       this.sim.setCarAlwaysDemo(p.slot, isBossId(p.id));
@@ -795,6 +829,9 @@ export class MatchHostEngine {
         bodyIndex: p.bodyIndex,
         paintIndex: p.paintIndex,
         cosmetics: p.cosmetics,
+        level: p.level,
+        tags: p.tags,
+        galaxyName: p.galaxyName,
         shots: p.shots ?? 0,
         saves: p.saves ?? 0,
         epicSaves: p.epicSaves ?? 0,

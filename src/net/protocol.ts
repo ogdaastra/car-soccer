@@ -56,6 +56,27 @@ export const FORMAT_MAX_PER_TEAM: Record<MatchFormat, number> = {
 export const BIN_TYPE_INPUT = 0x01;
 export const BIN_TYPE_SNAPSHOT = 0x02;
 
+import type { PlayerTagId } from '../account/tags';
+
+export const VALID_PLAYER_TAGS: readonly PlayerTagId[] = ['dev', 'beta', 'contributor'];
+
+export function sanitizePlayerLevel(v: unknown): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return undefined;
+  return Math.max(0, Math.min(999, n));
+}
+
+export function sanitizePlayerTags(v: unknown): PlayerTagId[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const set = new Set<PlayerTagId>();
+  for (const x of v) {
+    if (x === 'dev' || x === 'beta' || x === 'contributor') set.add(x);
+  }
+  const out = VALID_PLAYER_TAGS.filter((t) => set.has(t));
+  return out.length ? out : undefined;
+}
+
 export interface PlayerInfo {
   id: string;
   name: string;
@@ -65,6 +86,12 @@ export interface PlayerInfo {
   paintIndex: number;
   /** Encoded cosmetic loadout (see cosmetics/catalog encodeLoadout); optional for older clients */
   cosmetics?: string;
+  /** Player progression level (0..999); omitted for bots and older clients */
+  level?: number;
+  /** Active scoreboard tags (DEV / BETA / CONTRIBUTOR) */
+  tags?: PlayerTagId[];
+  /** Verified `ogdaastra` galaxy scoreboard name */
+  galaxyName?: boolean;
   isHost: boolean;
   goals: number;
   /** Match stats (optional: older hosts don't send them) */
@@ -166,8 +193,12 @@ export type ClientControlMsg =
       dodgeDeadzone: number;
       steerSens: number;
       aerialSens: number;
+      cosmetics?: string;
+      level?: number;
+      tags?: PlayerTagId[];
+      galaxyName?: boolean;
     }
-  | { type: 'update_profile'; name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number; cosmetics?: string }
+  | { type: 'update_profile'; name?: string; bodyIndex?: number; paintIndex?: number; dodgeDeadzone?: number; steerSens?: number; aerialSens?: number; cosmetics?: string; level?: number; tags?: PlayerTagId[]; galaxyName?: boolean }
   | { type: 'switch_team'; team: 0 | 1 }
   | { type: 'set_format'; format: MatchFormat }
   | { type: 'set_mode'; gameMode: GameModeId }
@@ -177,9 +208,9 @@ export type ClientControlMsg =
   | { type: 'return_lobby' }
   | { type: 'skip_replay' }
   | { type: 'chat'; text: string; isQuick?: boolean }
-  | { type: 'create_room'; format: MatchFormat; gameMode?: GameModeId; mapTheme?: MapLightingTheme; timeOfDay?: TimeOfDay; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
-  | { type: 'join_room'; roomCode: string; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
-  | { type: 'quick_match'; format: MatchFormat; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number }
+  | { type: 'create_room'; format: MatchFormat; gameMode?: GameModeId; mapTheme?: MapLightingTheme; timeOfDay?: TimeOfDay; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number; cosmetics?: string; level?: number; tags?: PlayerTagId[]; galaxyName?: boolean }
+  | { type: 'join_room'; roomCode: string; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number; cosmetics?: string; level?: number; tags?: PlayerTagId[]; galaxyName?: boolean }
+  | { type: 'quick_match'; format: MatchFormat; name: string; bodyIndex: number; paintIndex: number; dodgeDeadzone: number; steerSens: number; aerialSens: number; cosmetics?: string; level?: number; tags?: PlayerTagId[]; galaxyName?: boolean }
   | { type: 'cancel_queue' }
   | { type: 'ping'; ts: number };
 
