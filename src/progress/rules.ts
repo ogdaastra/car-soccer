@@ -6,7 +6,7 @@
  * whose progress lives on the device. Keep the two in step if you change how rolls work.
  */
 import rewardsJson from '../../api/src/rewards.json';
-import type { CosmeticSlot } from '../cosmetics/catalog';
+import type { RewardSlot } from '../cosmetics/catalog';
 
 export type RarityId = 'stock' | 'primer' | 'chopshop' | 'rally' | 'pro' | 'concept' | 'contraband';
 export type CrateTier = 'can' | 'bottle' | 'tank';
@@ -26,10 +26,10 @@ export interface CrateDef {
 
 interface RewardsData {
   rarities: Rarity[];
-  beta: { name: string; color: string; items: Partial<Record<CosmeticSlot, string[]>> };
-  starters: Record<CosmeticSlot, string>;
-  free: Partial<Record<CosmeticSlot, string[]>>;
-  items: Record<CosmeticSlot, Record<string, RarityId>>;
+  beta: { name: string; color: string; items: Partial<Record<RewardSlot, string[]>> };
+  starters: Partial<Record<RewardSlot, string>>;
+  free: Partial<Record<RewardSlot, string[]>>;
+  items: Partial<Record<RewardSlot, Record<string, RarityId>>>;
   crates: Record<CrateTier, CrateDef>;
   odds: Record<string, Partial<Record<RarityId, number>>>;
   xp: {
@@ -52,7 +52,7 @@ export const CRATES = REWARDS.crates;
 export const CRATE_TIERS = Object.keys(REWARDS.crates) as CrateTier[];
 export const BETA_RARITY = { name: REWARDS.beta.name, color: REWARDS.beta.color };
 
-export const itemKey = (slot: CosmeticSlot, id: string): string => `${slot}:${id}`;
+export const itemKey = (slot: RewardSlot, id: string): string => `${slot}:${id}`;
 
 /** Every ownable item ("slot:id") and its rarity */
 export const ITEM_RARITY = new Map<string, RarityId>();
@@ -66,13 +66,26 @@ const FREE_KEYS = new Set(Object.entries(REWARDS.free).flatMap(([slot, ids]) => 
 export const LOOT_KEYS = [...ITEM_RARITY.keys()].filter((k) => !STARTER_KEYS.has(k));
 const LOOT_BY_RARITY = new Map<RarityId, string[]>(RARITIES.map((r) => [r.id, LOOT_KEYS.filter((k) => ITEM_RARITY.get(k) === r.id)]));
 
-export function rarityOf(slot: CosmeticSlot, id: string): Rarity | null {
+export function rarityOf(slot: RewardSlot, id: string): Rarity | null {
   const r = ITEM_RARITY.get(itemKey(slot, id));
   return r ? RARITY_BY_ID.get(r) ?? null : null;
 }
-export const isStarter = (slot: CosmeticSlot, id: string): boolean => STARTER_KEYS.has(itemKey(slot, id));
-export const isBetaItem = (slot: CosmeticSlot, id: string): boolean => BETA_KEYS.has(itemKey(slot, id));
-export const isFreeItem = (slot: CosmeticSlot, id: string): boolean => FREE_KEYS.has(itemKey(slot, id));
+/** Sort position for a rarity: free/unrated parts first, then Stock up to Contraband, then beta rewards. */
+export function rarityRank(slot: RewardSlot, id: string): number {
+  if (BETA_KEYS.has(itemKey(slot, id))) return RARITIES.length;
+  const r = ITEM_RARITY.get(itemKey(slot, id));
+  return r ? RARITIES.findIndex((x) => x.id === r) : -1;
+}
+/** Items in rarity order, keeping the catalog order within each rarity. */
+export function sortByRarity<T extends { id: string }>(slot: RewardSlot, items: T[]): T[] {
+  return items
+    .map((it, i) => ({ it, i, r: rarityRank(slot, it.id) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.it);
+}
+export const isStarter = (slot: RewardSlot, id: string): boolean => STARTER_KEYS.has(itemKey(slot, id));
+export const isBetaItem = (slot: RewardSlot, id: string): boolean => BETA_KEYS.has(itemKey(slot, id));
+export const isFreeItem = (slot: RewardSlot, id: string): boolean => FREE_KEYS.has(itemKey(slot, id));
 
 export function levelNeed(level: number): number {
   return Math.min(REWARDS.xp.levelMax, REWARDS.xp.levelBase + REWARDS.xp.levelStep * Math.max(0, level));
@@ -94,7 +107,7 @@ export interface Crate {
 }
 
 export interface DropItem {
-  slot: CosmeticSlot;
+  slot: RewardSlot;
   id: string;
   rarity: RarityId;
 }
@@ -247,7 +260,7 @@ export function rollCrate(owned: string[], tier: CrateTier, rng: () => number = 
       continue;
     }
     have.add(got);
-    const [slot, id] = got.split(':') as [CosmeticSlot, string];
+    const [slot, id] = got.split(':') as [RewardSlot, string];
     items.push({ slot, id, rarity: ITEM_RARITY.get(got)! });
   }
   return { items, bonusXp };

@@ -23,6 +23,7 @@ export interface HudCallbacks {
   onToggleDebug: () => void;
   onToggleTheme: () => void;
   onOpenReplayTheater: () => void;
+  onOpenPhotoMode: () => void;
   onToggleDrawer: () => void;
   onOpenOnline: () => void;
   onOpenGarage: () => void;
@@ -37,6 +38,7 @@ export interface HudCallbacks {
   onSkipGoalReplay: () => void;
   onReplayTogglePause: () => void;
   onReplaySeek: (timeSec: number) => void;
+  onReplayToggleNoclip: () => void;
   onReplaySetSpeed: (speed: number) => void;
   onReplayCycleCamera: () => void;
   onReplaySave: () => void;
@@ -59,6 +61,8 @@ export interface HudReplayContext {
   paused: boolean;
   speed: number;
   cameraMode: ReplayCameraMode;
+  /** free camera flies through walls */
+  noclip?: boolean;
   currentTimeSec: number;
   durationSec: number;
   meta: ReplayClipMeta | null;
@@ -152,6 +156,8 @@ export class HudController {
   private repScrubberEl!: HTMLInputElement;
   private repTimeEl!: HTMLElement;
   private repCamBtnEl!: HTMLButtonElement;
+  private repNoclipBtnEl!: HTMLButtonElement;
+  private repFreeHintEl!: HTMLElement;
   private repTitleEl!: HTMLElement;
   private repSpeedBtns!: NodeListOf<HTMLButtonElement>;
   private isScrubbing = false;
@@ -247,6 +253,7 @@ export class HudController {
                 <button class="hud-menu-item" role="menuitem" id="btn-fp-reset" type="button">Reset shot <kbd id="kbd-fp-reset">R</kbd></button>
                 <button class="hud-menu-item" role="menuitem" id="btn-fp-debug" type="button">Show hitbox <kbd id="kbd-fp-debug">H</kbd></button>
                 <button class="hud-menu-item" role="menuitem" id="btn-fp-replay" type="button">Replay theater</button>
+                <button class="hud-menu-item" role="menuitem" id="btn-fp-photo" type="button">Photo mode <kbd>O</kbd></button>
               </span>
               <button class="hud-menu-item" role="menuitem" id="btn-fp-theme" type="button" title="Stadium atmosphere (click to cycle)">Stadium: Day</button>
             </div>
@@ -307,6 +314,8 @@ export class HudController {
             <button class="rep-btn rep-speed" data-rep-speed="2">2×</button>
           </div>
           <button class="rep-btn" id="btn-rep-cam">Cam: Director</button>
+          <button class="rep-btn hidden" id="btn-rep-noclip" aria-pressed="false" title="Fly through walls (N)">Noclip <kbd>N</kbd></button>
+          <span class="rep-free-hint hidden" id="rep-free-hint">Drag to look · WASD fly · E/Q up/down · Shift fast</span>
           <div class="rep-spacer"></div>
           <button class="rep-btn" id="btn-rep-save">Save</button>
           <button class="rep-btn" id="btn-rep-load">Load</button>
@@ -418,6 +427,9 @@ export class HudController {
     this.repScrubberEl = this.root.querySelector('#rep-scrubber')!;
     this.repTimeEl = this.root.querySelector('#rep-time')!;
     this.repCamBtnEl = this.root.querySelector('#btn-rep-cam')!;
+    this.repNoclipBtnEl = this.root.querySelector('#btn-rep-noclip')!;
+    this.repFreeHintEl = this.root.querySelector('#rep-free-hint')!;
+    this.repNoclipBtnEl.addEventListener('click', () => cb.onReplayToggleNoclip());
     this.repTitleEl = this.root.querySelector('#rep-title')!;
     this.repSpeedBtns = this.root.querySelectorAll<HTMLButtonElement>('.rep-speed');
 
@@ -425,6 +437,7 @@ export class HudController {
     this.root.querySelector('#btn-fp-reset')!.addEventListener('click', () => cb.onReset());
     this.root.querySelector('#btn-fp-debug')!.addEventListener('click', () => cb.onToggleDebug());
     this.replayBtnEl.addEventListener('click', () => cb.onOpenReplayTheater());
+    this.root.querySelector('#btn-fp-photo')!.addEventListener('click', () => cb.onOpenPhotoMode());
     this.themeBtnEl.addEventListener('click', () => cb.onToggleTheme());
     this.onlineBtnEl.addEventListener('click', () => cb.onOpenOnline());
     this.root.querySelector('#btn-fp-garage')!.addEventListener('click', () => cb.onOpenGarage());
@@ -702,7 +715,9 @@ export class HudController {
           ? 'DIRECTOR CAM'
           : ctx.cameraMode === 'ball_cam'
             ? 'BALL CAM'
-            : 'CAR CAM'
+            : ctx.cameraMode === 'free'
+              ? `FREE CAM${ctx.noclip ? ' · NOCLIP' : ''}`
+              : 'CAR CAM'
       );
       this.goalReplaySubEl.textContent = subParts.join(' · ');
 
@@ -729,7 +744,13 @@ export class HudController {
           ? 'Cam: Director'
           : ctx.cameraMode === 'ball_cam'
             ? 'Cam: Ball'
-            : 'Cam: Car';
+            : ctx.cameraMode === 'free'
+              ? `Cam: Free${ctx.noclip ? ' · noclip' : ''}`
+              : 'Cam: Car';
+      this.repFreeHintEl.classList.toggle('hidden', ctx.cameraMode !== 'free');
+      this.repNoclipBtnEl.classList.toggle('hidden', ctx.cameraMode !== 'free');
+      this.repNoclipBtnEl.classList.toggle('active', !!ctx.noclip);
+      this.repNoclipBtnEl.setAttribute('aria-pressed', String(!!ctx.noclip));
     }
   }
 

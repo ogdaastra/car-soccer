@@ -916,3 +916,69 @@ body:has(.garage-view-bar:not(.hidden)) :is(.controls-toast, .hud-bottom-left, .
   .loader-title, .hud-menu-list, .play-menu, .garage-panel, .online-backdrop.open .online-modal { animation: none; }
   .nk-switch, .nk-switch::after { transition: none; }
 }
+
+/* ---------- Photo mode ---------- */
+body.photo-mode #hud-root,
+body.photo-mode .tc-layer { display: none !important; }
+body.photo-mode #game-canvas { cursor: grab; }
+body.photo-mode #game-canvas:active { cursor: grabbing; }
+body.photo-ui-hidden .photo-bar { display: none !important; }
+
+.photo-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(980px, calc(100% - 32px));
+  padding: 10px 12px 12px;
+  color: var(--nk-bone);
+  font-family: var(--font-sans);
+  background: var(--nk-panel);
+  border: 1px solid var(--nk-line-strong);
+  border-radius: 14px;
+  box-shadow: var(--nk-shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.photo-bar-head { display: flex; align-items: baseline; gap: 12px; padding: 0 4px 8px; }
+.photo-bar-title { font-weight: 700; font-size: 14px; }
+.photo-bar-hint { color: var(--nk-dim); font-size: 12px; }
+.photo-bar-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.photo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 11px;
+  color: var(--nk-bone);
+  font: 600 13px var(--font-sans);
+  background: var(--nk-raised);
+  border: 1px solid var(--nk-line);
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.15s var(--nk-ease), border-color 0.15s var(--nk-ease);
+}
+.photo-btn:hover { background: #262a34; border-color: var(--nk-line-strong); }
+.photo-btn:focus-visible { outline: 2px solid var(--nk-amber); outline-offset: 2px; }
+.photo-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.photo-btn kbd { font-size: 10px; padding: 0 4px; opacity: 0.7; }
+.photo-toggle.is-on { color: var(--nk-amber-ink); background: var(--nk-amber); border-color: var(--nk-amber); }
+.photo-toggle.is-on kbd { color: inherit; border-color: rgba(0, 0, 0, 0.25); background: rgba(0, 0, 0, 0.08); }
+.photo-shot { margin-left: auto; }
+.photo-exit { color: var(--nk-dim); }
+.photo-fov { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; font-size: 12px; color: var(--nk-dim); background: var(--nk-raised); border: 1px solid var(--nk-line); border-radius: 9px; }
+.photo-fov input { width: 110px; accent-color: var(--nk-amber); }
+.photo-fov output { min-width: 32px; color: var(--nk-bone); font-variant-numeric: tabular-nums; }
+.photo-flash { position: fixed; inset: 0; z-index: 60; pointer-events: none; background: #fff; animation: photo-flash 0.45s ease-out forwards; }
+@keyframes photo-flash { from { opacity: 0.55; } to { opacity: 0; } }
+@media (max-width: 640px) {
+  .photo-bar-hint { display: none; }
+  .photo-btn kbd { display: none; }
+  .photo-btn span { display: none; }
+  .photo-exit span { display: inline; }
+  .photo-btn { min-width: 44px; min-height: 44px; justify-content: center; }
+  .photo-fov input { width: 80px; }
+  .photo-shot { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .photo-flash { animation-duration: 0.01s; } }

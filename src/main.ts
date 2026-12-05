@@ -21,6 +21,8 @@ import { preloadGlbCarModels } from './render/carAssets';
 import { BallRenderer } from './render/ballRenderer';
 import { VFXManager } from './render/vfxManager';
 import { CameraController, CameraSettings } from './render/cameraController';
+import { FreeCam } from './render/freeCam';
+import { PhotoModeBar } from './ui/photoMode';
 import { HudController } from './ui/hud';
 import { SettingsDrawer, LabState } from './ui/settingsDrawer';
 import { OnlineModal } from './ui/onlineModal';
@@ -55,6 +57,7 @@ import { CratesPanel } from './ui/cratesPanel';
 import { crateSvg } from './ui/crateArt';
 import { BanNotice } from './ui/banNotice';
 import {
+  CARS,
   ENGINES,
   enforceUnlocks,
   GOAL_EXPLOSIONS,
@@ -846,6 +849,49 @@ async function bootstrap(): Promise<void> {
 
   let prevUiLocked = false;
   const botPause = new BotPause(document.body);
+  // ---------- Photo mode: a free camera over a frozen (or running) world ----------
+  const freeCam = new FreeCam(canvas);
+  let photoMode = false;
+  let photoFreeze = true;
+  let photoCaptureQueued = false;
+  const photoBar = new PhotoModeBar(document.getElementById('app') ?? document.body, {
+    onExit: () => setPhotoMode(false),
+    onCapture: () => {
+      photoCaptureQueued = true;
+    },
+    onNoclipChange: (on) => {
+      freeCam.noclip = on;
+    },
+    onFreezeChange: (on) => {
+      photoFreeze = on;
+    },
+    onFovChange: (fov) => {
+      freeCam.fov = fov;
+    },
+  });
+  function setPhotoMode(on: boolean): void {
+    if (on === photoMode) return;
+    if (on) {
+      // not in online or bot matches (the world can't stop for everyone), and not during a replay
+      if (online?.isInMatch || replayManager.isPlaying) return;
+      if (garage?.isOpen) garage.toggle();
+      if (playMenu?.isOpen) playMenu.setOpen(false);
+      if (drawer?.isOpen) drawer.setOpen(false);
+      if (accountPanel?.isOpen) accountPanel.setOpen(false);
+      if (cratesPanel?.isOpen) cratesPanel.setOpen(false);
+      photoMode = true;
+      freeCam.startFrom(camera);
+      freeCam.setActive(true);
+      photoBar.open({ noclip: freeCam.noclip, freeze: photoFreeze, fov: freeCam.fov });
+    } else {
+      photoMode = false;
+      freeCam.setActive(false);
+      photoBar.close();
+      cameraController.snapToState(sim.state, camera);
+    }
+    syncControlsLock();
+  }
+
   const syncControlsLock = () => {
     // "UI lock" = a menu, modal or chat input has focus: keys pressed there must not leak into driving.
     const uiLocked =
@@ -859,6 +905,7 @@ async function bootstrap(): Promise<void> {
       !!adminPanel?.isOpen ||
       !!banNotice?.isOpen ||
       botPause.isPaused() ||
+      photoMode ||
       !!training?.showingSummary;
     // Replays also lock driving, but (like RL) keep tracking held keys/buttons so a player can hold
     // boost/throttle through the replay + kickoff countdown and launch instantly at GO.
@@ -1087,10 +1134,13 @@ async function bootstrap(): Promise<void> {
   };
 
   const cycleReplayCamera = () => {
-    const order: ReplayCameraMode[] = ['director', 'ball_cam', 'car_cam'];
+    const order: ReplayCameraMode[] = ['director', 'ball_cam', 'car_cam', 'free'];
     const idx = order.indexOf(replayManager.cameraMode);
     replayManager.cameraMode = order[(idx + 1) % order.length];
-    if (replayManager.cameraMode === 'director') {
+    if (replayManager.cameraMode === 'free') {
+      // fly from wherever the previous camera was looking
+      freeCam.startFrom(camera);
+    } else if (replayManager.cameraMode === 'director') {
       cameraController.resetDirector();
     } else {
       cameraController.setBallCam(replayManager.cameraMode === 'ball_cam');
@@ -1187,6 +1237,7 @@ async function bootstrap(): Promise<void> {
       drawer?.syncTimeOfDay(labState.timeOfDay);
     },
     onOpenReplayTheater: openReplayTheater,
+    onOpenPhotoMode: () => setPhotoMode(true),
     onToggleDrawer: toggleDrawer,
     onOpenOnline: () => setOnlineModalOpen(!onlineModal.isOpen),
     onOpenGarage: () => garage?.toggle(),
@@ -1215,6 +1266,9 @@ async function bootstrap(): Promise<void> {
       replayManager.speed = speed;
     },
     onReplayCycleCamera: cycleReplayCamera,
+    onReplayToggleNoclip: () => {
+      freeCam.noclip = !freeCam.noclip;
+    },
     onReplaySave: saveReplayFile,
     onReplayLoad: loadReplayFile,
     onReplayExit: exitReplay,
@@ -1364,6 +1418,42 @@ async function bootstrap(): Promise<void> {
   input.settings = { ...labState.input };
   touchControls = new TouchControls(hudRoot, input);
 
+  // ---------- Car bodies: Dominus and Fennec are Contraband crate drops ----------
+  // The body you picked is remembered separately, so a body you lose access to (signed out, an admin
+  // took it away) comes back once you own it again; meanwhile you drive the Octane.
+  const WANTED_BODY_KEY = 'nk_body_wanted_v1';
+  let wantedBody = labState.carBodyIndex;
+  try {
+    const raw = localStorage.getItem(WANTED_BODY_KEY);
+    if (raw !== null && Number.isInteger(Number(raw))) wantedBody = Number(raw);
+  } catch {
+    /* storage blocked */
+  }
+  const setActiveBody = (idx: number) => {
+    if (labState.carBodyIndex === idx && sim.state.carBodyIndex === idx) return;
+    labState.carBodyIndex = idx;
+    sim.setCarBody(idx);
+    online.updateLocalProfile({ bodyIndex: idx });
+    drawer?.syncBody(idx);
+  };
+  const selectBody = (idx: number) => {
+    if (!progress.ownsBody(idx)) return;
+    wantedBody = idx;
+    try {
+      localStorage.setItem(WANTED_BODY_KEY, String(idx));
+    } catch {
+      /* storage blocked */
+    }
+    setActiveBody(idx);
+    drawer?.syncBody(idx);
+    garage?.refresh();
+    persistNow();
+  };
+  const enforceBody = () => {
+    setActiveBody(progress.ownsBody(wantedBody) ? wantedBody : 0);
+    drawer?.syncBody(labState.carBodyIndex);
+  };
+
   // ---------- Garage, Play menu (bots + training) ----------
   const applyLoadout = (next: Loadout) => {
     loadout = next;
@@ -1453,6 +1543,8 @@ async function bootstrap(): Promise<void> {
     },
     isUnlocked: (slot, item) => progress.owns(slot, item.id),
     onLockedClick: () => accountPanel?.setOpen(true),
+    getBody: () => labState.carBodyIndex,
+    onSelectBody: selectBody,
     getProgress: () => ({
       level: progress.progress.level,
       crates: progress.progress.crates.length,
@@ -1561,10 +1653,14 @@ async function bootstrap(): Promise<void> {
     onOpenChange: () => syncControlsLock(),
     onEquip: (slot, id) => {
       if (!progress.owns(slot, id)) return;
+      if (slot === 'car') {
+        if (CARS[id]) selectBody(CARS[id].bodyIndex);
+        return;
+      }
       applyLoadout({ ...loadout, [slot]: id });
       garage?.setLoadout(loadout);
     },
-    isEquipped: (slot, id) => loadout[slot] === id,
+    isEquipped: (slot, id) => (slot === 'car' ? CARS[id]?.bodyIndex === labState.carBodyIndex : loadout[slot] === id),
     isSignedIn: () => progress.mode === 'server',
     onSignIn: () => accountPanel?.setOpen(true),
     onBurst: (rank) => {
@@ -1582,6 +1678,7 @@ async function bootstrap(): Promise<void> {
       applyLoadout(gated);
       garage?.setLoadout(gated);
     }
+    enforceBody();
     garage?.refresh();
   };
   progress.onChange(onProgressChange);
@@ -1685,6 +1782,7 @@ async function bootstrap(): Promise<void> {
       applyLoadout(restored);
       garage?.setLoadout(restored);
     }
+    enforceBody();
     garage?.refresh();
   });
 
@@ -1696,6 +1794,9 @@ async function bootstrap(): Promise<void> {
     if (e.code === 'KeyG' && !playMenu?.isOpen) {
       garage?.toggle();
       e.preventDefault();
+    } else if (e.code === 'KeyO' && !garage?.isOpen && !playMenu?.isOpen) {
+      setPhotoMode(!photoMode);
+      e.preventDefault();
     } else if (e.code === 'KeyP' && !garage?.isOpen && !(online.isBotMatch && online.isInMatch)) {
       // (in a bot match P pauses instead; see BotPause)
       playMenu?.setOpen(!playMenu.isOpen);
@@ -1706,11 +1807,8 @@ async function bootstrap(): Promise<void> {
   input.setKeybinds(cloneKeybinds(labState.keybinds));
 
   drawer = new SettingsDrawer(drawerRoot, labState, {
-    onSelectBody: (idx) => {
-      sim.setCarBody(idx);
-      online.updateLocalProfile({ bodyIndex: idx });
-      persistNow();
-    },
+    onSelectBody: (idx) => selectBody(idx),
+    isBodyUnlocked: (idx) => progress.ownsBody(idx),
     onSelectPaint: (idx) => {
       carRenderer.setPaintPreset(idx);
       online.updateLocalProfile({ paintIndex: idx });
@@ -1803,6 +1901,7 @@ async function bootstrap(): Promise<void> {
     sim.setGameMode(labState.gameMode);
     ensureArenaMode(labState.gameMode);
   }
+  if (!progress.ownsBody(labState.carBodyIndex)) labState.carBodyIndex = 0;
   if (labState.carBodyIndex !== 0) sim.setCarBody(labState.carBodyIndex);
   if (labState.carPaintIndex !== 0) carRenderer.setPaintPreset(labState.carPaintIndex);
   sim.setInfiniteBoost(labState.gameMode === 'heatseeker' ? true : labState.infiniteBoost);
@@ -1825,6 +1924,11 @@ async function bootstrap(): Promise<void> {
       if (e.code === 'Space' && replayManager.kind === 'goal_instant') {
         e.preventDefault();
         skipOrExitGoalReplay();
+        return;
+      }
+      if (e.code === 'KeyN' && replayManager.isPlaying && replayManager.cameraMode === 'free') {
+        e.preventDefault();
+        freeCam.noclip = !freeCam.noclip;
         return;
       }
       if (e.code === 'Space' && replayManager.kind === 'theater') {
@@ -2036,6 +2140,17 @@ async function bootstrap(): Promise<void> {
       startMatch: () => online.startMatch(),
       disconnect: () => online.disconnect(),
     },
+    /** Dev builds only: set loadout slots directly (skips ownership checks), for render tests. */
+    cosmetics: {
+      get: () => ({ ...loadout }),
+      set: (patch: Partial<Loadout>) => {
+        if (!import.meta.env.DEV) return false;
+        const next = { ...loadout, ...patch };
+        applyLoadout(next);
+        garage?.setLoadout(next);
+        return true;
+      },
+    },
     /** Level, XP and crates. In dev builds `endBotMatch` fast-forwards a bot match to full time. */
     progress: {
       state: () => progress.progress,
@@ -2127,7 +2242,7 @@ async function bootstrap(): Promise<void> {
     botPause.setAvailable(online.isBotMatch && online.isInMatch);
     const botPausedNow = botPause.isPaused();
     const simPaused =
-      botPausedNow || (!isOnlineMatch && (drawer.isOpen || onlineModal.isOpen || isReplayActive || !!garage?.isOpen || !!playMenu?.isOpen || !!training?.showingSummary));
+      botPausedNow || (!isOnlineMatch && ((photoMode && photoFreeze) || drawer.isOpen || onlineModal.isOpen || isReplayActive || !!garage?.isOpen || !!playMenu?.isOpen || !!training?.showingSummary));
     const worldDt = simPaused ? 0 : rawDt * effectiveTimeScale * slomo;
 
     let usedLocalSim = false;
@@ -2499,6 +2614,7 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    freeCam.setActive(photoMode || (replayManager.isPlaying && replayManager.cameraMode === 'free'));
     if (replayManager.isPlaying) {
       const repSt = replayManager.replaySnapshot;
       const repDt = replayManager.paused ? 0 : rawDt * replayManager.effectiveSpeed;
@@ -2553,7 +2669,9 @@ async function bootstrap(): Promise<void> {
         fxLight.intensity = 0;
       }
 
-      if (replayManager.cameraMode === 'director') {
+      if (replayManager.cameraMode === 'free') {
+        freeCam.update(camera, rawDt);
+      } else if (replayManager.cameraMode === 'director') {
         cameraController.updateReplayDirector(repSt, camera, rawDt, focusCar?.slot ?? -1);
       } else {
         cameraController.setBallCam(replayManager.cameraMode === 'ball_cam');
@@ -2565,6 +2683,7 @@ async function bootstrap(): Promise<void> {
         paused: replayManager.paused,
         speed: replayManager.speed,
         cameraMode: replayManager.cameraMode,
+        noclip: freeCam.noclip,
         currentTimeSec: replayManager.currentTimeSec,
         durationSec: replayManager.durationSec,
         meta: replayManager.activeMeta,
@@ -2683,6 +2802,10 @@ async function bootstrap(): Promise<void> {
       } else if (enginePreviewT >= 0) {
         enginePreviewT = -1;
       }
+      if (photoMode) {
+        freeCam.update(camera, rawDt);
+        photoBar.syncFov(freeCam.fov);
+      }
 
       hud.updateReplayUI({
         kind: 'none',
@@ -2760,7 +2883,7 @@ async function bootstrap(): Promise<void> {
     applyStadiumMood();
     const stFx = vfxManager.stadium;
     postFX.setLens(stFx.lens, stFx.lensAmt, stFx.lensPulse, now / 1000, stFx.dim, stFx.tint, stFx.tintAmt * 0.6);
-    const shakeAmt = garage?.isOpen ? 0 : stFx.shake;
+    const shakeAmt = garage?.isOpen || freeCam.active ? 0 : stFx.shake;
     // big goal explosions rumble the pad in time with the stadium shake
     if (shakeAmt > 1) input.hold(Math.min(1, shakeAmt / 45), Math.min(1, shakeAmt / 60));
     input.updateHaptics();
@@ -2780,6 +2903,19 @@ async function bootstrap(): Promise<void> {
       renderer.setRenderTarget(null);
     }
     if (postTarget) postFX.finish(renderer, camera, !celActive);
+    if (photoCaptureQueued) {
+      // read the canvas straight after drawing, while the frame is still in the buffer
+      photoCaptureQueued = false;
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `nitrokick-photo-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      }, 'image/png');
+      photoBar.flash();
+    }
     camera.position.sub(shakeOffset);
     perfStats.calls = renderer.info.render.calls;
     perfStats.triangles = renderer.info.render.triangles;

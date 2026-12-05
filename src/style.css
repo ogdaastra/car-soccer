@@ -3348,3 +3348,13 @@ kbd {
   .adm-g-tab { flex: none; }
   .adm-g-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
 }
+
+.rep-free-hint {
+  align-self: center;
+  font-size: 11px;
+  color: var(--text-secondary, #a5a8b1);
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .rep-free-hint { display: none; }
+}

@@ -1,5 +1,5 @@
-import { CosmeticSlot, SLOTS } from '../../cosmetics/catalog';
-import { BETA_RARITY, ITEM_RARITY, RARITY_BY_ID, REWARDS, isBetaItem, isFreeItem, isStarter, itemKey } from '../../progress/rules';
+import { REWARD_SLOTS, RewardSlot } from '../../cosmetics/catalog';
+import { BETA_RARITY, ITEM_RARITY, RARITY_BY_ID, REWARDS, isBetaItem, isFreeItem, isStarter, itemKey, sortByRarity } from '../../progress/rules';
 import { SLOT_NAMES } from '../cratesPanel';
 import type { AdminContext } from './adminPanel';
 import { AdminApiError, AdminUser } from './adminApi';
@@ -30,7 +30,7 @@ function swatchCss(sw: string[]): string {
  */
 export class GarageEditor {
   private root: HTMLElement;
-  private slot: CosmeticSlot = 'boostTrail';
+  private slot: RewardSlot = 'boostTrail';
   private filter: Filter = 'all';
   private add = new Set<string>();
   private remove = new Set<string>();
@@ -92,9 +92,9 @@ export class GarageEditor {
   }
 
   /** parts that can be given or taken (everything with a rarity except the starters) */
-  private lootKeys(slot?: CosmeticSlot): string[] {
+  private lootKeys(slot?: RewardSlot): string[] {
     return [...ITEM_RARITY.keys()].filter((k) => {
-      const [s, id] = k.split(':') as [CosmeticSlot, string];
+      const [s, id] = k.split(':') as [RewardSlot, string];
       return (!slot || s === slot) && !isStarter(s, id);
     });
   }
@@ -137,8 +137,8 @@ export class GarageEditor {
     const owned = this.owned();
     const allLoot = this.lootKeys();
     const ownedNow = allLoot.filter((k) => this.has(k)).length;
-    const def = SLOTS.find((s) => s.id === this.slot) ?? SLOTS[0];
-    const tabs = SLOTS.map((s) => {
+    const def = REWARD_SLOTS.find((s) => s.id === this.slot) ?? REWARD_SLOTS[1];
+    const tabs = REWARD_SLOTS.map((s) => {
       const keys = this.lootKeys(s.id);
       const n = keys.filter((k) => this.has(k)).length;
       const dirty = keys.some((k) => this.add.has(k) || this.remove.has(k));
@@ -148,7 +148,7 @@ export class GarageEditor {
       </button>`;
     }).join('');
 
-    const items = def.items
+    const items = sortByRarity(def.id, def.items)
       .map((it) => {
         const key = itemKey(def.id, it.id);
         const beta = isBetaItem(def.id, it.id);
@@ -210,7 +210,7 @@ export class GarageEditor {
     this.root.querySelector('#adm-g-close')!.addEventListener('click', () => this.close());
     this.root.querySelectorAll<HTMLButtonElement>('[data-slot]').forEach((b) =>
       b.addEventListener('click', () => {
-        this.slot = b.dataset.slot as CosmeticSlot;
+        this.slot = b.dataset.slot as RewardSlot;
         this.render();
       })
     );

@@ -373,3 +373,9 @@
 .acct-progress .crates-xp { height: 8px; }
 .acct-progress-text { font: 600 13px/1.2 var(--font-sans); font-variant-numeric: tabular-nums; }
 .acct-progress-where { font-size: 12px; color: var(--nk-dim); }
+
+/* ---------- Settings: locked car bodies ---------- */
+.body-card.is-locked { opacity: 0.62; cursor: not-allowed; }
+.body-card.is-locked:hover { opacity: 0.8; }
+.body-card-lock { margin-left: 6px; font: 650 11.5px/1 var(--font-sans); color: #ff4b3e; }
+.body-card.is-denied { animation: nk-deny 0.32s ease; }

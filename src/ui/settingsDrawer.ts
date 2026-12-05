@@ -50,6 +50,8 @@ export interface LabState {
 
 export interface DrawerCallbacks {
   onSelectBody: (idx: number) => void;
+  /** Dominus and Fennec are Contraband crate drops; locked bodies can't be picked */
+  isBodyUnlocked?: (idx: number) => boolean;
   onSelectPaint: (idx: number) => void;
   onQualityChange: (quality: GraphicsQuality) => void;
   onGraphicsDetailChange: (detail: GraphicsDetail) => void;
@@ -144,6 +146,12 @@ export class SettingsDrawer {
     if (this.isOpen && this.activeTab === 'practice') this.renderTab();
   }
 
+  /** Redraw the body picker (the current body or which cars are unlocked changed) */
+  syncBody(idx: number): void {
+    this.state.carBodyIndex = idx;
+    if (this.isOpen && this.activeTab === 'practice') this.renderTab();
+  }
+
   syncGameMode(mode: GameModeId): void {
     this.state.gameMode = mode;
     if (this.isOpen && this.activeTab === 'practice') this.renderTab();
@@ -221,17 +229,18 @@ export class SettingsDrawer {
     ).join('');
     const activeModeMeta = GAME_MODE_LIST.find((m) => m.id === this.state.gameMode) ?? GAME_MODE_LIST[0];
 
-    const bodyCards = CAR_BODIES.map(
-      (b) => `
-        <button class="body-card ${b.id === this.state.carBodyIndex ? 'selected' : ''}" data-body="${b.id}">
+    const bodyCards = CAR_BODIES.map((b) => {
+      const locked = this.cb.isBodyUnlocked ? !this.cb.isBodyUnlocked(b.id) : false;
+      return `
+        <button class="body-card ${b.id === this.state.carBodyIndex ? 'selected' : ''} ${locked ? 'is-locked' : ''}" data-body="${b.id}" ${locked ? 'aria-disabled="true" title="Contraband car: drops from Nitro crates"' : ''}>
           <div class="body-card-top">
-            <strong>${b.name}</strong>
+            <strong>${b.name}${locked ? ' <span class="body-card-lock">Contraband · locked</span>' : ''}</strong>
             <span>${b.hitboxSize[0].toFixed(1)} × ${b.hitboxSize[1].toFixed(1)} × ${b.hitboxSize[2].toFixed(1)} UU</span>
           </div>
           <div class="body-card-sub">${b.tagline}</div>
         </button>
-      `
-    ).join('');
+      `;
+    }).join('');
 
     const speeds = [1.0, 0.75, 0.5, 0.25];
     const speedBtns = speeds
@@ -419,6 +428,12 @@ export class SettingsDrawer {
     el.querySelectorAll<HTMLButtonElement>('.body-card').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.body);
+        if (this.cb.isBodyUnlocked && !this.cb.isBodyUnlocked(idx)) {
+          btn.classList.remove('is-denied');
+          void btn.offsetWidth;
+          btn.classList.add('is-denied');
+          return;
+        }
         this.state.carBodyIndex = idx;
         this.cb.onSelectBody(idx);
         this.renderTab();

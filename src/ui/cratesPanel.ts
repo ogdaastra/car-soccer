@@ -1,4 +1,4 @@
-import { CosmeticSlot, findItem, SLOTS } from '../cosmetics/catalog';
+import { RewardSlot, findRewardItem, REWARD_SLOTS } from '../cosmetics/catalog';
 import type { OpenResult, ProgressService } from '../progress/progressService';
 import {
   CRATES,
@@ -14,7 +14,8 @@ import { crateSvg } from './crateArt';
 
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
 
-export const SLOT_NAMES: Record<CosmeticSlot, string> = {
+export const SLOT_NAMES: Record<RewardSlot, string> = {
+  car: 'Car',
   boostTrail: 'Boost',
   goalExplosion: 'Goal explosion',
   decal: 'Decal',
@@ -32,8 +33,8 @@ function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
-function swatchOf(slot: CosmeticSlot, id: string): string {
-  const it = findItem(slot, id);
+function swatchOf(slot: RewardSlot, id: string): string {
+  const it = findRewardItem(slot, id);
   if (!it) return '#2a2d35';
   return it.swatch.length > 1 ? `linear-gradient(135deg, ${it.swatch.join(', ')})` : it.swatch[0];
 }
@@ -43,8 +44,8 @@ const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 
 export interface CratesPanelCallbacks {
   onOpenChange: (open: boolean) => void;
-  onEquip: (slot: CosmeticSlot, id: string) => void;
-  isEquipped: (slot: CosmeticSlot, id: string) => boolean;
+  onEquip: (slot: RewardSlot, id: string) => void;
+  isEquipped: (slot: RewardSlot, id: string) => boolean;
   /** signed in and saved to the account (vs. kept on this device) */
   isSignedIn: () => boolean;
   onSignIn: () => void;
@@ -273,10 +274,10 @@ export class CratesPanel {
     this.root.querySelector('.crates-menu')?.classList.remove('is-opening');
     body.querySelectorAll<HTMLButtonElement>('[data-equip]').forEach((b) =>
       b.addEventListener('click', () => {
-        const [slot, id] = b.dataset.equip!.split(':') as [CosmeticSlot, string];
+        const [slot, id] = b.dataset.equip!.split(':') as [RewardSlot, string];
         this.cb.onEquip(slot, id);
         body.querySelectorAll<HTMLButtonElement>('[data-equip]').forEach((x) => {
-          const [s2, i2] = x.dataset.equip!.split(':') as [CosmeticSlot, string];
+          const [s2, i2] = x.dataset.equip!.split(':') as [RewardSlot, string];
           const on = this.cb.isEquipped(s2, i2);
           x.textContent = on ? 'Equipped' : 'Equip';
           x.disabled = on;
@@ -295,14 +296,14 @@ export class CratesPanel {
   }
 
   private cardHtml(it: DropItem, i: number): string {
-    const item = findItem(it.slot, it.id);
+    const item = findRewardItem(it.slot, it.id);
     const r = RARITY_BY_ID.get(it.rarity)!;
     const equipped = this.cb.isEquipped(it.slot, it.id);
     return `<div class="crates-card rarity-${r.id}" style="--r:${r.color}; --i:${i}">
       <span class="crates-card-swatch" style="background:${swatchOf(it.slot, it.id)}"></span>
       <span class="crates-card-rarity">${esc(r.name)}</span>
       <span class="crates-card-name">${esc(item?.name ?? it.id)}</span>
-      <span class="crates-card-slot">${esc(SLOT_NAMES[it.slot] ?? SLOTS.find((s) => s.id === it.slot)?.label ?? it.slot)}</span>
+      <span class="crates-card-slot">${esc(SLOT_NAMES[it.slot] ?? REWARD_SLOTS.find((s) => s.id === it.slot)?.label ?? it.slot)}</span>
       <button type="button" class="hud-chip crates-equip" data-equip="${it.slot}:${esc(it.id)}" ${equipped ? 'disabled' : ''}>${equipped ? 'Equipped' : 'Equip'}</button>
     </div>`;
   }
