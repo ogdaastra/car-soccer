@@ -396,6 +396,7 @@ export const PAINTS: Record<string, CosmeticItem & PaintColour> = {
   silver: paint('silver', 'Silver', 0x9aa4b2, 0x1e2530, 0xe2e8f0, 'Cool grey metal.'),
   graphite: paint('graphite', 'Graphite', 0x374151, 0x0b0f17, 0xf97316, 'Dark grey with orange trim.'),
   black: paint('black', 'Midnight Black', 0x111318, 0x05060a, 0xa3e635, 'Stealthy black.'),
+  gold: paint('gold', 'Gold', 0xd4a017, 0x2a1d04, 0xfff1a8, 'Solid gold. Concept.'),
   forest: paint('forest', 'Forest', 0x166534, 0x07160d, 0xbbf7d0, 'Dark woodland green.'),
 };
 

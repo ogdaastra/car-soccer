@@ -110,7 +110,8 @@
       "cobalt": "stock", "white": "stock", "black": "stock", "silver": "stock", "graphite": "stock", "sand": "stock",
       "crimson": "primer", "sky": "primer", "lime": "primer", "lemon": "primer", "forest": "primer",
       "emerald": "chopshop", "teal": "chopshop", "royal": "chopshop", "burgundy": "chopshop", "sunset": "chopshop",
-      "pink": "rally", "bronze": "rally"
+      "pink": "rally", "bronze": "rally",
+      "gold": "concept"
     }
   },
   "crates": {
