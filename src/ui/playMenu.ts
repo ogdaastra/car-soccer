@@ -1,10 +1,13 @@
 import type { BotDifficulty } from '../bots/botBrain';
 import type { MatchFormat } from '../net/protocol';
-import type { GameModeId } from '../physics/constants';
+import type { GameModeId, MapLightingTheme } from '../physics/constants';
+import { MAPS } from './onlineModal';
 import { TRAINING_PACKS } from '../training/trainingPacks';
 
 export interface PlayMenuCallbacks {
-  onStartBotMatch: (format: MatchFormat, mode: GameModeId, difficulty: BotDifficulty, boss: boolean) => void;
+  onStartBotMatch: (format: MatchFormat, mode: GameModeId, difficulty: BotDifficulty, boss: boolean, map: MapLightingTheme) => void;
+  /** the map you're on now, so the picker starts there */
+  getMap: () => MapLightingTheme;
   onStartTraining: (packId: string) => void;
   onOpenChange: (open: boolean) => void;
 }
@@ -30,6 +33,7 @@ export class PlayMenu {
   private mode: GameModeId = 'soccar';
   private difficulty: BotDifficulty = 'pro';
   private boss = false;
+  private map: MapLightingTheme = 'day';
 
   constructor(parent: HTMLElement, private readonly cb: PlayMenuCallbacks) {
     this.root = document.createElement('div');
@@ -45,6 +49,7 @@ export class PlayMenu {
     this.isOpen = open;
     this.root.classList.toggle('hidden', !open);
     if (open) {
+      this.map = this.cb.getMap();
       this.render();
       this.root.querySelector<HTMLElement>('#play-start')?.focus({ preventScroll: true });
     }
@@ -95,6 +100,7 @@ export class PlayMenu {
             <div class="play-modes">${modes}</div>
             <div class="play-fields">
               <div class="play-field"><span class="play-label">Team size</span>${this.seg<MatchFormat>('format', 'Team size', FORMATS.map((f) => [f, f]), this.format)}</div>
+              <div class="play-field"><span class="play-label">Map</span>${this.seg<MapLightingTheme>('map', 'Map', MAPS.map((m) => [m.id, m.name]), this.map)}</div>
               <div class="play-field"><span class="play-label">Bot skill</span>${this.seg<BotDifficulty>('diff', 'Bot skill', SKILLS, this.difficulty)}</div>
             </div>
             <button type="button" class="play-boss ${this.boss ? 'on' : ''}" data-boss="toggle" role="switch" aria-checked="${this.boss}">
@@ -126,6 +132,9 @@ export class PlayMenu {
     this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) =>
       b.addEventListener('click', () => { this.mode = b.dataset.mode as GameModeId; this.render(); })
     );
+    this.root.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((b) =>
+      b.addEventListener('click', () => { this.map = b.dataset.map as MapLightingTheme; this.render(); })
+    );
     this.root.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((b) =>
       b.addEventListener('click', () => { this.difficulty = b.dataset.diff as BotDifficulty; this.render(); })
     );
@@ -135,7 +144,7 @@ export class PlayMenu {
     });
     this.root.querySelector('#play-start')!.addEventListener('click', () => {
       this.setOpen(false);
-      this.cb.onStartBotMatch(this.format, this.mode, this.difficulty, this.boss);
+      this.cb.onStartBotMatch(this.format, this.mode, this.difficulty, this.boss, this.map);
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-pack]').forEach((b) =>
       b.addEventListener('click', () => {

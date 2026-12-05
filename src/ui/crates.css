@@ -379,3 +379,9 @@
 .body-card.is-locked:hover { opacity: 0.8; }
 .body-card-lock { margin-left: 6px; font: 650 11.5px/1 var(--font-sans); color: #ff4b3e; }
 .body-card.is-denied { animation: nk-deny 0.32s ease; }
+
+/* Nitro Vault: the mega drop every 50 levels */
+.crates-road-step.is-vault .nk-crate { width: 52px; opacity: 1; filter: drop-shadow(0 0 10px rgba(255, 207, 77, 0.55)); }
+.crates-row.is-vault { border-color: rgba(255, 207, 77, 0.45); box-shadow: inset 0 0 0 1px rgba(255, 207, 77, 0.18); }
+.crates-stage.is-vault .crates-frost { top: 30px; }
+@media (max-width: 560px) { .crates-road-step.is-vault .nk-crate { width: 38px; } }

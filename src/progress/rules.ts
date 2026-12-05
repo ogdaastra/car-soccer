@@ -9,7 +9,7 @@ import rewardsJson from '../../api/src/rewards.json';
 import type { RewardSlot } from '../cosmetics/catalog';
 
 export type RarityId = 'stock' | 'primer' | 'chopshop' | 'rally' | 'pro' | 'concept' | 'contraband';
-export type CrateTier = 'can' | 'bottle' | 'tank';
+export type CrateTier = 'can' | 'bottle' | 'tank' | 'vault';
 
 export interface Rarity {
   id: RarityId;
@@ -21,7 +21,7 @@ export interface CrateDef {
   name: string;
   size: string;
   blurb: string;
-  rolls: string[];
+  rolls: (string | { table: string; chance: number })[];
 }
 
 interface RewardsData {
@@ -93,6 +93,7 @@ export function levelNeed(level: number): number {
 
 /** Level 1 and every 5th level: medium. Every 10th: big. Otherwise small. */
 export function crateTierForLevel(level: number): CrateTier {
+  if (level > 0 && level % 50 === 0) return 'vault';
   if (level > 0 && level % 10 === 0) return 'tank';
   if (level === 1 || (level > 0 && level % 5 === 0)) return 'bottle';
   return 'can';
@@ -243,8 +244,10 @@ export function rollCrate(owned: string[], tier: CrateTier, rng: () => number = 
   const have = new Set(owned);
   const items: DropItem[] = [];
   let bonusXp = 0;
-  for (const table of def.rolls) {
-    const rarity = pickWeighted(REWARDS.odds[table], rng);
+  for (const roll of def.rolls as (string | { table: string; chance: number })[]) {
+    const table = typeof roll === 'string' ? roll : roll.table;
+    if (typeof roll !== 'string' && rng() >= roll.chance) continue;
+    const rarity = pickWeighted(REWARDS.odds[table as keyof typeof REWARDS.odds], rng);
     const start = RARITY_IDS.indexOf(rarity);
     const order = [...RARITY_IDS.slice(start), ...RARITY_IDS.slice(0, start).reverse()];
     let got: string | null = null;
