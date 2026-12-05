@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import './style.css';
 import './ui/menus.css';
+import './ui/touch.css';
 import { GameModeId, MapLightingTheme, RL_CONST } from './physics/constants';
 import { RocketSimClient, CarControlsInput, SimSnapshot } from './physics/simClient';
 import { InputManager } from './input/inputManager';
+import { TouchControls } from './input/touchControls';
 import {
   KeybindMap,
   PersistedLabSettingsV1,
@@ -823,6 +825,8 @@ async function bootstrap(): Promise<void> {
   let onlineModal!: OnlineModal;
   let online!: OnlineManager;
   let input!: InputManager;
+  let touchControls: TouchControls | null = null;
+  let touchSuspended = false;
 
   const ensureArenaMode = (mode: GameModeId) => {
     if (mode !== lastArenaRenderedMode) {
@@ -849,6 +853,8 @@ async function bootstrap(): Promise<void> {
     // Replays also lock driving, but (like RL) keep tracking held keys/buttons so a player can hold
     // boost/throttle through the replay + kickoff countdown and launch instantly at GO.
     const locked = uiLocked || replayManager.isPlaying;
+    touchSuspended = uiLocked;
+    touchControls?.setSuspended(uiLocked || replayManager.kind === 'theater');
     input.controlsLocked = locked;
     input.trackHeldWhileLocked = !uiLocked;
     if (locked) {
@@ -1341,6 +1347,7 @@ async function bootstrap(): Promise<void> {
     onToggleDebug: () => setDebugOverlay(!labState.debugHitbox),
   });
   input.settings = { ...labState.input };
+  touchControls = new TouchControls(hudRoot, input);
 
   // ---------- Garage, Play menu (bots + training) ----------
   const applyLoadout = (next: Loadout) => {
@@ -1508,6 +1515,12 @@ async function bootstrap(): Promise<void> {
     if (e.code === 'Tab') tabScoreboard.setVisible(false);
   });
   window.addEventListener('blur', () => tabScoreboard.setVisible(false));
+  // Touch: tap the score at the top to show or hide the full scoreboard
+  document.getElementById('match-scoreboard')?.addEventListener('click', () => {
+    if (!touchControls?.isActive) return;
+    tabScoreboard.setVisible(!tabScoreboard.visible);
+    tabScoreboard.update(online.roomState, formatClock());
+  });
   window.setInterval(() => tabScoreboard.update(online.roomState, formatClock()), 250);
 
   // ---------- Accounts (Azure Static Web Apps sign-in) + beta rewards ----------
@@ -1659,6 +1672,8 @@ async function bootstrap(): Promise<void> {
       persistNow();
     },
     onStartCapture: (cb) => input.startCapture(cb),
+    getTouchSettings: () => touchControls?.settings ?? null,
+    onTouchSettingsChange: (s) => touchControls?.setSettings(s),
     onCancelCapture: () => input.cancelCapture(),
     getGamepadStyle: () => input.gamepadStyle,
     onKickoffPreset: (preset) => resetFreePlay(preset),
@@ -2426,6 +2441,7 @@ async function bootstrap(): Promise<void> {
         skipNeeded: online.roomState?.replaySkipNeeded,
       });
 
+      touchControls?.setSuspended(touchSuspended || replayManager.kind === 'theater');
       hud.update(repSt, replayManager.cameraMode === 'ball_cam', input.gamepadConnected, smoothFps, replayManager.speed, now, {
         isOnline: isOnlineActive,
         isHost: online.isHost,
@@ -2547,6 +2563,8 @@ async function bootstrap(): Promise<void> {
         meta: null,
       });
 
+      touchControls?.setSuspended(touchSuspended || replayManager.kind === 'theater');
+      touchControls?.update(st.carBoost, st.infiniteBoost || st.gameMode === 'heatseeker', cameraController.ballCam, st.isOnGround);
       hud.update(st, cameraController.ballCam, input.gamepadConnected, smoothFps, effectiveTimeScale * slomo, now, {
         isOnline: isOnlineActive,
         isHost: online.isHost,

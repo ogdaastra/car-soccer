@@ -23,6 +23,7 @@ import {
 } from '../input/keybinds';
 
 import type { GraphicsDetail, TimeOfDay } from '../render/graphicsSettings';
+import type { TouchSettings } from '../input/touchControls';
 
 export type GraphicsQuality = 'performance' | 'balanced' | 'high' | 'custom';
 
@@ -69,6 +70,8 @@ export interface DrawerCallbacks {
   onInputChange: (inp: InputSettings) => void;
   onKeybindsChange: (kb: KeybindMap) => void;
   onStartCapture: (cb: CaptureCallbacks) => void;
+  getTouchSettings?: () => TouchSettings | null;
+  onTouchSettingsChange?: (s: TouchSettings) => void;
   onCancelCapture: () => void;
   getGamepadStyle: () => 'xbox' | 'ps';
   onKickoffPreset: (preset: number) => void;
@@ -648,7 +651,26 @@ export class SettingsDrawer {
       `;
     }).join('');
 
-    el.innerHTML = `
+    const ts = this.cb.getTouchSettings?.() ?? null;
+    const touchHtml = ts
+      ? `
+      <section class="lab-section">
+        <h3>Touch controls</h3>
+        <p class="lab-note" style="margin-bottom: 10px;">Stick on the left, Jump, Boost, Drift and Ball cam on the right. Auto shows them whenever you play with touch.</p>
+        <div class="seg-group" role="group" aria-label="Show touch controls" style="margin-bottom: 10px;">
+          <button class="seg-btn ${ts.mode === 'auto' ? 'active' : ''}" data-touch-mode="auto">Auto</button>
+          <button class="seg-btn ${ts.mode === 'on' ? 'active' : ''}" data-touch-mode="on">Always on</button>
+          <button class="seg-btn ${ts.mode === 'off' ? 'active' : ''}" data-touch-mode="off">Off</button>
+        </div>
+        <div class="seg-group" role="group" aria-label="Touch driving" style="margin-bottom: 12px;">
+          <button class="seg-btn ${ts.drive === 'hold' ? 'active' : ''}" data-touch-drive="hold">Hold stick to drive</button>
+          <button class="seg-btn ${ts.drive === 'stick' ? 'active' : ''}" data-touch-drive="stick">Push up to drive</button>
+        </div>
+        ${this.sliderHtml('touch-size', 'Button size', Math.round(ts.size * 100), 80, 130, 5, '%')}
+      </section>`
+      : '';
+
+    el.innerHTML = `${touchHtml}
       <section class="lab-section">
         <h3>Keybind presets</h3>
         <div class="preset-grid" style="margin-bottom: 10px;">
@@ -762,6 +784,20 @@ export class SettingsDrawer {
       this.state.input.airPitchSafety = (e.target as HTMLInputElement).checked;
       applyInp();
     });
+
+    if (ts) {
+      const applyTouch = (patch: Partial<TouchSettings>) => {
+        const cur = this.cb.getTouchSettings?.();
+        if (cur) this.cb.onTouchSettingsChange?.({ ...cur, ...patch });
+      };
+      el.querySelectorAll<HTMLButtonElement>('[data-touch-mode]').forEach((b) =>
+        b.addEventListener('click', () => { applyTouch({ mode: b.dataset.touchMode as TouchSettings['mode'] }); this.renderTab(); })
+      );
+      el.querySelectorAll<HTMLButtonElement>('[data-touch-drive]').forEach((b) =>
+        b.addEventListener('click', () => { applyTouch({ drive: b.dataset.touchDrive as TouchSettings['drive'] }); this.renderTab(); })
+      );
+      this.bindSlider(el, 'touch-size', '%', (v) => applyTouch({ size: v / 100 }));
+    }
 
     this.bindSlider(el, 'inp-dz', '', (v) => { this.state.input.controllerDeadzone = v; applyInp(); });
     this.bindSlider(el, 'inp-dodge-dz', '', (v) => { this.state.input.dodgeDeadzone = v; applyInp(); });

@@ -52,6 +52,12 @@ Plug in any standard controller — automatically detected with configurable Roc
 - `A (✕)`: Jump / Dodge · `B (○)`: Boost · `X (□)`: Powerslide & Free Air Roll
 - `LB (L1)` / `RB (R1)`: Air Roll Left / Right · `Y (△)`: Ball Cam · `Select`: Reset · `D-Pad`: Free Play Ball Controls
 
+### Touch (phones & tablets)
+On-screen controls appear automatically when you play with touch, and hide again when you use a keyboard or controller.
+- **Left half of the screen**: a floating stick appears under your thumb. Hold it to drive, slide left/right to steer, pull down to brake and reverse. In the air it pitches and turns the car, and jumping with it pushed flips that way.
+- **Right side**: Jump (big button), Boost (its ring is your boost meter), Drift (Air roll while airborne) and Ball cam. Slide your thumb from Boost onto Jump without lifting.
+- Tap the score at the top during a match for the full scoreboard. Settings → Controls → Touch controls has Auto / Always on / Off, the driving style (hold to drive, or push up to drive) and button size.
+
 ---
 
 ## Garage, Bots & Training
