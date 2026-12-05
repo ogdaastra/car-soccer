@@ -2,6 +2,7 @@
  * Cosmetics catalog: every item is an original design for this game.
  * A loadout is one item id per slot; it's saved locally and (online) shared with other players.
  */
+import { CAR_BODIES } from '../physics/constants';
 
 export type CosmeticSlot =
   | 'boostTrail'
@@ -510,3 +511,47 @@ export const TEAM_RGB: Record<0 | 1, [number, number, number]> = {
   0: [0.22, 0.55, 1.0],
   1: [1.0, 0.5, 0.12],
 };
+
+// ---------- Cars (bodies) ----------
+/**
+ * Car bodies as reward items. A body isn't part of the cosmetic loadout (it changes the hitbox,
+ * so it lives in the practice settings and the online profile), but Dominus and Fennec are earned
+ * from crates like any other part. "car" is the reward slot for them.
+ */
+export type RewardSlot = CosmeticSlot | 'car';
+
+export interface CarItem extends CosmeticItem {
+  bodyIndex: number;
+}
+
+const CAR_SWATCHES: Record<string, string[]> = {
+  octane: ['#0b7be6', '#0c1b33'],
+  dominus: ['#ff4b3e', '#1a0a0a', '#ffb224'],
+  plank: ['#64748b', '#0f172a'],
+  breakout: ['#22c55e', '#052e16'],
+  hybrid: ['#a855f7', '#1e1b4b'],
+  merc: ['#94a3b8', '#1f2937'],
+  fennec: ['#ff4b3e', '#1a0a0a', '#e5e7eb'],
+};
+
+export const CARS: Record<string, CarItem> = Object.fromEntries(
+  CAR_BODIES.map((b) => {
+    const id = b.name.toLowerCase();
+    return [id, { id, name: b.name, blurb: b.tagline, swatch: CAR_SWATCHES[id] ?? ['#475569'], bodyIndex: b.id }];
+  })
+);
+
+export function carIdForBody(bodyIndex: number): string {
+  return Object.values(CARS).find((c) => c.bodyIndex === bodyIndex)?.id ?? 'octane';
+}
+
+/** Every slot that has reward items: the car body first, then the cosmetic slots. */
+export const REWARD_SLOTS: Array<{ id: RewardSlot; label: string; items: CosmeticItem[] }> = [
+  { id: 'car', label: 'Car', items: Object.values(CARS) },
+  ...SLOTS,
+];
+
+/** findItem, plus car bodies */
+export function findRewardItem(slot: RewardSlot, id: string): CosmeticItem | undefined {
+  return slot === 'car' ? CARS[id] : findItem(slot, id);
+}

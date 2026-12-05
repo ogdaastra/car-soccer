@@ -14,7 +14,7 @@ import {
   unpackDropshotTiles,
 } from '../net/protocol';
 
-export type ReplayCameraMode = 'director' | 'ball_cam' | 'car_cam';
+export type ReplayCameraMode = 'director' | 'ball_cam' | 'car_cam' | 'free';
 export type ReplayPlaybackKind = 'none' | 'goal_instant' | 'theater';
 
 export interface ReplayFrame {

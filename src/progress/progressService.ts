@@ -5,7 +5,8 @@
  * server: wins are reported to /api/progress/win and crates are opened by the server. Everyone else
  * (guests, local dev, other hosts) keeps progress on this device with the same rules.
  */
-import type { CosmeticSlot, Loadout } from '../cosmetics/catalog';
+import type { CosmeticSlot, Loadout, RewardSlot } from '../cosmetics/catalog';
+import { carIdForBody } from '../cosmetics/catalog';
 import { DEFAULT_LOADOUT } from '../cosmetics/catalog';
 import {
   Crate,
@@ -143,7 +144,7 @@ export class ProgressService {
   }
 
   /** Can the player equip this item? Starters, free items and anything outside the reward table always. */
-  owns(slot: CosmeticSlot, id: string): boolean {
+  owns(slot: RewardSlot, id: string): boolean {
     if (isBetaItem(slot, id)) return this.hasBeta;
     if (isFreeItem(slot, id) || isStarter(slot, id) || !rarityOf(slot, id)) return true;
     return this.owned.has(itemKey(slot, id));
@@ -156,6 +157,11 @@ export class ProgressService {
       if (!this.owns(slot, out[slot])) out[slot] = DEFAULT_LOADOUT[slot];
     }
     return out;
+  }
+
+  /** Can the player drive this car body? (Dominus and Fennec are Contraband crate drops) */
+  ownsBody(bodyIndex: number): boolean {
+    return this.owns('car', carIdForBody(bodyIndex));
   }
 
   ownedCount(): number {

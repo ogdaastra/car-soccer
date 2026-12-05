@@ -1,7 +1,7 @@
-import { CosmeticItem, CosmeticSlot, GOAL_EXPLOSIONS, Loadout, SLOTS, findItem } from '../cosmetics/catalog';
+import { CARS, CosmeticItem, GOAL_EXPLOSIONS, Loadout, REWARD_SLOTS, RewardSlot, carIdForBody, findRewardItem } from '../cosmetics/catalog';
 import type { GoalExplosionKind } from '../cosmetics/catalog';
 import { HornStudio } from './hornStudio';
-import { BETA_RARITY, isBetaItem, rarityOf } from '../progress/rules';
+import { BETA_RARITY, isBetaItem, rarityOf, sortByRarity } from '../progress/rules';
 
 export interface GarageCallbacks {
   onLoadoutChange: (loadout: Loadout) => void;
@@ -13,19 +13,23 @@ export interface GarageCallbacks {
   onPreviewEngine: () => void;
   onOpenChange: (open: boolean) => void;
   /** Whether the player owns an item (earned from crates, a starter, or a beta reward) */
-  isUnlocked: (slot: CosmeticSlot, item: CosmeticItem) => boolean;
+  isUnlocked: (slot: RewardSlot, item: CosmeticItem) => boolean;
   /** A locked beta reward was clicked (opens the account panel) */
-  onLockedClick: (slot: CosmeticSlot, item: CosmeticItem) => void;
+  onLockedClick: (slot: RewardSlot, item: CosmeticItem) => void;
+  /** The car body you drive (an index into CAR_BODIES) */
+  getBody: () => number;
+  onSelectBody: (bodyIndex: number) => void;
   /** Level, crates waiting and how many parts are owned, for the header */
   getProgress: () => { level: number; crates: number; owned: number; total: number };
   onOpenCrates: () => void;
 }
 
 /** The Garage rail: slots grouped the way you'd build a car, with sentence-case names. */
-const GROUPS: Array<{ name: string; slots: Array<[CosmeticSlot, string]> }> = [
+const GROUPS: Array<{ name: string; slots: Array<[RewardSlot, string]> }> = [
   {
     name: 'Car',
     slots: [
+      ['car', 'Body'],
       ['paint', 'Paint'],
       ['finish', 'Finish'],
       ['decal', 'Decal'],
@@ -42,7 +46,7 @@ const GROUPS: Array<{ name: string; slots: Array<[CosmeticSlot, string]> }> = [
 const SLOT_LABEL = new Map(GROUPS.flatMap((g) => g.slots));
 
 /** Rarity (or beta) shown on an item */
-function rarityTag(slot: CosmeticSlot, it: CosmeticItem): { name: string; color: string } | null {
+function rarityTag(slot: RewardSlot, it: CosmeticItem): { name: string; color: string } | null {
   if (isBetaItem(slot, it.id)) return BETA_RARITY;
   return rarityOf(slot, it.id);
 }
@@ -67,7 +71,7 @@ export class Garage {
   /** Force the boost flame on in the preview */
   public previewBoost = true;
   private root: HTMLElement;
-  private activeSlot: CosmeticSlot = 'boostTrail';
+  private activeSlot: RewardSlot = 'boostTrail';
   private loadout: Loadout;
 
   constructor(parent: HTMLElement, loadout: Loadout, private readonly cb: GarageCallbacks) {
@@ -107,11 +111,22 @@ export class Garage {
     if (this.isOpen) this.render();
   }
 
-  private equip(slot: CosmeticSlot, id: string): void {
-    const item = findItem(slot, id);
+  /** What's equipped in a slot (the car body isn't part of the loadout) */
+  private current(slot: RewardSlot): string {
+    return slot === 'car' ? carIdForBody(this.cb.getBody()) : this.loadout[slot];
+  }
+
+  private equip(slot: RewardSlot, id: string): void {
+    const item = findRewardItem(slot, id);
     if (item && !this.cb.isUnlocked(slot, item)) {
       if (isBetaItem(slot, id)) this.cb.onLockedClick(slot, item);
       else this.flashLocked(id);
+      return;
+    }
+    if (slot === 'car') {
+      const car = CARS[id];
+      if (car) this.cb.onSelectBody(car.bodyIndex);
+      this.render();
       return;
     }
     this.loadout = { ...this.loadout, [slot]: id };
@@ -144,9 +159,9 @@ export class Garage {
   }
 
   /** Name + swatch of what's equipped in a slot (gallery horns aren't in the catalog) */
-  private equippedInfo(slot: CosmeticSlot): { name: string; blurb: string; swatch: string } {
-    const id = this.loadout[slot];
-    const it = findItem(slot, id);
+  private equippedInfo(slot: RewardSlot): { name: string; blurb: string; swatch: string } {
+    const id = this.current(slot);
+    const it = findRewardItem(slot, id);
     if (it) return { name: it.name, blurb: it.blurb, swatch: swatchCss(it) };
     if (slot === 'goalHorn' && id?.startsWith('clip:')) {
       return { name: 'Community horn', blurb: 'A clip from the horn gallery. It plays when you score.', swatch: 'linear-gradient(135deg, #ffb224, #ff7a1a)' };
@@ -154,10 +169,10 @@ export class Garage {
     return { name: 'Default', blurb: '', swatch: '#2a2d35' };
   }
 
-  private renderedSlot: CosmeticSlot | null = null;
+  private renderedSlot: RewardSlot | null = null;
 
   private render(): void {
-    const slot = SLOTS.find((s) => s.id === this.activeSlot) ?? SLOTS[0];
+    const slot = REWARD_SLOTS.find((s) => s.id === this.activeSlot) ?? REWARD_SLOTS[1];
     // keep scroll positions when re-rendering the same category (e.g. after equipping)
     const prevMain = this.root.querySelector<HTMLElement>('.garage-main')?.scrollTop ?? 0;
     const prevRail = this.root.querySelector<HTMLElement>('.garage-rail');
@@ -190,9 +205,9 @@ export class Garage {
     ).join('');
 
     let ownedInSlot = 0;
-    const items = slot.items
+    const items = sortByRarity(slot.id, slot.items)
       .map((it) => {
-        const equipped = this.loadout[slot.id] === it.id;
+        const equipped = this.current(slot.id) === it.id;
         const locked = !this.cb.isUnlocked(slot.id, it);
         if (!locked) ownedInSlot++;
         const tag = rarityTag(slot.id, it);
@@ -254,7 +269,7 @@ export class Garage {
     const tabs = [...this.root.querySelectorAll<HTMLButtonElement>('[data-slot]')];
     tabs.forEach((b, i) => {
       b.addEventListener('click', () => {
-        this.activeSlot = b.dataset.slot as CosmeticSlot;
+        this.activeSlot = b.dataset.slot as RewardSlot;
         this.render();
       });
       // roving focus between categories with the arrow keys
@@ -263,7 +278,7 @@ export class Garage {
         if (!step) return;
         e.preventDefault();
         const next = tabs[(i + step + tabs.length) % tabs.length];
-        this.activeSlot = next.dataset.slot as CosmeticSlot;
+        this.activeSlot = next.dataset.slot as RewardSlot;
         this.render();
         this.root.querySelector<HTMLElement>(`[data-slot="${next.dataset.slot}"]`)?.focus();
       });
@@ -274,10 +289,10 @@ export class Garage {
     const spotBlurb = this.root.querySelector<HTMLElement>('#garage-spot-blurb')!;
     const spot = this.root.querySelector<HTMLElement>('.garage-spot')!;
     const spotStatus = this.root.querySelector<HTMLElement>('#garage-spot-status')!;
-    const equippedItem = findItem(slot.id, this.loadout[slot.id]) ?? null;
+    const equippedItem = findRewardItem(slot.id, this.current(slot.id)) ?? null;
     const showSpot = (it: CosmeticItem | null) => {
       const shown = it ?? null;
-      const isEquipped = !shown || this.loadout[slot.id] === shown.id;
+      const isEquipped = !shown || this.current(slot.id) === shown.id;
       spotName.textContent = shown ? shown.name : eq.name;
       spotBlurb.textContent = shown ? shown.blurb : eq.blurb;
       const subject = shown ?? equippedItem;

@@ -27,8 +27,9 @@
     "goalHorn": "stadium",
     "paint": "cobalt"
   },
-  "free": { "goalHorn": ["custom"] },
+  "free": { "goalHorn": ["custom"], "car": ["octane", "plank", "breakout", "hybrid", "merc"] },
   "items": {
+    "car": { "dominus": "contraband", "fennec": "contraband" },
     "boostTrail": {
       "standard": "stock", "ember": "stock", "toxic": "stock",
       "cumulus": "primer", "ribbon": "primer", "pixel": "primer", "team": "primer",
