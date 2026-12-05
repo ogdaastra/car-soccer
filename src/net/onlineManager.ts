@@ -27,6 +27,7 @@ import {
   encodeSnapshotPacket,
   generateRoomCode,
   sanitizePlayerName,
+  HostAdminCommand,
 } from './protocol';
 import { SnapshotInterpolator } from './snapshotInterpolator';
 
@@ -50,6 +51,8 @@ export interface BackendCapabilities {
 }
 
 export interface OnlineCallbacks {
+  /** the host removed us from the room */
+  onKicked?: (message: string) => void;
   onRoomState: (state: RoomStatePayload | null) => void;
   onQueueStatus: (status: QueueStatusPayload | null) => void;
   onStatusChange: (status: string, isError?: boolean) => void;
@@ -2264,6 +2267,10 @@ export class OnlineManager {
       this.pingMs = Math.max(1, Math.round(performance.now() - msg.ts));
     } else if (msg.type === 'error') {
       this.setStatus(msg.message, true);
+    } else if (msg.type === 'kicked') {
+      this.disconnect();
+      this.setStatus(msg.message, true);
+      this.cb.onKicked?.(msg.message);
     }
   }
 
@@ -2414,6 +2421,34 @@ export class OnlineManager {
       keep.push(brain);
     }
     this.botBrains = keep;
+  }
+
+  /** Room host only: change the score, players or settings, in the lobby or mid-match. */
+  hostAdmin(cmd: HostAdminCommand): void {
+    if (this.mode === 'p2p_host' && this.hostEngine) {
+      if (cmd.action === 'kick') this.dropGuest(cmd.playerId, 'The host removed you from the room.');
+      this.hostEngine.hostAdmin(cmd);
+      this.syncBotBrains();
+    } else if (this.isHost) {
+      this.sendClientControl({ type: 'host_admin', cmd });
+    }
+  }
+
+  /** Tell a guest they were removed, then close their connection (host side). */
+  private dropGuest(peerId: string, message: string): void {
+    const raw = JSON.stringify({ type: 'kicked', message } satisfies ServerControlMsg);
+    if (this.azureGuests.has(peerId)) {
+      this.sendToAzureGuest(peerId, raw);
+      window.setTimeout(() => this.removeAzureGuest(peerId), 400);
+    }
+    const ch = this.guestChannels.get(peerId);
+    if (ch) {
+      try { ch.ctrl?.send(raw); } catch { /* ignore */ }
+      window.setTimeout(() => {
+        try { ch.ctrl?.close(); ch.fast?.close(); } catch { /* ignore */ }
+        this.guestChannels.delete(peerId);
+      }, 400);
+    }
   }
 
   setFillWithBots(v: boolean): void {

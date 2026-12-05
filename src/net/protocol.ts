@@ -146,7 +146,18 @@ export interface QueueStatusPayload {
   needed: number;
 }
 
+/** What the room's host can change at any time, from the lobby or mid-match */
+export type HostAdminCommand =
+  | { action: 'score'; team: 0 | 1; delta: 1 | -1 }
+  | { action: 'kick'; playerId: string }
+  | { action: 'move'; playerId: string; team: 0 | 1 }
+  | { action: 'add_bot'; team: 0 | 1 }
+  | { action: 'length'; seconds: number }
+  | { action: 'reset_kickoff' }
+  | { action: 'end_match' };
+
 export type ClientControlMsg =
+  | { type: 'host_admin'; cmd: HostAdminCommand }
   | {
       type: 'hello';
       name: string;
@@ -179,7 +190,8 @@ export type ServerControlMsg =
   | ChatMessagePayload
   | QueueStatusPayload
   | { type: 'pong'; ts: number }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  | { type: 'kicked'; message: string };
 
 export interface NetInputSample {
   seq: number;

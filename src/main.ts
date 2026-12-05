@@ -722,6 +722,17 @@ async function bootstrap(): Promise<void> {
     drawer?.syncTimeOfDay(p.tod);
   };
 
+  /** Pick a map from a menu: its own native time of day, and (when hosting) the room's map too. */
+  const selectMap = (theme: MapLightingTheme) => {
+    if (theme === labState.mapTheme) {
+      online?.setLocalMap(theme, labState.timeOfDay);
+      return;
+    }
+    labState.timeOfDay = nativeTimeOfDay(theme);
+    applyMapTheme(theme);
+    drawer?.syncTimeOfDay(labState.timeOfDay);
+  };
+
   const applyMapTheme = (theme: MapLightingTheme, persist = true) => {
     endStadiumMood();
     labState.mapTheme = theme;
@@ -1394,6 +1405,8 @@ async function bootstrap(): Promise<void> {
     onSetFormat: (fmt) => online.setFormat(fmt),
     onSetGameMode: (mode) => online.setGameMode(mode),
     onSetFillBots: (fill) => online.setFillWithBots(fill),
+    onSetMap: (theme) => selectMap(theme),
+    onHostAdmin: (cmd) => online.hostAdmin(cmd),
     onStartMatch: () => online.startMatch(),
     onRematch: () => online.rematch(),
     onReturnLobby: () => online.returnToLobby(),
@@ -1602,14 +1615,16 @@ async function bootstrap(): Promise<void> {
 
   let botMatchBoss = false;
   playMenu = new PlayMenu(document.body, {
-    onStartBotMatch: (format, mode, difficulty, boss) => {
+    onStartBotMatch: (format, mode, difficulty, boss, map) => {
       botMatchBoss = boss;
+      selectMap(map);
       training?.stop();
       if (replayManager.isPlaying) replayManager.stop();
       online.startBotMatch(format, mode, getLocalProfile(onlineModal.playerName || 'You'), difficulty, encodeLoadout(loadout), boss);
       syncControlsLock();
     },
     onStartTraining: startTraining,
+    getMap: () => labState.mapTheme,
     onOpenChange: () => syncControlsLock(),
   });
 

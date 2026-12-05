@@ -140,9 +140,11 @@ export class CratesPanel {
       .map((tier) => {
         const def = CRATES[tier];
         const rows = def.rolls
-          .map((table, i) => {
+          .map((roll, i) => {
+            const table = typeof roll === 'string' ? roll : roll.table;
+            const chance = typeof roll === 'string' ? 1 : roll.chance;
             const w = REWARDS.odds[table];
-            const sum = Object.values(w).reduce((a, b) => a + (b ?? 0), 0);
+            const sum = Object.values(w).reduce<number>((a, b) => a + (b ?? 0), 0) / chance;
             const cells = RARITIES.filter((r) => w[r.id]).map((r) => `<span style="--r:${r.color}">${esc(r.name)} ${(((w[r.id] ?? 0) / sum) * 100).toFixed(((w[r.id] ?? 0) / sum) * 100 < 1 ? 2 : 0)}%</span>`).join('');
             return `<div class="crates-odds-roll"><span class="crates-odds-n">Part ${i + 1}</span>${cells}</div>`;
           })

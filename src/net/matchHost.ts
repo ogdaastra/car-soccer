@@ -38,6 +38,7 @@ export interface MatchHostCallbacks {
   onChatMessage?: (msg: ChatMessagePayload) => void;
 }
 
+import type { HostAdminCommand } from './protocol';
 const MATCH_DURATION_SEC = 300; // Standard 5:00 Rocket League match
 const COUNTDOWN_SEC = 3.0;
 const POST_GOAL_TICKS = 600; // 5.0 game seconds (~5.53s wall time) to show the full goal explosion
@@ -88,7 +89,11 @@ export class MatchHostEngine {
 
   public blueScore = 0;
   public orangeScore = 0;
+  /** match length set by the host; 0 = no time limit */
+  public matchDurationSec = MATCH_DURATION_SEC;
   public matchTimeSec = MATCH_DURATION_SEC;
+  /** players the host removed; they can't rejoin this room */
+  private kicked = new Set<string>();
   public countdownSec = 0;
   public overtime = false;
   public winnerTeam: -1 | 0 | 1 = -1;
@@ -132,6 +137,7 @@ export class MatchHostEngine {
   ): ManagedPlayer | null {
     const existing = this.players.find((p) => p.id === id);
     if (existing) return existing;
+    if (this.kicked.has(id)) return null;
 
     const maxPerTeam = FORMAT_MAX_PER_TEAM[this.format];
     const isBot = id.startsWith('bot-');
@@ -287,17 +293,107 @@ export class MatchHostEngine {
     this.cb.onRoomStateChanged();
   }
 
+  private get inMatch(): boolean {
+    return this.phase !== 'lobby' && this.phase !== 'post_match';
+  }
+
+  /** Works mid-match too: extra bots leave when the teams shrink, and the next kickoff uses the new size. */
   setFormat(format: MatchFormat): void {
-    if (this.phase !== 'lobby') return;
+    if (this.format === format || !FORMAT_MAX_PER_TEAM[format]) return;
+    const max = FORMAT_MAX_PER_TEAM[format];
+    for (const t of [0, 1] as const) {
+      const humans = this.players.filter((p) => p.team === t && !p.id.startsWith('bot-')).length;
+      if (humans > max) return; // a team has more people than the new size allows
+    }
     this.format = format;
+    for (const t of [0, 1] as const) {
+      let onTeam = this.players.filter((p) => p.team === t);
+      while (onTeam.length > max) {
+        const bot = [...onTeam].reverse().find((p) => p.id.startsWith('bot-'));
+        if (!bot) break;
+        this.players.splice(this.players.indexOf(bot), 1);
+        onTeam = this.players.filter((p) => p.team === t);
+      }
+    }
+    if (this.inMatch) {
+      if (this.fillWithBots) this.addFillBots();
+      this.rebuildSimRosterAndKickoff();
+    }
     this.cb.onRoomStateChanged();
   }
 
+  /** Works mid-match too: the score stays and play restarts from a kickoff in the new mode. */
   setGameMode(mode: GameModeId): void {
-    if (this.phase !== 'lobby') return;
     if (this.gameMode === mode) return;
     this.gameMode = mode;
     this.sim.setGameMode(mode);
+    if (this.inMatch) this.rebuildSimRosterAndKickoff();
+    this.cb.onRoomStateChanged();
+  }
+
+  /** Host controls, usable at any time (lobby or mid-match). */
+  hostAdmin(cmd: HostAdminCommand): void {
+    switch (cmd.action) {
+      case 'score': {
+        const d = cmd.delta > 0 ? 1 : -1;
+        if (cmd.team === 0) this.blueScore = Math.max(0, this.blueScore + d);
+        else this.orangeScore = Math.max(0, this.orangeScore + d);
+        // in Heatseeker a goal past the target ends it, like a real goal would
+        if (this.inMatch && this.phase === 'playing' && this.gameMode === 'heatseeker' && this.isMatchDecidedAfterGoal()) this.finishMatch();
+        break;
+      }
+      case 'kick': {
+        if (cmd.playerId === this.hostId) return;
+        if (!cmd.playerId.startsWith('bot-')) this.kicked.add(cmd.playerId);
+        const wasFill = this.fillWithBots;
+        this.fillWithBots = false; // don't hand a kicked player's car to a bot automatically
+        this.removePlayer(cmd.playerId);
+        this.fillWithBots = wasFill;
+        break;
+      }
+      case 'move': {
+        const p = this.players.find((x) => x.id === cmd.playerId);
+        if (!p || p.team === cmd.team) return;
+        const max = FORMAT_MAX_PER_TEAM[this.format];
+        if (this.players.filter((x) => x.team === cmd.team).length >= max) return;
+        p.team = cmd.team;
+        p.paintIndex = cmd.team === 0 ? 0 : 1;
+        if (this.inMatch) this.rebuildSimRosterAndKickoff();
+        break;
+      }
+      case 'add_bot': {
+        const max = FORMAT_MAX_PER_TEAM[this.format];
+        if (this.players.filter((p) => p.team === cmd.team).length >= max) return;
+        const names = ['Sprocket', 'Nitro', 'Gizmo', 'Bolt', 'Torque', 'Piston', 'Dash', 'Rivet', 'Turbo', 'Axle'];
+        const id = `bot-f${this.botSeq++}`;
+        const bot = this.addPlayer(id, names[this.botSeq % names.length], Math.floor(Math.random() * 7), 1);
+        if (!bot) return;
+        if (bot.team !== cmd.team) {
+          bot.team = cmd.team;
+          bot.paintIndex = cmd.team === 0 ? 0 : 1;
+        }
+        if (this.inMatch) this.rebuildSimRosterAndKickoff();
+        break;
+      }
+      case 'length': {
+        const next = Math.max(0, Math.min(3600, Math.round(cmd.seconds)));
+        if (this.inMatch && !this.overtime) {
+          if (next <= 0) this.matchTimeSec = Math.max(0, this.matchDurationSec - this.matchTimeSec);
+          else if (this.matchDurationSec <= 0) this.matchTimeSec = Math.max(1, next - this.matchTimeSec);
+          else this.matchTimeSec = Math.max(1, this.matchTimeSec + (next - this.matchDurationSec));
+        } else if (!this.inMatch) {
+          this.matchTimeSec = next;
+        }
+        this.matchDurationSec = next;
+        break;
+      }
+      case 'reset_kickoff':
+        if (this.inMatch) this.rebuildSimRosterAndKickoff();
+        break;
+      case 'end_match':
+        if (this.inMatch) this.finishMatch();
+        break;
+    }
     this.cb.onRoomStateChanged();
   }
 
@@ -361,7 +457,7 @@ export class MatchHostEngine {
     if (this.players.length < 1) return;
     this.blueScore = 0;
     this.orangeScore = 0;
-    this.matchTimeSec = MATCH_DURATION_SEC;
+    this.matchTimeSec = this.matchDurationSec;
     this.overtime = false;
     this.winnerTeam = -1;
     this.lastScorerName = '';
@@ -637,6 +733,9 @@ export class MatchHostEngine {
 
       if (this.overtime) {
         this.matchTimeSec += stepGameSec;
+      } else if (this.matchDurationSec <= 0) {
+        // no time limit: the clock counts up and the match runs until the host ends it
+        this.matchTimeSec += stepGameSec;
       } else {
         this.matchTimeSec = Math.max(0, this.matchTimeSec - stepGameSec);
         if (this.matchTimeSec <= 0) {
@@ -709,7 +808,7 @@ export class MatchHostEngine {
       blueScore: this.blueScore,
       orangeScore: this.orangeScore,
       overtime: this.overtime,
-      matchDurationSec: MATCH_DURATION_SEC,
+      matchDurationSec: this.matchDurationSec,
       winnerTeam: this.winnerTeam,
       lastScorerName: this.lastScorerName,
       lastScorerTeam: this.lastScorerTeam,

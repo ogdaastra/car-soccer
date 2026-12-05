@@ -34,6 +34,7 @@ function levelNeed(level) {
 
 /** The crate you get for reaching a level */
 function crateTierForLevel(level) {
+  if (level > 0 && level % 50 === 0) return 'vault';
   if (level > 0 && level % 10 === 0) return 'tank';
   if (level === 1 || (level > 0 && level % 5 === 0)) return 'bottle';
   return 'can';
@@ -132,7 +133,10 @@ function rollCrate(p, tier, rng = Math.random) {
   const owned = new Set(p.owned);
   const items = [];
   let bonusXp = 0;
-  for (const table of def.rolls) {
+  for (const roll of def.rolls) {
+    // a roll is a table name, or { table, chance } for a part that only drops sometimes
+    const table = typeof roll === 'string' ? roll : roll.table;
+    if (typeof roll !== 'string' && rng() >= roll.chance) continue;
     const rarity = pickWeighted(R.odds[table], rng);
     const start = RARITY_IDS.indexOf(rarity);
     const order = [...RARITY_IDS.slice(start), ...RARITY_IDS.slice(0, start).reverse()];

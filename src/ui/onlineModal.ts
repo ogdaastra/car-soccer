@@ -1,5 +1,5 @@
-import { CAR_BODIES, GAME_MODE_LIST, GameModeId } from '../physics/constants';
-import { AzurePublicRoom, MatchFormat, QueueStatusPayload, RoomStatePayload } from '../net/protocol';
+import { CAR_BODIES, GAME_MODE_LIST, GameModeId, MapLightingTheme } from '../physics/constants';
+import { AzurePublicRoom, HostAdminCommand, MatchFormat, QueueStatusPayload, RoomStatePayload } from '../net/protocol';
 import { AzureConnectionPref, BackendCapabilities } from '../net/onlineManager';
 
 export interface OnlineModalCallbacks {
@@ -14,6 +14,10 @@ export interface OnlineModalCallbacks {
   onSetFormat: (format: MatchFormat) => void;
   onSetGameMode: (mode: GameModeId) => void;
   onSetFillBots?: (fill: boolean) => void;
+  /** host: room map (also used for rooms you create) */
+  onSetMap: (theme: MapLightingTheme) => void;
+  /** host: score, players and match length */
+  onHostAdmin: (cmd: HostAdminCommand) => void;
   onStartMatch: () => void;
   onRematch: () => void;
   onReturnLobby: () => void;
@@ -23,11 +27,26 @@ export interface OnlineModalCallbacks {
 
 const ONLINE_PREFS_KEY = 'rl_online_prefs_v1';
 
+export const MAPS: { id: MapLightingTheme; name: string }[] = [
+  { id: 'day', name: 'Stadium' },
+  { id: 'night', name: 'Night' },
+  { id: 'neon', name: 'Neon City' },
+  { id: 'snow', name: 'Winter' },
+];
+
+const LENGTHS: { sec: number; label: string }[] = [
+  { sec: 180, label: '3 min' },
+  { sec: 300, label: '5 min' },
+  { sec: 600, label: '10 min' },
+  { sec: 0, label: 'No limit' },
+];
+
 interface OnlinePrefs {
   name: string;
   wsUrl: string;
   format: MatchFormat;
   gameMode: GameModeId;
+  mapTheme: MapLightingTheme;
   connPref: AzureConnectionPref;
 }
 
@@ -61,6 +80,7 @@ function loadOnlinePrefs(): OnlinePrefs {
         wsUrl: typeof p.wsUrl === 'string' && p.wsUrl.trim() ? p.wsUrl.trim() : defaultWs,
         format: p.format === '2v2' || p.format === '3v3' || p.format === '4v4' ? p.format : '1v1',
         gameMode: p.gameMode === 'heatseeker' || p.gameMode === 'dropshot' || p.gameMode === 'snowday' || p.gameMode === 'hoops' ? p.gameMode : 'soccar',
+        mapTheme: MAPS.some((m) => m.id === p.mapTheme) ? (p.mapTheme as MapLightingTheme) : 'day',
         connPref: p.connPref === 'relay' ? 'relay' : 'auto',
       };
     }
@@ -72,6 +92,7 @@ function loadOnlinePrefs(): OnlinePrefs {
     wsUrl: defaultWs,
     format: '1v1',
     gameMode: 'soccar',
+    mapTheme: 'day',
     connPref: 'auto',
   };
 }
@@ -208,7 +229,9 @@ export class OnlineModal {
       this.startRoomBrowserPoll();
     }
     // Auto-close modal when kickoff countdown starts so player jumps straight into gameplay!
-    if (state && (state.phase === 'countdown' || state.phase === 'playing') && prevPhase !== state.phase) {
+    // (only when a match starts: host changes mid-match also restart the kickoff, and must leave the panel open)
+    const startingMatch = prevPhase === undefined || prevPhase === 'lobby' || prevPhase === 'post_match';
+    if (state && (state.phase === 'countdown' || state.phase === 'playing') && prevPhase !== state.phase && startingMatch) {
       this.setOpen(false);
     } else if (this.isOpen) {
       this.renderBody();
@@ -279,6 +302,8 @@ export class OnlineModal {
     return u.toString();
   }
 
+  private lastRoomHtml = '';
+
   private renderBody(): void {
     const statusEl = this.root.querySelector('#online-status-banner');
     if (statusEl) {
@@ -287,6 +312,7 @@ export class OnlineModal {
     }
 
     const body = this.root.querySelector('#online-body')!;
+    if (!this.roomState || this.queueStatus) this.lastRoomHtml = '';
     if (this.queueStatus) {
       this.renderQueueView(body, this.queueStatus);
     } else if (this.roomState) {
@@ -338,13 +364,21 @@ export class OnlineModal {
             <div class="roster-row">
               <div class="roster-name">${escapeHtml(p.name)} ${youTag} ${hostTag}</div>
               <div class="roster-meta">${bodyName} ${pingTag}</div>
+              ${
+                isHost
+                  ? `<div class="roster-actions">
+                <button class="mini-btn" data-move="${escapeHtml(p.id)}" data-team="${team === 0 ? 1 : 0}" ${(team === 0 ? orangePlayers : bluePlayers).length >= maxPerTeam ? 'disabled' : ''} title="Move to ${team === 0 ? 'Orange' : 'Blue'}">Move</button>
+                ${p.id !== st.yourId ? `<button class="mini-btn danger" data-kick="${escapeHtml(p.id)}" title="Remove ${escapeHtml(p.name)} from the room">${p.id.startsWith('bot-') ? 'Remove' : 'Kick'}</button>` : ''}
+              </div>`
+                  : ''
+              }
             </div>
           `;
         })
         .join('');
       const openSlots = Math.max(0, maxPerTeam - list.length);
       const empties = Array.from({ length: openSlots })
-        .map(() => `<div class="roster-row empty">Open Slot (${team === 0 ? 'Blue' : 'Orange'})</div>`)
+        .map((_, i) => `<div class="roster-row empty">Open Slot (${team === 0 ? 'Blue' : 'Orange'})${canBots && i === 0 ? ` <button class="mini-btn" data-add-bot="${team}">Add bot</button>` : ''}</div>`)
         .join('');
       return rows + empties;
     };
@@ -352,27 +386,33 @@ export class OnlineModal {
     const formatBtns = (['1v1', '2v2', '3v3', '4v4'] as MatchFormat[])
       .map(
         (fmt) =>
-          `<button class="seg-btn ${st.format === fmt ? 'active' : ''}" data-room-fmt="${fmt}" ${
-            !isHost || st.phase !== 'lobby' ? 'disabled' : ''
-          }>${fmt.toUpperCase()}</button>`
+          `<button class="seg-btn ${st.format === fmt ? 'active' : ''}" data-room-fmt="${fmt}" ${!isHost ? 'disabled' : ''}>${fmt.toUpperCase()}</button>`
       )
       .join('');
 
     const modeBtns = GAME_MODE_LIST.map(
       (m) =>
-        `<button class="seg-btn ${curMode === m.id ? 'active' : ''}" data-room-mode="${m.id}" ${
-          !isHost || st.phase !== 'lobby' ? 'disabled' : ''
-        }>${m.name}</button>`
+        `<button class="seg-btn ${curMode === m.id ? 'active' : ''}" data-room-mode="${m.id}" ${!isHost ? 'disabled' : ''}>${m.name}</button>`
     ).join('');
+
+    const curMap = st.mapTheme ?? 'day';
+    const mapBtns = MAPS.map(
+      (m) => `<button class="seg-btn ${curMap === m.id ? 'active' : ''}" data-room-map="${m.id}" ${!isHost ? 'disabled' : ''}>${m.name}</button>`
+    ).join('');
+    const curLen = st.matchDurationSec ?? 300;
+    const lenBtns = LENGTHS.map(
+      (l) => `<button class="seg-btn ${curLen === l.sec ? 'active' : ''}" data-room-len="${l.sec}" ${!isHost ? 'disabled' : ''}>${l.label}</button>`
+    ).join('');
+    const canBots = isHost && st.transport !== 'ws';
 
     const inMatch =
       st.phase === 'countdown' ||
       st.phase === 'playing' ||
       st.phase === 'goal_scored' ||
       st.phase === 'goal_replay';
-    const winCond = curMode === 'heatseeker' ? 'First to 7' : '5:00';
+    const winCond = curMode === 'heatseeker' ? 'First to 7' : curLen > 0 ? `${Math.floor(curLen / 60)}:${String(curLen % 60).padStart(2, '0')}` : 'no time limit';
 
-    el.innerHTML = `
+    const html = `
       <div class="room-banner">
         <div>
           <div class="room-code-kicker">${transportLabel}</div>
@@ -392,6 +432,39 @@ export class OnlineModal {
         <span>Match Format</span>
         <div class="seg-group" style="width: 220px;">${formatBtns}</div>
       </div>
+
+      <div class="room-format-row">
+        <span>Map</span>
+        <div class="seg-group" style="width: 290px;">${mapBtns}</div>
+      </div>
+
+      ${curMode === 'heatseeker' ? '' : `<div class="room-format-row">
+        <span>Match length</span>
+        <div class="seg-group" style="width: 290px;">${lenBtns}</div>
+      </div>`}
+
+      ${
+        isHost
+          ? `<div class="host-tools" aria-label="Host controls">
+        <div class="host-tools-head">Host controls <span>${inMatch ? 'changes apply now' : 'set up the match'}</span></div>
+        <div class="host-score">
+          <div class="host-score-team blue">
+            <span>Blue</span>
+            <button class="mini-btn" data-score="0:-1" aria-label="Take a goal from Blue">−</button>
+            <strong>${st.blueScore}</strong>
+            <button class="mini-btn" data-score="0:1" aria-label="Give Blue a goal">+</button>
+          </div>
+          <div class="host-score-team orange">
+            <span>Orange</span>
+            <button class="mini-btn" data-score="1:-1" aria-label="Take a goal from Orange">−</button>
+            <strong>${st.orangeScore}</strong>
+            <button class="mini-btn" data-score="1:1" aria-label="Give Orange a goal">+</button>
+          </div>
+          ${inMatch ? '<button class="mini-btn" id="btn-host-kickoff" title="Put everyone back on the kickoff spots">Reset kickoff</button>' : ''}
+        </div>
+      </div>`
+          : ''
+      }
 
       <div class="teams-grid">
         <div class="team-col blue">
@@ -438,6 +511,10 @@ export class OnlineModal {
         <button class="online-btn danger" id="btn-leave-room">Leave room</button>
       </div>
     `;
+    // room updates arrive often (pings, clock): don't rebuild unchanged markup under the cursor
+    if (html === this.lastRoomHtml && el.querySelector('.room-banner')) return;
+    this.lastRoomHtml = html;
+    el.innerHTML = html;
 
     el.querySelector('#btn-copy-invite')?.addEventListener('click', () => {
       navigator.clipboard?.writeText(inviteUrl).catch(() => {});
@@ -450,6 +527,28 @@ export class OnlineModal {
     el.querySelectorAll<HTMLButtonElement>('[data-room-fmt]').forEach((btn) => {
       btn.addEventListener('click', () => this.cb.onSetFormat(btn.dataset.roomFmt as MatchFormat));
     });
+    el.querySelectorAll<HTMLButtonElement>('[data-room-map]').forEach((btn) => {
+      btn.addEventListener('click', () => this.cb.onSetMap(btn.dataset.roomMap as MapLightingTheme));
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-room-len]').forEach((btn) => {
+      btn.addEventListener('click', () => this.cb.onHostAdmin({ action: 'length', seconds: Number(btn.dataset.roomLen) }));
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-score]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [t, d] = btn.dataset.score!.split(':');
+        this.cb.onHostAdmin({ action: 'score', team: t === '1' ? 1 : 0, delta: d === '1' ? 1 : -1 });
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-kick]').forEach((btn) => {
+      btn.addEventListener('click', () => this.cb.onHostAdmin({ action: 'kick', playerId: btn.dataset.kick! }));
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-move]').forEach((btn) => {
+      btn.addEventListener('click', () => this.cb.onHostAdmin({ action: 'move', playerId: btn.dataset.move!, team: btn.dataset.team === '1' ? 1 : 0 }));
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-add-bot]').forEach((btn) => {
+      btn.addEventListener('click', () => this.cb.onHostAdmin({ action: 'add_bot', team: btn.dataset.addBot === '1' ? 1 : 0 }));
+    });
+    el.querySelector('#btn-host-kickoff')?.addEventListener('click', () => this.cb.onHostAdmin({ action: 'reset_kickoff' }));
     el.querySelector('#btn-join-blue')?.addEventListener('click', () => this.cb.onSwitchTeam(0));
     el.querySelector('#btn-join-orange')?.addEventListener('click', () => this.cb.onSwitchTeam(1));
     el.querySelector('#btn-start-match')?.addEventListener('click', () => this.cb.onStartMatch());
@@ -546,6 +645,10 @@ export class OnlineModal {
         `<button class="seg-btn ${this.prefs.gameMode === m.id ? 'active' : ''}" data-pick-mode="${m.id}">${m.name}</button>`
     ).join('');
 
+    const mapBtns = MAPS.map(
+      (m) => `<button class="seg-btn ${this.prefs.mapTheme === m.id ? 'active' : ''}" data-pick-map="${m.id}">${m.name}</button>`
+    ).join('');
+
     el.innerHTML = `
       <div class="online-field-row">
         <label for="inp-player-name">Your name</label>
@@ -565,7 +668,11 @@ export class OnlineModal {
         <div class="online-card">
           <div class="online-card-title">Host a room</div>
           <p class="online-card-sub">Pick a mode and team size, then share the invite link. Players connect directly when they can, and through the site when a network blocks that.</p>
+          <div class="online-pick-label">Game mode</div>
           <div class="seg-group" style="margin-bottom: 8px;">${modeBtns}</div>
+          <div class="online-pick-label">Map</div>
+          <div class="seg-group" style="margin-bottom: 8px;">${mapBtns}</div>
+          <div class="online-pick-label">Team size</div>
           <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
           <div class="conn-pref-row">
             <span>Connection</span>
@@ -616,7 +723,11 @@ export class OnlineModal {
 
         <div class="online-card">
           <div class="online-card-title">Private server room</div>
+          <div class="online-pick-label">Game mode</div>
           <div class="seg-group" style="margin-bottom: 8px;">${modeBtns}</div>
+          <div class="online-pick-label">Map</div>
+          <div class="seg-group" style="margin-bottom: 8px;">${mapBtns}</div>
+          <div class="online-pick-label">Team size</div>
           <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
           <div class="join-row" style="margin-bottom: 10px;">
             <button class="online-btn secondary" id="btn-ws-create">Create room</button>
@@ -657,6 +768,14 @@ export class OnlineModal {
       });
     });
 
+    el.querySelectorAll<HTMLButtonElement>('[data-pick-map]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.prefs.mapTheme = btn.dataset.pickMap as MapLightingTheme;
+        saveOnlinePrefs(this.prefs);
+        this.renderBody();
+      });
+    });
+
     el.querySelectorAll<HTMLButtonElement>('[data-pick-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.prefs.gameMode = btn.dataset.pickMode as GameModeId;
@@ -679,6 +798,7 @@ export class OnlineModal {
         this.joinCodeInput = codeInput.value.toUpperCase();
       });
       el.querySelector('#btn-p2p-create')!.addEventListener('click', () => {
+        this.cb.onSetMap(this.prefs.mapTheme);
         this.cb.onCreateAzure(this.prefs.format, this.prefs.gameMode, syncName(), this.prefs.connPref);
       });
       el.querySelector('#btn-p2p-join')!.addEventListener('click', () => {
@@ -708,6 +828,7 @@ export class OnlineModal {
         });
       });
       el.querySelector('#btn-ws-create')!.addEventListener('click', () => {
+        this.cb.onSetMap(this.prefs.mapTheme);
         this.cb.onWsCreateRoom(syncWs(), this.prefs.format, this.prefs.gameMode, syncName());
       });
       el.querySelector('#btn-ws-join')!.addEventListener('click', () => {

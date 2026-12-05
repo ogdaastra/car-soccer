@@ -134,7 +134,9 @@ class MatchRoom {
     this.players = [];
     this.blueScore = 0;
     this.orangeScore = 0;
+    this.matchDurationSec = MATCH_DURATION_SEC; // 0 = no time limit
     this.matchTimeSec = MATCH_DURATION_SEC;
+    this.kicked = new Set();
     this.countdownSec = 0;
     this.overtime = false;
     this.winnerTeam = -1;
@@ -153,6 +155,7 @@ class MatchRoom {
   }
 
   addClient(client, profile) {
+    if (this.kicked.has(client.id)) return false;
     const maxPerTeam = FORMAT_MAX_PER_TEAM[this.format] ?? 1;
     if (this.players.length >= maxPerTeam * 2) return false;
     const blueCount = this.players.filter((p) => p.team === 0).length;
@@ -228,10 +231,58 @@ class MatchRoom {
     this.broadcastRoomState();
   }
 
+  get inMatch() {
+    return this.phase !== 'lobby' && this.phase !== 'post_match';
+  }
+
+  // Works mid-match too: the new team size takes effect from a fresh kickoff
   setFormat(clientId, format) {
-    if (clientId !== this.hostId || this.phase !== 'lobby') return;
-    if (!FORMAT_MAX_PER_TEAM[format]) return;
+    if (clientId !== this.hostId || this.format === format) return;
+    const max = FORMAT_MAX_PER_TEAM[format];
+    if (!max) return;
+    if ([0, 1].some((t) => this.players.filter((p) => p.team === t).length > max)) return;
     this.format = format;
+    if (this.inMatch) this.rebuildSimRosterAndKickoff();
+    this.broadcastRoomState();
+  }
+
+  // Host controls: score, players and match length, in the lobby or mid-match
+  hostAdmin(clientId, cmd) {
+    if (clientId !== this.hostId || !cmd || typeof cmd !== 'object') return;
+    if (cmd.action === 'score') {
+      const d = cmd.delta > 0 ? 1 : -1;
+      if (cmd.team === 1) this.orangeScore = Math.max(0, this.orangeScore + d);
+      else this.blueScore = Math.max(0, this.blueScore + d);
+      if (this.phase === 'playing' && this.gameMode === 'heatseeker' && this.isMatchDecidedAfterGoal()) this.finishMatch();
+    } else if (cmd.action === 'kick') {
+      const p = this.players.find((x) => x.id === cmd.playerId);
+      if (!p || p.id === this.hostId) return;
+      this.kicked.add(p.id);
+      try { p.ws.send(JSON.stringify({ type: 'kicked', message: 'The host removed you from the room.' })); } catch { /* ignore */ }
+      this.removeClient(p.id);
+      setTimeout(() => { try { p.ws.close(); } catch { /* ignore */ } }, 300);
+      return;
+    } else if (cmd.action === 'move') {
+      const p = this.players.find((x) => x.id === cmd.playerId);
+      const team = cmd.team === 1 ? 1 : 0;
+      if (!p || p.team === team) return;
+      if (this.players.filter((x) => x.team === team).length >= (FORMAT_MAX_PER_TEAM[this.format] ?? 1)) return;
+      p.team = team;
+      p.paintIndex = team === 0 ? 0 : 1;
+      if (this.inMatch) this.rebuildSimRosterAndKickoff();
+    } else if (cmd.action === 'length') {
+      const next = Math.max(0, Math.min(3600, Math.round(Number(cmd.seconds) || 0)));
+      if (this.inMatch && !this.overtime) {
+        if (next <= 0) this.matchTimeSec = Math.max(0, this.matchDurationSec - this.matchTimeSec);
+        else if (this.matchDurationSec <= 0) this.matchTimeSec = Math.max(1, next - this.matchTimeSec);
+        else this.matchTimeSec = Math.max(1, this.matchTimeSec + (next - this.matchDurationSec));
+      } else if (!this.inMatch) this.matchTimeSec = next;
+      this.matchDurationSec = next;
+    } else if (cmd.action === 'reset_kickoff') {
+      if (this.inMatch) this.rebuildSimRosterAndKickoff();
+    } else if (cmd.action === 'end_match') {
+      if (this.inMatch) this.finishMatch();
+    } else return; // add_bot: the dedicated server has no bots
     this.broadcastRoomState();
   }
 
@@ -246,11 +297,12 @@ class MatchRoom {
   }
 
   setGameMode(clientId, mode) {
-    if (clientId !== this.hostId || this.phase !== 'lobby') return;
+    if (clientId !== this.hostId) return;
     const clean = sanitizeGameMode(mode);
     if (this.gameMode === clean) return;
     this.gameMode = clean;
     this.mod._sim_set_game_mode?.(gameModeToInt(clean));
+    if (this.inMatch) this.rebuildSimRosterAndKickoff();
     this.broadcastRoomState();
   }
 
@@ -305,7 +357,7 @@ class MatchRoom {
     if (this.players.length < 1) return;
     this.blueScore = 0;
     this.orangeScore = 0;
-    this.matchTimeSec = MATCH_DURATION_SEC;
+    this.matchTimeSec = this.matchDurationSec;
     this.overtime = false;
     this.winnerTeam = -1;
     this.lastScorerName = '';
@@ -535,7 +587,7 @@ class MatchRoom {
             overtime: this.overtime,
           });
           this.broadcastRoomState();
-        } else if (this.overtime) {
+        } else if (this.overtime || this.matchDurationSec <= 0) {
           this.matchTimeSec += stepGameSec;
         } else {
           this.matchTimeSec = Math.max(0, this.matchTimeSec - stepGameSec);
@@ -617,7 +669,7 @@ class MatchRoom {
           blueScore: this.blueScore,
           orangeScore: this.orangeScore,
           overtime: this.overtime,
-          matchDurationSec: MATCH_DURATION_SEC,
+          matchDurationSec: this.matchDurationSec,
           winnerTeam: this.winnerTeam,
           lastScorerName: this.lastScorerName,
           lastScorerTeam: this.lastScorerTeam,
@@ -989,6 +1041,7 @@ wss.on('connection', (ws) => {
       else if (msg.type === 'set_format') client.room.setFormat(client.id, msg.format);
       else if (msg.type === 'set_mode') client.room.setGameMode(client.id, msg.gameMode);
       else if (msg.type === 'set_map') client.room.setMap(client.id, msg.mapTheme, msg.timeOfDay);
+      else if (msg.type === 'host_admin') client.room.hostAdmin(client.id, msg.cmd);
       else if (msg.type === 'update_profile') client.room.updateProfile(client.id, msg);
       else if (msg.type === 'chat') client.room.handleChat(client.id, msg.text, !!msg.isQuick);
       else if (msg.type === 'skip_replay') client.room.voteSkipReplay(client.id);
