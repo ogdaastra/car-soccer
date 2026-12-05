@@ -1,4 +1,5 @@
 /** Typed client for the admin endpoints (`/api/manage/*`). Only admins get anything but 401/403. */
+import type { CrateTier, ProgressView } from '../../progress/rules';
 
 export type BetaMode = 'auto' | 'granted' | 'revoked';
 export type BetaSource = 'granted' | 'revoked' | 'early' | 'device' | 'none';
@@ -19,6 +20,8 @@ export interface AdminUser {
   banned: boolean;
   ban: { reason: string; by: string; at: number; until: number | null } | null;
   note: string;
+  /** level, XP, unopened crates and earned garage items ("slot:id") */
+  progress?: ProgressView;
 }
 
 export interface UserList {
@@ -45,7 +48,12 @@ export type UserAction =
   | { action: 'unban'; userId: string }
   | { action: 'beta'; userId: string; mode: BetaMode }
   | { action: 'horns'; userId: string; mode: BetaMode }
-  | { action: 'note'; userId: string; note: string };
+  | { action: 'note'; userId: string; note: string }
+  | { action: 'items'; userId: string; add: string[]; remove: string[] }
+  | { action: 'crate'; userId: string; tier: CrateTier; count: number }
+  | { action: 'clearCrates'; userId: string }
+  | { action: 'level'; userId: string; level: number; xp: number }
+  | { action: 'resetProgress'; userId: string };
 
 export class AdminApiError extends Error {
   constructor(message: string, readonly status: number) {

@@ -2461,6 +2461,11 @@ export class OnlineManager {
     }
   }
 
+  /** Difficulty of the bots in the current offline match */
+  get currentBotDifficulty(): BotDifficulty {
+    return this.botDifficulty;
+  }
+
   setBotDifficulty(d: BotDifficulty): void {
     this.botDifficulty = d;
     for (const b of this.botBrains) b.setDifficulty(d);

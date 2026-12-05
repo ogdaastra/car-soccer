@@ -1,6 +1,7 @@
 import { CosmeticItem, CosmeticSlot, GOAL_EXPLOSIONS, Loadout, SLOTS, findItem } from '../cosmetics/catalog';
 import type { GoalExplosionKind } from '../cosmetics/catalog';
 import { HornStudio } from './hornStudio';
+import { BETA_RARITY, isBetaItem, rarityOf } from '../progress/rules';
 
 export interface GarageCallbacks {
   onLoadoutChange: (loadout: Loadout) => void;
@@ -11,10 +12,13 @@ export interface GarageCallbacks {
   hornStudio?: HornStudio;
   onPreviewEngine: () => void;
   onOpenChange: (open: boolean) => void;
-  /** Whether the player owns an exclusive item (beta rewards) */
-  isUnlocked: (item: CosmeticItem) => boolean;
-  /** Shown when a locked item is clicked */
-  onLockedClick: (item: CosmeticItem) => void;
+  /** Whether the player owns an item (earned from crates, a starter, or a beta reward) */
+  isUnlocked: (slot: CosmeticSlot, item: CosmeticItem) => boolean;
+  /** A locked beta reward was clicked (opens the account panel) */
+  onLockedClick: (slot: CosmeticSlot, item: CosmeticItem) => void;
+  /** Level, crates waiting and how many parts are owned, for the header */
+  getProgress: () => { level: number; crates: number; owned: number; total: number };
+  onOpenCrates: () => void;
 }
 
 /** The Garage rail: slots grouped the way you'd build a car, with sentence-case names. */
@@ -36,6 +40,12 @@ const GROUPS: Array<{ name: string; slots: Array<[CosmeticSlot, string]> }> = [
 ];
 
 const SLOT_LABEL = new Map(GROUPS.flatMap((g) => g.slots));
+
+/** Rarity (or beta) shown on an item */
+function rarityTag(slot: CosmeticSlot, it: CosmeticItem): { name: string; color: string } | null {
+  if (isBetaItem(slot, it.id)) return BETA_RARITY;
+  return rarityOf(slot, it.id);
+}
 
 const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 12.5 4 4 9-9" /></svg>';
 const LOCK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5.5 11h13v9h-13z" /></svg>';
@@ -99,8 +109,9 @@ export class Garage {
 
   private equip(slot: CosmeticSlot, id: string): void {
     const item = findItem(slot, id);
-    if (item && item.exclusive && !this.cb.isUnlocked(item)) {
-      this.cb.onLockedClick(item);
+    if (item && !this.cb.isUnlocked(slot, item)) {
+      if (isBetaItem(slot, id)) this.cb.onLockedClick(slot, item);
+      else this.flashLocked(id);
       return;
     }
     this.loadout = { ...this.loadout, [slot]: id };
@@ -109,6 +120,22 @@ export class Garage {
     if (slot === 'goalHorn') this.cb.onPreviewHorn(id);
     if (slot === 'engine') this.cb.onPreviewEngine();
     this.render();
+  }
+
+  /** A locked part was clicked: shake it and say where it comes from */
+  private flashLocked(id: string): void {
+    const el = this.root.querySelector<HTMLElement>(`[data-item="${CSS.escape(id)}"]`);
+    if (el) {
+      el.classList.remove('is-denied');
+      void el.offsetWidth;
+      el.classList.add('is-denied');
+    }
+    const status = this.root.querySelector<HTMLElement>('#garage-spot-status');
+    if (status) {
+      status.classList.remove('is-flash');
+      void status.offsetWidth;
+      status.classList.add('is-flash');
+    }
   }
 
   /** Equip a goal horn from the horn studio (catalog id or "clip:<id>") */
@@ -162,20 +189,24 @@ export class Garage {
         </div>`
     ).join('');
 
+    let ownedInSlot = 0;
     const items = slot.items
       .map((it) => {
         const equipped = this.loadout[slot.id] === it.id;
-        const locked = !!it.exclusive && !this.cb.isUnlocked(it);
-        const label = `${it.name}${equipped ? ', equipped' : ''}${locked ? ', locked beta reward' : it.exclusive ? ', beta reward' : ''}`;
-        return `<button type="button" class="garage-item ${equipped ? 'equipped' : ''} ${locked ? 'locked' : ''} ${it.exclusive ? 'exclusive' : ''}" data-item="${it.id}" aria-pressed="${equipped}" aria-label="${esc(label)}" ${locked ? 'aria-disabled="true"' : ''}>
-          <span class="garage-swatch" style="background:${swatchCss(it)}">
+        const locked = !this.cb.isUnlocked(slot.id, it);
+        if (!locked) ownedInSlot++;
+        const tag = rarityTag(slot.id, it);
+        const label = `${it.name}${tag ? `, ${tag.name}` : ''}${equipped ? ', equipped' : ''}${locked ? ', locked' : ''}`;
+        return `<button type="button" class="garage-item ${equipped ? 'equipped' : ''} ${locked ? 'locked' : ''} ${it.exclusive ? 'exclusive' : ''}" data-item="${it.id}" aria-pressed="${equipped}" aria-label="${esc(label)}" ${locked ? 'aria-disabled="true"' : ''} ${tag ? `style="--r:${tag.color}"` : ''}>
+          <span class="garage-swatch ${tag ? 'has-rarity' : ''}" style="background:${swatchCss(it)}">
             ${equipped ? `<span class="garage-badge is-equipped">${CHECK_ICON}</span>` : locked ? `<span class="garage-badge is-locked">${LOCK_ICON}</span>` : ''}
           </span>
           <span class="garage-item-name">${esc(it.name)}</span>
-          ${it.exclusive ? '<span class="garage-item-beta">Beta reward</span>' : ''}
+          ${tag ? `<span class="garage-item-rarity">${esc(tag.name)}</span>` : ''}
         </button>`;
       })
       .join('');
+    const prog = this.cb.getProgress();
 
     const preview =
       slot.id === 'goalExplosion'
@@ -193,16 +224,20 @@ export class Garage {
       <header class="nk-dialog-head garage-head">
         <div>
           <h2 class="nk-title" id="garage-title">Garage</h2>
-          <p class="garage-sub">Saved on this device. Other players see your look online.</p>
+          <p class="garage-sub">Level ${prog.level} · ${prog.owned} of ${prog.total} parts. Win matches to earn Nitro crates.</p>
         </div>
-        <button type="button" class="hud-chip garage-done" id="garage-close" title="Close Garage (G)">Done</button>
+        <div class="garage-head-actions">
+          <button type="button" class="hud-chip garage-crates ${prog.crates ? 'has-crates' : ''}" id="garage-crates" title="Open your Nitro crates">Crates${prog.crates ? ` <span class="nk-count">${prog.crates}</span>` : ''}</button>
+          <button type="button" class="hud-chip garage-done" id="garage-close" title="Close Garage (G)">Done</button>
+        </div>
       </header>
       <div class="garage-body">
         <nav class="garage-rail" role="tablist" aria-label="Garage categories" aria-orientation="vertical">${rail}</nav>
         <div class="garage-main" id="garage-main" role="tabpanel" aria-label="${slotLabel}">
           <div class="garage-spot" aria-live="polite">
-            <div class="garage-spot-slot">${slotLabel}</div>
+            <div class="garage-spot-slot">${slotLabel} <span class="garage-spot-count">${ownedInSlot} of ${slot.items.length} owned</span></div>
             <div class="garage-spot-name" id="garage-spot-name">${esc(eq.name)}</div>
+            <div class="garage-spot-status" id="garage-spot-status"></div>
             <p class="garage-spot-blurb" id="garage-spot-blurb">${esc(eq.blurb)}</p>
             ${preview ? `<div class="garage-spot-actions">${preview}</div>` : ''}
           </div>
@@ -215,6 +250,7 @@ export class Garage {
     else this.cb.hornStudio?.unmount();
 
     this.root.querySelector('#garage-close')!.addEventListener('click', () => this.setOpen(false));
+    this.root.querySelector('#garage-crates')!.addEventListener('click', () => this.cb.onOpenCrates());
     const tabs = [...this.root.querySelectorAll<HTMLButtonElement>('[data-slot]')];
     tabs.forEach((b, i) => {
       b.addEventListener('click', () => {
@@ -237,13 +273,24 @@ export class Garage {
     const spotName = this.root.querySelector<HTMLElement>('#garage-spot-name')!;
     const spotBlurb = this.root.querySelector<HTMLElement>('#garage-spot-blurb')!;
     const spot = this.root.querySelector<HTMLElement>('.garage-spot')!;
+    const spotStatus = this.root.querySelector<HTMLElement>('#garage-spot-status')!;
+    const equippedItem = findItem(slot.id, this.loadout[slot.id]) ?? null;
     const showSpot = (it: CosmeticItem | null) => {
       const shown = it ?? null;
       const isEquipped = !shown || this.loadout[slot.id] === shown.id;
       spotName.textContent = shown ? shown.name : eq.name;
       spotBlurb.textContent = shown ? shown.blurb : eq.blurb;
+      const subject = shown ?? equippedItem;
+      const tag = subject ? rarityTag(slot.id, subject) : null;
+      const locked = !!subject && !this.cb.isUnlocked(slot.id, subject);
+      const where = subject && isBetaItem(slot.id, subject.id) ? 'Beta reward for early players' : 'Drops from Nitro crates';
+      spotStatus.innerHTML = tag
+        ? `<span class="garage-rarity-pill" style="--r:${tag.color}">${esc(tag.name)}</span>${locked ? `<span class="garage-spot-lock">Locked. ${where}.</span>` : ''}`
+        : '';
       spot.classList.toggle('is-peek', !isEquipped);
+      spot.classList.toggle('is-locked', locked);
     };
+    showSpot(null);
     this.root.querySelectorAll<HTMLButtonElement>('[data-item]').forEach((b) => {
       const it = slot.items.find((x) => x.id === b.dataset.item) ?? null;
       b.addEventListener('click', () => this.equip(slot.id, b.dataset.item!));

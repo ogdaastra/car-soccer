@@ -1,6 +1,7 @@
 'use strict';
 
 const { usersUrl, fileUrl, describeKey } = require('./storage');
+const prog = require('./progressCore');
 
 /**
  * Player registry and admin tools.
@@ -25,6 +26,11 @@ const { usersUrl, fileUrl, describeKey } = require('./storage');
  *
  * Privacy: records hold the sign-in id, the provider and the display name (the part of a Microsoft
  * email address before the @). Email addresses are never stored.
+ *
+ * Progression (see progressCore.js): each record also keeps the player's level, XP, unopened Nitro
+ * crates and the garage items they have earned. Wins are reported by the game to
+ * `/api/progress/win`, crates are opened (and rolled) here at `/api/progress/open`, and admins can
+ * add or remove items, give crates and set levels from the admin panel.
  */
 
 const BETA_CUTOFF = Date.parse(process.env.BETA_CUTOFF || '2026-12-04T14:30:00Z');
@@ -109,6 +115,7 @@ function sanitizeDb(v) {
               }
             : null,
         note: clean(u.note, 500),
+        prog: prog.sanitizeProgress(u.prog),
       };
     }
   }
@@ -172,6 +179,7 @@ function adminView(u, now = Date.now()) {
     banned: banActive(u, now),
     ban: u.ban,
     note: u.note,
+    progress: prog.publicProgress(u.prog || prog.emptyProgress()),
   };
 }
 
@@ -340,6 +348,7 @@ async function handleMe(req) {
         horns: 'auto',
         ban: null,
         note: '',
+        prog: prog.emptyProgress(),
       };
       changed = true;
     } else {
@@ -380,6 +389,7 @@ async function handleMe(req) {
     durable: getStore().durable,
     betaCutoff: BETA_CUTOFF,
     canUploadHorns: canUploadHorns(u, now),
+    progress: prog.publicProgress(u.prog),
   });
 }
 
@@ -416,7 +426,9 @@ async function handleAction(admin, body) {
   const action = String(body.action || '');
   const userId = String(body.userId || '');
   if (!userId) return json(400, { error: 'No player given.' });
-  if (!['ban', 'unban', 'beta', 'horns', 'note'].includes(action)) return json(400, { error: `Unknown action: ${action}` });
+  if (!['ban', 'unban', 'beta', 'horns', 'note', 'items', 'crate', 'clearCrates', 'level', 'resetProgress'].includes(action)) {
+    return json(400, { error: `Unknown action: ${action}` });
+  }
   if (action === 'ban' && userId === admin.userId) return json(400, { error: "You can't ban yourself." });
 
   let error = null;
@@ -464,6 +476,67 @@ async function handleAction(admin, body) {
       audit(d, admin, 'horns', u, `${from} → ${mode}`);
       return true;
     }
+    if (action === 'items') {
+      // add / remove garage items: lists of "slot:id". Starter items can't be taken away.
+      const list = (v) => (Array.isArray(v) ? v.slice(0, 400).map(String) : []);
+      const add = list(body.add).filter((k) => prog.isItemKey(k) && !prog.isStarterKey(k));
+      const remove = list(body.remove).filter((k) => prog.isItemKey(k) && !prog.isStarterKey(k));
+      const owned = new Set(u.prog.owned);
+      const added = add.filter((k) => !owned.has(k));
+      added.forEach((k) => owned.add(k));
+      const removed = remove.filter((k) => owned.delete(k));
+      if (!added.length && !removed.length) return NO_CHANGE;
+      u.prog.owned = [...owned];
+      const names = (ks) => ks.slice(0, 6).map(prog.itemLabel).join(', ') + (ks.length > 6 ? ` +${ks.length - 6} more` : '');
+      const parts = [];
+      if (added.length) parts.push(`added ${added.length}: ${names(added)}`);
+      if (removed.length) parts.push(`removed ${removed.length}: ${names(removed)}`);
+      audit(d, admin, 'garage', u, parts.join('; '));
+      return true;
+    }
+    if (action === 'crate') {
+      const tier = String(body.tier || '');
+      if (!prog.TIERS.includes(tier)) {
+        error = json(400, { error: 'Unknown crate.' });
+        return NO_CHANGE;
+      }
+      const count = Math.max(1, Math.min(10, Math.round(Number(body.count) || 1)));
+      const room = prog.R.limits.maxCrates - u.prog.crates.length;
+      if (room <= 0) {
+        error = json(400, { error: `${u.name} already has ${prog.R.limits.maxCrates} unopened crates.` });
+        return NO_CHANGE;
+      }
+      const n = Math.min(count, room);
+      for (let i = 0; i < n; i++) u.prog.crates.push({ id: prog.newCrateId(), tier, level: u.prog.level, src: 'admin', at: Date.now() });
+      audit(d, admin, 'crate', u, `gave ${n} × ${prog.R.crates[tier].name}`);
+      return true;
+    }
+    if (action === 'clearCrates') {
+      if (!u.prog.crates.length) return NO_CHANGE;
+      const n = u.prog.crates.length;
+      u.prog.crates = [];
+      audit(d, admin, 'crate', u, `removed ${n} unopened crate${n === 1 ? '' : 's'}`);
+      return true;
+    }
+    if (action === 'level') {
+      const level = Math.round(Number(body.level));
+      if (!Number.isFinite(level) || level < 0 || level > prog.R.limits.maxLevel) {
+        error = json(400, { error: `Level must be 0 to ${prog.R.limits.maxLevel}.` });
+        return NO_CHANGE;
+      }
+      const xp = Math.max(0, Math.min(prog.levelNeed(level) - 1, Math.round(Number(body.xp) || 0)));
+      if (u.prog.level === level && u.prog.xp === xp) return NO_CHANGE;
+      const from = u.prog.level;
+      u.prog.level = level;
+      u.prog.xp = xp;
+      audit(d, admin, 'level', u, `level ${from} → ${level}${xp ? ` (${xp} XP)` : ''}`);
+      return true;
+    }
+    if (action === 'resetProgress') {
+      u.prog = prog.emptyProgress();
+      audit(d, admin, 'progress', u, 'reset level, crates and garage to the starter kit');
+      return true;
+    }
     // note
     const note = clean(body.note, 500);
     if (u.note === note) return NO_CHANGE;
@@ -474,6 +547,75 @@ async function handleAction(admin, body) {
   if (error) return error;
   const u = db.users[userId];
   return json(200, { ok: true, changed, user: u ? adminView(u) : null });
+}
+
+/**
+ * Player progression.
+ *   GET  /api/progress        → { progress }
+ *   POST /api/progress/win    body { mode: 'bot'|'online', difficulty?, boss?, goals? }
+ *   POST /api/progress/open   body { crateId }
+ */
+async function handleProgress(req) {
+  const p = parsePrincipal(req.principal);
+  if (!p) return json(401, { error: 'Sign in to save progress to your account.' });
+  try {
+    if (req.method === 'GET' && !req.action) {
+      const u = (await readDb(0)).users[p.userId];
+      if (!u) return json(404, { error: 'Reload the game, then try again.' });
+      return json(200, { progress: prog.publicProgress(u.prog) });
+    }
+    if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (req.action === 'win') {
+      const report = {
+        mode: body.mode === 'online' ? 'online' : 'bot',
+        difficulty: ['rookie', 'pro', 'allstar'].includes(body.difficulty) ? body.difficulty : 'pro',
+        boss: !!body.boss,
+        goals: Math.max(0, Math.min(20, Math.round(Number(body.goals) || 0))),
+      };
+      let out = null;
+      const { db } = await mutate((d) => {
+        const u = d.users[p.userId];
+        if (!u) return NO_CHANGE;
+        out = prog.applyWin(u.prog, report);
+        return out.ok ? true : NO_CHANGE;
+      });
+      const u = db.users[p.userId];
+      if (!u || !out) return json(404, { error: 'Reload the game, then try again.' });
+      if (!out.ok) {
+        return json(429, {
+          error: out.reason === 'daily_cap' ? 'You have earned all the XP you can today. Come back tomorrow.' : 'XP counts one win every few minutes.',
+          reason: out.reason,
+          retryInSec: out.retryInSec,
+          progress: prog.publicProgress(u.prog),
+        });
+      }
+      return json(200, { xp: out.xp, crates: out.crates, progress: prog.publicProgress(u.prog) });
+    }
+    if (req.action === 'open') {
+      const crateId = String(body.crateId || '').slice(0, 32);
+      let out = null;
+      let found = true;
+      const { db } = await mutate((d) => {
+        const u = d.users[p.userId];
+        if (!u) {
+          found = false;
+          return NO_CHANGE;
+        }
+        out = prog.openCrate(u.prog, crateId);
+        return out ? true : NO_CHANGE;
+      });
+      const u = db.users[p.userId];
+      if (!found || !u) return json(404, { error: 'Reload the game, then try again.' });
+      if (!out) return json(404, { error: 'That crate has already been opened.', progress: prog.publicProgress(u.prog) });
+      return json(200, { crate: out.crate, items: out.items, bonusXp: out.bonusXp, crates: out.crates, progress: prog.publicProgress(u.prog) });
+    }
+    return json(404, { error: 'Unknown progress action.' });
+  } catch (e) {
+    console.error('progress:', e && e.message ? e.message : e);
+    noteError(e);
+    return json(503, { error: 'Progress is unavailable right now. Your win was not counted.' });
+  }
 }
 
 /** GET /api/manage/audit */
@@ -625,6 +767,7 @@ module.exports = {
   setStore,
   handleUsersMe,
   handleManage,
+  handleProgress,
   banFor,
   banMessage,
 };
