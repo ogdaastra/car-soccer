@@ -438,7 +438,7 @@ export class ReplayManager {
           : null;
     if (!frames) return null;
     const meta: ReplayClipMeta = this.activeMeta ?? {
-      title: 'RL Physics Lab Replay',
+      title: 'Nitrokick replay',
       scorerName: '',
       speedKmh: 0,
       scoringTeam: -1,

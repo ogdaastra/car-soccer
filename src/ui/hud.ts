@@ -201,10 +201,9 @@ export class HudController {
       <div class="supersonic-vignette" id="supersonic-vignette"></div>
 
       <div class="hud-top-bar">
-        <div class="hud-brand">
-          <span class="hud-brand-dot"></span>
-          <span class="hud-brand-name">RL PHYSICS LAB</span>
-          <span class="hud-brand-tag">120HZ REPLAY-PARITY WASM</span>
+        <div class="hud-brand" aria-label="Nitrokick">
+          <svg class="nk-mark" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" /><path d="M13 48 23 16h8l7 18 6-18h8L42 48h-8l-7-18-6 18z" /></svg>
+          <span class="hud-brand-name nk-wordmark" aria-hidden="true">Nitrokick</span>
         </div>
 
         <div class="match-scoreboard hidden" id="match-scoreboard" aria-label="Match scoreboard">
@@ -218,23 +217,35 @@ export class HudController {
 
         <div class="hud-quick-actions" aria-label="Menu, online and account">
           <div class="hud-menu" id="hud-menu">
-            <button class="hud-chip hud-chip-primary hud-menu-btn" id="btn-fp-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="hud-menu-list">
-              <span class="hud-menu-burger" aria-hidden="true"><i></i><i></i><i></i></span> Menu <span class="hud-menu-caret" aria-hidden="true">▾</span>
+            <button class="hud-chip hud-menu-btn" id="btn-fp-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="hud-menu-list">
+              <span class="hud-menu-burger" aria-hidden="true"><i></i><i></i><i></i></span> Menu
             </button>
             <div class="hud-menu-list hidden" id="hud-menu-list" role="menu" aria-label="Menu">
-              <button class="hud-menu-item" role="menuitem" id="btn-fp-play" type="button" title="Matches vs bots & training packs">Play <kbd>P</kbd></button>
-              <button class="hud-menu-item" role="menuitem" id="btn-fp-garage" type="button" title="Garage: boosts, decals, wheels & more">Garage <kbd>G</kbd></button>
-              <button class="hud-menu-item" role="menuitem" id="btn-fp-settings" type="button" title="Physics Lab & Settings">Lab &amp; settings <kbd>Esc</kbd></button>
+              <button class="hud-menu-item nk-launch" role="menuitem" id="btn-fp-play" type="button">
+                <span class="nk-launch-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" /></svg></span>
+                <span class="nk-launch-text"><span class="nk-launch-name">Play</span><span class="nk-launch-desc">Matches vs bots and training packs</span></span>
+                <kbd>P</kbd>
+              </button>
+              <button class="hud-menu-item nk-launch" role="menuitem" id="btn-fp-garage" type="button">
+                <span class="nk-launch-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 15.5 6.6 10a2 2 0 0 1 1.9-1.4h7a2 2 0 0 1 1.9 1.4l1.6 5.5M4 15.5h16v3H4zM7 18.5v1.5M17 18.5v1.5" /></svg></span>
+                <span class="nk-launch-text"><span class="nk-launch-name">Garage</span><span class="nk-launch-desc">Paint, boosts, wheels and goal horns</span></span>
+                <kbd>G</kbd>
+              </button>
+              <button class="hud-menu-item nk-launch" role="menuitem" id="btn-fp-settings" type="button">
+                <span class="nk-launch-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4.5v5M6 14.5v5" /></svg></span>
+                <span class="nk-launch-text"><span class="nk-launch-name">Settings</span><span class="nk-launch-desc">Free play, camera, controls and graphics</span></span>
+                <kbd>Esc</kbd>
+              </button>
               <div class="hud-menu-sep" role="separator"></div>
               <span class="hud-fp-group" id="hud-fp-group">
-                <button class="hud-menu-item" role="menuitem" id="btn-fp-reset" type="button" title="Reset Shot">Reset shot <kbd id="kbd-fp-reset">R</kbd></button>
-                <button class="hud-menu-item" role="menuitem" id="btn-fp-debug" type="button" title="Toggle Hitbox & Wheel Rays">Show hitbox <kbd id="kbd-fp-debug">H</kbd></button>
-                <button class="hud-menu-item" role="menuitem" id="btn-fp-replay" type="button" title="Open Replay Theater">Replay theater</button>
+                <button class="hud-menu-item" role="menuitem" id="btn-fp-reset" type="button">Reset shot <kbd id="kbd-fp-reset">R</kbd></button>
+                <button class="hud-menu-item" role="menuitem" id="btn-fp-debug" type="button">Show hitbox <kbd id="kbd-fp-debug">H</kbd></button>
+                <button class="hud-menu-item" role="menuitem" id="btn-fp-replay" type="button">Replay theater</button>
               </span>
               <button class="hud-menu-item" role="menuitem" id="btn-fp-theme" type="button" title="Stadium atmosphere (click to cycle)">Stadium: Day</button>
             </div>
           </div>
-          <button class="hud-chip hud-chip-online" id="btn-fp-online" type="button" title="Play Online 1v1 / 2v2 / 3v3">Online</button>
+          <button class="hud-chip hud-chip-online" id="btn-fp-online" type="button" title="Play online with friends or quick match">Online</button>
           <button class="hud-chip hud-account-btn" id="btn-fp-account" type="button" title="Account & beta rewards"><span class="hud-account-avatar" aria-hidden="true">?</span><span class="hud-account-name">Sign in</span></button>
         </div>
       </div>
@@ -301,7 +312,7 @@ export class HudController {
 
       <div class="controls-toast" id="controls-toast">
         <div class="controls-toast-head">
-          <span>CONTROLS · CUSTOMIZABLE IN ESC → CONTROLS</span>
+          <span><strong>Controls</strong> Change them in Settings (Esc)</span>
           <button class="toast-close" id="btn-close-toast" aria-label="Hide controls">✕</button>
         </div>
         <div class="controls-toast-grid" id="controls-toast-grid"></div>

@@ -94,7 +94,7 @@ export class OnlineModal {
   private joinCodeInput = '';
   private roomState: RoomStatePayload | null = null;
   private queueStatus: QueueStatusPayload | null = null;
-  private statusText = 'Host or join a room directly on this Azure site — zero third-party domains required.';
+  private statusText = 'Host a room for friends, or join one with a code.';
   private statusError = false;
   private copiedUntil = 0;
 
@@ -250,8 +250,8 @@ export class OnlineModal {
         <div class="online-modal" role="dialog" aria-label="Online Multiplayer">
           <header class="online-head">
             <div>
-              <div class="lab-kicker">AZURE-HOSTED 120HZ ONLINE · SOCCAR · HEATSEEKER · DROPSHOT</div>
-              <h2 class="lab-title">PLAY ONLINE</h2>
+              <h2 class="lab-title">Play online</h2>
+              <p class="lab-sub">Quick match, or a private room for friends</p>
             </div>
             <button class="lab-close-btn" id="btn-online-close">Close</button>
           </header>
@@ -300,9 +300,9 @@ export class OnlineModal {
     el.innerHTML = `
       <div class="online-queue-card">
         <div class="queue-spinner"></div>
-        <h3>SEARCHING ${q.format.toUpperCase()} QUICK MATCH</h3>
-        <p>Players found: <strong>${q.waiting} / ${q.needed}</strong> · Exact 120Hz Dedicated Server</p>
-        <button class="online-btn danger" id="btn-cancel-queue">Cancel Queue</button>
+        <h3>Finding a ${q.format} quick match</h3>
+        <p>Players found: <strong>${q.waiting} of ${q.needed}</strong></p>
+        <button class="online-btn danger" id="btn-cancel-queue">Stop searching</button>
       </div>
     `;
     el.querySelector('#btn-cancel-queue')!.addEventListener('click', () => this.cb.onCancelQueue());
@@ -320,12 +320,12 @@ export class OnlineModal {
 
     const transportLabel =
       st.transport === 'azure_rtc'
-        ? 'AZURE ONLINE · DIRECT WEBRTC'
+        ? 'Online room, direct connection'
         : st.transport === 'azure_relay'
-        ? 'AZURE ONLINE · FIREWALL-SAFE HTTPS RELAY'
+        ? 'Online room, relayed for strict networks'
         : st.transport === 'ws'
-        ? 'DEDICATED 120HZ SERVER ROOM'
-        : 'WEBRTC P2P ROOM CODE';
+        ? 'Dedicated server room'
+        : 'Peer-to-peer room';
 
     const renderTeamList = (list: typeof bluePlayers, team: 0 | 1) => {
       const rows = list
@@ -379,7 +379,7 @@ export class OnlineModal {
           <div class="room-code-value" id="room-code-val">${st.roomCode}</div>
         </div>
         <div class="room-share-actions">
-          <button class="online-btn secondary" id="btn-copy-invite">${copied ? 'Copied Invite Link!' : 'Copy Invite Link'}</button>
+          <button class="online-btn secondary" id="btn-copy-invite">${copied ? 'Invite link copied' : 'Copy invite link'}</button>
         </div>
       </div>
 
@@ -396,7 +396,7 @@ export class OnlineModal {
       <div class="teams-grid">
         <div class="team-col blue">
           <div class="team-col-head">
-            <span>BLUE TEAM (${bluePlayers.length}/${maxPerTeam})</span>
+            <span>Blue team (${bluePlayers.length}/${maxPerTeam})</span>
             ${
               st.phase === 'lobby' && myPlayer?.team !== 0 && bluePlayers.length < maxPerTeam
                 ? `<button class="mini-btn" id="btn-join-blue">Join Blue</button>`
@@ -407,7 +407,7 @@ export class OnlineModal {
         </div>
         <div class="team-col orange">
           <div class="team-col-head">
-            <span>ORANGE TEAM (${orangePlayers.length}/${maxPerTeam})</span>
+            <span>Orange team (${orangePlayers.length}/${maxPerTeam})</span>
             ${
               st.phase === 'lobby' && myPlayer?.team !== 1 && orangePlayers.length < maxPerTeam
                 ? `<button class="mini-btn" id="btn-join-orange">Join Orange</button>`
@@ -422,20 +422,20 @@ export class OnlineModal {
         ${
           inMatch
             ? `
-              <button class="online-btn primary" id="btn-resume-match">Back to Match</button>
-              ${isHost ? `<button class="online-btn secondary" id="btn-return-lobby">End to Lobby</button>` : ''}
+              <button class="online-btn primary" id="btn-resume-match">Back to match</button>
+              ${isHost ? `<button class="online-btn secondary" id="btn-return-lobby">End match</button>` : ''}
             `
             : st.phase === 'post_match'
             ? `
-              ${isHost ? `<button class="online-btn primary" id="btn-room-rematch">Rematch (${winCond})</button>` : '<span class="wait-note">Waiting for Host to start rematch...</span>'}
+              ${isHost ? `<button class="online-btn primary" id="btn-room-rematch">Rematch (${winCond})</button>` : '<span class="wait-note">Waiting for the host to start a rematch…</span>'}
               ${isHost ? `<button class="online-btn secondary" id="btn-return-lobby">Lobby</button>` : ''}
             `
             : isHost
             ? `${st.transport !== 'ws' ? `<label class="fill-bots-row"><input type="checkbox" id="chk-fill-bots" ${st.fillWithBots ? 'checked' : ''}/> Fill empty spots with bots (they hand over when people join)</label>` : ''}
-               <button class="online-btn primary" id="btn-start-match">Start ${modeLabel(curMode)} ${st.format.toUpperCase()} (${winCond})</button>`
+               <button class="online-btn primary" id="btn-start-match">Start ${st.format} ${modeLabel(curMode)} (${winCond})</button>`
             : `<span class="wait-note">Waiting for Host to start ${modeLabel(curMode)} match...</span>`
         }
-        <button class="online-btn danger" id="btn-leave-room">Leave to Free Play</button>
+        <button class="online-btn danger" id="btn-leave-room">Leave room</button>
       </div>
     `;
 
@@ -462,12 +462,12 @@ export class OnlineModal {
 
   private renderAzureBadgeHtml(): string {
     if (this.azureSignalState === 'ready') {
-      return `<span class="azure-badge ready">AZURE SAME-ORIGIN READY · ZERO EXTERNAL SITES</span>`;
+      return `<span class="azure-badge ready">Online server ready</span>`;
     }
     if (this.azureSignalState === 'checking') {
-      return `<span class="azure-badge checking">Checking Azure /api/signal...</span>`;
+      return `<span class="azure-badge checking">Checking the online server…</span>`;
     }
-    return `<span class="azure-badge fallback">Local / Non-Azure Host (Fallback Mode)</span>`;
+    return `<span class="azure-badge fallback">No online server on this host. Open the game on its live site to host rooms.</span>`;
   }
 
   private updateAzureBadge(): void {
@@ -548,13 +548,13 @@ export class OnlineModal {
 
     el.innerHTML = `
       <div class="online-field-row">
-        <label for="inp-player-name">Your Display Name</label>
+        <label for="inp-player-name">Your name</label>
         <input class="online-input" id="inp-player-name" type="text" maxlength="16" value="${escapeHtml(this.prefs.name)}" placeholder="Enter player name" />
       </div>
 
       <div class="seg-group" style="margin-bottom: 14px;">
-        <button class="seg-btn ${this.activeTab === 'azure' ? 'active' : ''}" id="tab-online-p2p">Azure Online (Built-In)</button>
-        <button class="seg-btn ${this.activeTab === 'server' ? 'active' : ''}" id="tab-online-server">Dedicated 120Hz Server</button>
+        <button class="seg-btn ${this.activeTab === 'azure' ? 'active' : ''}" id="tab-online-p2p">Rooms</button>
+        <button class="seg-btn ${this.activeTab === 'server' ? 'active' : ''}" id="tab-online-server">Dedicated server</button>
       </div>
 
       ${
@@ -563,50 +563,50 @@ export class OnlineModal {
         <div class="azure-badge-row" id="azure-badge-slot">${this.renderAzureBadgeHtml()}</div>
 
         <div class="online-card">
-          <div class="online-card-title">Host Room on This Azure Site</div>
-          <p class="online-card-sub">100% hosted on your Azure domain via <code>/api/signal</code> (no blocked third-party domains). Uses direct LAN/WebRTC when allowed, or automatically falls back to pure HTTPS port 443 through strict corporate firewalls.</p>
+          <div class="online-card-title">Host a room</div>
+          <p class="online-card-sub">Pick a mode and team size, then share the invite link. Players connect directly when they can, and through the site when a network blocks that.</p>
           <div class="seg-group" style="margin-bottom: 8px;">${modeBtns}</div>
           <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
           <div class="conn-pref-row">
-            <span>Network Mode</span>
+            <span>Connection</span>
             <div class="seg-group" style="flex: 1;">
-              <button class="seg-btn ${this.prefs.connPref === 'auto' ? 'active' : ''}" data-conn-pref="auto">Auto (WebRTC &rarr; HTTPS)</button>
-              <button class="seg-btn ${this.prefs.connPref === 'relay' ? 'active' : ''}" data-conn-pref="relay">Firewall-Safe HTTPS Only</button>
+              <button class="seg-btn ${this.prefs.connPref === 'auto' ? 'active' : ''}" data-conn-pref="auto">Automatic</button>
+              <button class="seg-btn ${this.prefs.connPref === 'relay' ? 'active' : ''}" data-conn-pref="relay">Strict network (relay only)</button>
             </div>
           </div>
-          <button class="online-btn primary full" id="btn-p2p-create">Create ${modeLabel(this.prefs.gameMode)} ${this.prefs.format.toUpperCase()} Azure Room</button>
+          <button class="online-btn primary full" id="btn-p2p-create">Create ${this.prefs.format} ${modeLabel(this.prefs.gameMode)} room</button>
         </div>
 
         <div class="online-card">
           <div class="online-card-head">
-            <div class="online-card-title" style="margin-bottom: 0;">Live Rooms on This Azure Site</div>
+            <div class="online-card-title" style="margin-bottom: 0;">Open rooms</div>
             <button class="mini-btn" id="btn-refresh-rooms">Refresh</button>
           </div>
           <div class="live-rooms-list" id="live-rooms-list">${this.renderLiveRoomsHtml()}</div>
         </div>
 
         <div class="online-card">
-          <div class="online-card-title">Join by Room Code</div>
+          <div class="online-card-title">Join with a code</div>
           <div class="join-row">
-            <input class="online-input code" id="inp-p2p-code" type="text" maxlength="8" value="${escapeHtml(this.joinCodeInput)}" placeholder="ROOM CODE (E.G. 7K4M9P)" />
-            <button class="online-btn secondary" id="btn-p2p-join">Join Room</button>
+            <input class="online-input code" id="inp-p2p-code" type="text" maxlength="8" value="${escapeHtml(this.joinCodeInput)}" placeholder="Room code, e.g. 7K4M9P" />
+            <button class="online-btn secondary" id="btn-p2p-join">Join room</button>
           </div>
         </div>
       `
           : `
         ${
           this.dedicatedSameOriginUrl
-            ? `<div class="azure-badge-row"><span class="azure-badge ready">SAME-ORIGIN 120HZ AZURE SERVER DETECTED</span></div>`
+            ? `<div class="azure-badge-row"><span class="azure-badge ready">Dedicated server found</span></div>`
             : ''
         }
         <div class="online-card">
-          <div class="online-card-title">Azure Dedicated 120Hz Server URL</div>
+          <div class="online-card-title">Server address</div>
           <p class="online-card-sub">Optional upgrade: deploy this repo with <code>server/Dockerfile</code> to <strong>Azure Container Apps</strong> or <strong>Azure App Service</strong> to host both the game &amp; 120Hz WebSockets on one <code>*.azurecontainerapps.io</code> / <code>*.azurewebsites.net</code> URL.</p>
           <input class="online-input" id="inp-ws-url" type="text" value="${escapeHtml(this.prefs.wsUrl)}" placeholder="wss://your-app.azurecontainerapps.io/ws" />
         </div>
 
         <div class="online-card">
-          <div class="online-card-title">Public Quick Match</div>
+          <div class="online-card-title">Quick match</div>
           <div class="qm-grid">
             <button class="online-btn primary" data-ws-qm="1v1">Queue 1v1</button>
             <button class="online-btn primary" data-ws-qm="2v2">Queue 2v2</button>
@@ -615,12 +615,12 @@ export class OnlineModal {
         </div>
 
         <div class="online-card">
-          <div class="online-card-title">Custom Server Room</div>
+          <div class="online-card-title">Private server room</div>
           <div class="seg-group" style="margin-bottom: 8px;">${modeBtns}</div>
           <div class="seg-group" style="margin-bottom: 10px;">${fmtBtns}</div>
           <div class="join-row" style="margin-bottom: 10px;">
-            <button class="online-btn secondary" id="btn-ws-create">Create Room</button>
-            <input class="online-input code" id="inp-ws-code" type="text" maxlength="8" value="${escapeHtml(this.joinCodeInput)}" placeholder="ROOM CODE" />
+            <button class="online-btn secondary" id="btn-ws-create">Create room</button>
+            <input class="online-input code" id="inp-ws-code" type="text" maxlength="8" value="${escapeHtml(this.joinCodeInput)}" placeholder="Room code" />
             <button class="online-btn secondary" id="btn-ws-join">Join</button>
           </div>
         </div>

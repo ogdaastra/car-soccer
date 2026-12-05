@@ -138,7 +138,7 @@ export class AdminPanel {
             <div class="adm-brand-mark" aria-hidden="true">A</div>
             <div>
               <div class="adm-brand-title">Admin</div>
-              <div class="adm-brand-sub">Car Soccer</div>
+              <div class="adm-brand-sub">Nitrokick</div>
             </div>
           </div>
           <nav class="adm-nav-list">${nav}</nav>

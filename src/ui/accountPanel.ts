@@ -1,6 +1,27 @@
 import { Account, AccountStatus, loginUrl, logoutUrl, providerLabel } from '../account/account';
 import { BETA_ENDS_AT, isBetaActive } from '../account/beta';
 import { describeBan, PlayerBan } from '../account/registry';
+import { SLOTS } from '../cosmetics/catalog';
+
+const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
+
+/** Beta reward rows: every exclusive item in the catalog, with its swatch and slot. */
+function rewardList(unlocked: boolean): string {
+  const rows = SLOTS.flatMap((slot) =>
+    slot.items
+      .filter((it) => it.exclusive === 'beta')
+      .map((it) => {
+        const sw = it.swatch.length > 1 ? `linear-gradient(135deg, ${it.swatch.join(', ')})` : it.swatch[0];
+        const kind = slot.id === 'decal' ? 'Decal' : slot.id === 'boostTrail' ? 'Boost' : slot.label;
+        return `<li class="acct-reward ${unlocked ? 'is-unlocked' : ''}">
+          <span class="acct-reward-swatch" style="background:${sw}" aria-hidden="true"></span>
+          <span class="acct-reward-text"><span class="acct-reward-name">${it.name}</span><span class="acct-reward-kind">${kind}</span></span>
+          <span class="acct-reward-state">${unlocked ? 'Unlocked' : 'Locked'}</span>
+        </li>`;
+      })
+  );
+  return rows.length ? `<ul class="acct-rewards" aria-label="Beta rewards">${rows.join('')}</ul>` : '';
+}
 
 export interface AccountPanelCallbacks {
   onOpenChange: (open: boolean) => void;
@@ -66,10 +87,12 @@ export class AccountPanel {
     if (!available) {
       body = `
         <p class="acct-note">Accounts use the Azure site's built-in sign-in, which isn't available on this host (local dev or another mirror). Open the game on its Azure address to sign in.</p>
-        <p class="acct-note">${betaLine}</p>`;
+        <p class="acct-note">${betaLine}</p>
+        ${rewardList(false)}`;
     } else if (!account) {
       body = `
         <p class="acct-note">Sign in to keep your name and unlock rewards. ${betaLine}</p>
+        ${rewardList(false)}
         <div class="acct-actions">
           <a class="hud-chip hud-chip-primary acct-btn" href="${loginUrl('github')}">Sign in with GitHub</a>
           <a class="hud-chip acct-btn" href="${loginUrl('aad')}">Sign in with Microsoft</a>
@@ -79,16 +102,17 @@ export class AccountPanel {
         <div class="acct-card">
           <div class="acct-avatar" aria-hidden="true">${esc(account.name.slice(0, 1).toUpperCase())}</div>
           <div>
-            <div class="acct-name">${esc(account.name)} ${this.hasBeta ? '<span class="garage-beta-tag">Beta player</span>' : ''}</div>
+            <div class="acct-name">${esc(account.name)} ${this.hasBeta ? '<span class="acct-beta">Beta player</span>' : ''}</div>
             <div class="acct-sub">Signed in with ${esc(providerLabel(account.provider))}</div>
           </div>
         </div>
         ${this.ban ? `<p class="acct-note acct-banned">${esc(describeBan(this.ban))}${this.ban.reason ? ` Reason: ${esc(this.ban.reason)}` : ''} Online play is off for this account.</p>` : ''}
         <p class="acct-note">${
           this.hasBeta
-            ? "Your beta rewards are unlocked: the <strong>Founder's Mark</strong> decal and the <strong>Prototype</strong> boost. Equip them in the Garage."
+            ? 'Your beta rewards are unlocked. Equip them in the Garage.'
             : betaLine
         }</p>
+        ${rewardList(this.hasBeta)}
         <div class="acct-actions">
           ${this.hasBeta ? '<button class="hud-chip hud-chip-primary acct-btn" id="acct-garage">Open Garage</button>' : ''}
           ${this.isAdmin ? '<button class="hud-chip acct-btn acct-admin-btn" id="acct-admin">Admin panel</button>' : ''}
@@ -97,12 +121,12 @@ export class AccountPanel {
     }
 
     this.root.innerHTML = `
-      <div class="play-menu acct-menu" role="dialog" aria-label="Account">
-        <div class="play-head">
-          <div class="garage-title">Account</div>
-          <button class="hud-chip" id="acct-close">Close</button>
-        </div>
-        <section class="play-section">${body}</section>
+      <div class="play-menu acct-menu nk-dialog" role="dialog" aria-modal="true" aria-labelledby="acct-title">
+        <header class="nk-dialog-head">
+          <h2 class="nk-title" id="acct-title">Account</h2>
+          <button type="button" class="nk-close" id="acct-close" aria-label="Close" title="Close (Esc)">${CLOSE_ICON}</button>
+        </header>
+        <section class="acct-body">${body}</section>
       </div>`;
     this.root.querySelector('#acct-close')!.addEventListener('click', () => this.setOpen(false));
     this.root.querySelector('#acct-garage')?.addEventListener('click', () => {

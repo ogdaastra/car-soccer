@@ -20,6 +20,8 @@ export interface ActionCallbacks {
   onToggleDebug: () => void;
 }
 
+export type TouchButtonId = 'jump' | 'boost' | 'drift' | 'cam';
+
 export interface CaptureCallbacks {
   onCaptured: (token: InputToken) => void;
   onCancelled: () => void;
@@ -102,6 +104,18 @@ export class InputManager {
   };
 
   public keybinds: KeybindMap = createDefaultKeybinds();
+
+  /** Live on-screen touch controls state (written by TouchControls). Stick x/y in [-1, 1], +y = pulled down. */
+  public readonly touch = {
+    x: 0,
+    y: 0,
+    stick: false,
+    holdToDrive: true,
+    jump: false,
+    boost: false,
+    drift: false,
+    ballCam: false,
+  };
 
   public readonly current: CarControlsInput = {
     throttle: 0,
@@ -186,6 +200,51 @@ export class InputManager {
 
   consumeJumpLatch(): void {
     this.jumpTickQueue.length = 0;
+  }
+
+  /** True while the most recent input came from a gamepad (TouchControls hides itself in auto mode). */
+  get usingGamepad(): boolean {
+    return this.lastDeviceWasGamepad;
+  }
+
+  markTouchUsed(): void {
+    this.lastDeviceWasGamepad = false;
+  }
+
+  setTouchStick(x: number, y: number, held: boolean, holdToDrive: boolean): void {
+    const t = this.touch;
+    t.x = x;
+    t.y = y;
+    t.stick = held;
+    t.holdToDrive = holdToDrive;
+    if (held) this.lastDeviceWasGamepad = false;
+  }
+
+  setTouchButton(id: TouchButtonId, pressed: boolean): void {
+    const t = this.touch;
+    const live = !this.controlsLocked && !this.isCapturing;
+    if (id === 'jump') {
+      if (t.jump === pressed) return;
+      t.jump = pressed;
+      // same sub-frame edge queue as keys, so quick double taps (flips) never merge
+      if (live) {
+        if (pressed) this.pushJumpEdge(true);
+        else if (!this.isAnyKbmJumpHeld()) this.pushJumpEdge(false);
+      }
+    } else if (id === 'cam') {
+      if (pressed && !t.ballCam && live && this.ballCamMode === 'toggle') this.pendingEdgeActions.add('ballCam');
+      t.ballCam = pressed;
+    } else {
+      t[id] = pressed;
+    }
+    if (pressed) this.lastDeviceWasGamepad = false;
+  }
+
+  clearTouch(): void {
+    const t = this.touch;
+    if (t.jump && !this.controlsLocked && !this.isAnyKbmJumpHeld()) this.pushJumpEdge(false);
+    t.x = t.y = 0;
+    t.stick = t.jump = t.boost = t.drift = t.ballCam = false;
   }
 
   // Interactive key / mouse / gamepad rebind capture mode (Esc cancels without closing drawer!)
@@ -702,18 +761,27 @@ export class InputManager {
       return clamp(kVal + gVal, -1, 1);
     };
 
+    // Touch stick: x steers / yaws, y pitches like W/S. Throttle is either "hold to drive"
+    // (forward while held, pull down past the middle to brake and reverse) or straight from the stick.
+    const t = this.touch;
+    let touchThrottle = 0;
+    if (t.stick) {
+      if (t.holdToDrive) touchThrottle = t.y < 0.2 ? 1 : t.y > 0.7 ? -1 : 1 - (2 * (t.y - 0.2)) / 0.5;
+      else touchThrottle = -t.y;
+    }
+
     // 1. Ground driving axes
-    c.throttle = combineAxis('driveForward', 'driveBackward');
-    c.steer = combineAxis('steerRight', 'steerLeft');
+    c.throttle = clamp(combineAxis('driveForward', 'driveBackward') + touchThrottle, -1, 1);
+    c.steer = clamp(combineAxis('steerRight', 'steerLeft') + t.x, -1, 1);
 
     // 2. Aerial axes (RAW post-deadzone, pre-sensitivity! C++ ShapeInput scales air torque cleanly)
     // In RL: pitch = -1 nose down (W / LS Up), pitch = +1 nose up (S / LS Down)
-    c.pitch = combineAxis('airPitchUp', 'airPitchDown');
-    let rawYaw = combineAxis('airYawRight', 'airYawLeft');
+    c.pitch = clamp(combineAxis('airPitchUp', 'airPitchDown') + t.y, -1, 1);
+    let rawYaw = clamp(combineAxis('airYawRight', 'airYawLeft') + t.x, -1, 1);
     let rawRoll = combineAxis('airRollRight', 'airRollLeft');
 
     // Exact RL PlayerInput_TA.PlayerInput: Free Air Roll REPLACES directional roll and zeroes yaw!
-    const freeAirRoll = this.readActionDigital('airRoll', gp, ls, rs);
+    const freeAirRoll = this.readActionDigital('airRoll', gp, ls, rs) || t.drift;
     if (freeAirRoll) {
       rawRoll = rawYaw;
       rawYaw = 0;
@@ -738,9 +806,9 @@ export class InputManager {
     }
 
     // 4. Core digital actions
-    c.jump = !this.suppressConfirmJump && this.readActionDigital('jump', gp, ls, rs);
-    c.boost = this.readActionDigital('boost', gp, ls, rs);
-    c.handbrake = this.readActionDigital('powerslide', gp, ls, rs);
+    c.jump = !this.suppressConfirmJump && (this.readActionDigital('jump', gp, ls, rs) || t.jump);
+    c.boost = this.readActionDigital('boost', gp, ls, rs) || t.boost;
+    c.handbrake = this.readActionDigital('powerslide', gp, ls, rs) || t.drift;
 
     // 5. Camera swivel & Rear View
     this.swivelX = combineAxis('swivelRight', 'swivelLeft');
@@ -749,7 +817,7 @@ export class InputManager {
     this.rearView = this.readActionDigital('rearView', gp, ls, rs);
 
     // 6. Ball Cam (Toggle or Hold mode)
-    const ballCamNow = this.readActionDigital('ballCam', gp, ls, rs);
+    const ballCamNow = this.readActionDigital('ballCam', gp, ls, rs) || t.ballCam;
     const ballCamLatched = this.pendingEdgeActions.has('ballCam');
     if (this.ballCamMode === 'hold') {
       this.callbacks.onSetBallCam(ballCamNow);
