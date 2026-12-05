@@ -3,6 +3,9 @@ import { AdminApiError, AdminUser, BetaMode, UserList } from './adminApi';
 import { esc, fmtAgo, fmtDateTime, fmtLeft, providerName } from './util';
 import { GarageEditor } from './garageEditor';
 import { CRATES, CRATE_TIERS, ITEM_RARITY, RARITIES, REWARDS, levelNeed } from '../../progress/rules';
+import type { PlayerTagId } from '../../account/tags';
+import { syncGalaxyNames } from '../galaxyNameShader';
+import { renderPlayerNameHtml, renderTagBadgeHtml } from '../playerBadge';
 
 type Filter = 'all' | 'beta' | 'nobeta' | 'banned';
 type Sort = 'lastSeen' | 'firstSeen' | 'name';
@@ -181,9 +184,9 @@ export class UsersSection implements AdminSectionInstance {
         <tr data-id="${esc(u.id)}" class="${u.id === this.selectedId ? 'is-selected' : ''}" tabindex="0">
           <td>
             <div class="adm-player">
-              <div class="adm-avatar" aria-hidden="true">${esc(u.name.slice(0, 1).toUpperCase())}</div>
+              <div class="adm-avatar ${u.galaxyName ? 'is-galaxy' : ''}" aria-hidden="true">${esc(u.name.slice(0, 1).toUpperCase())}</div>
               <div>
-                <div class="adm-player-name">${esc(u.name)}${u.id === this.data!.you.userId ? ' <span class="adm-you-tag">you</span>' : ''}</div>
+                <div class="adm-player-name">${renderPlayerNameHtml(u.name, { galaxy: !!u.galaxyName, tags: u.unlockedTags, compactTags: true })}${u.id === this.data!.you.userId ? ' <span class="adm-you-tag">you</span>' : ''}</div>
                 <div class="adm-player-sub">${esc(providerName(u.provider))}${u.note ? ' · has note' : ''}</div>
               </div>
             </div>
@@ -213,6 +216,7 @@ export class UsersSection implements AdminSectionInstance {
         }
       });
     });
+    syncGalaxyNames(wrap);
   }
 
   private select(id: string | null): void {
@@ -244,6 +248,17 @@ export class UsersSection implements AdminSectionInstance {
     return u.hasBeta ? 'Can upload horns: beta players get this automatically.' : 'Can\'t upload horns: it\'s a beta reward.';
   }
 
+  private tagsExplain(u: AdminUser): string {
+    const unlocked = u.unlockedTags ?? [];
+    if (!unlocked.length) return 'No tags unlocked. BETA unlocks automatically for beta testers; DEV and CONTRIBUTOR are only granted here.';
+    const active = new Set(u.activeTags ?? unlocked);
+    const hidden = unlocked.filter((t) => !active.has(t));
+    const list = unlocked.map((t) => t.toUpperCase()).join(', ');
+    return hidden.length
+      ? `Unlocked: ${list} (player toggled off: ${hidden.map((t) => t.toUpperCase()).join(', ')}).`
+      : `Unlocked and shown next to name: ${list}.`;
+  }
+
   private renderDetail(): void {
     const aside = this.el.querySelector<HTMLElement>('.adm-detail')!;
     const u = this.data?.users.find((x) => x.id === this.selectedId);
@@ -256,10 +271,20 @@ export class UsersSection implements AdminSectionInstance {
     this.el.querySelector('.adm-split')!.classList.add('has-detail');
     aside.hidden = false;
     const isYou = u.id === this.data!.you.userId;
+    const tags = u.tags ?? { dev: false, contributor: false, beta: 'auto' as BetaMode };
     const modeBtn = (mode: BetaMode, label: string) =>
       `<button role="radio" data-beta="${mode}" class="${u.beta === mode ? 'is-on' : ''}" aria-checked="${u.beta === mode}">${label}</button>`;
     const hornBtn = (mode: BetaMode, label: string) =>
       `<button role="radio" data-horns="${mode}" class="${u.horns === mode ? 'is-on' : ''}" aria-checked="${u.horns === mode}">${label}</button>`;
+    const tagGrantBtn = (tag: 'dev' | 'contributor', granted: boolean, label: string) => {
+      const mode = granted ? 'granted' : 'none';
+      const on = tags[tag] === granted;
+      return `<button role="radio" data-tag="${tag}" data-tag-mode="${mode}" class="${on ? 'is-on' : ''}" aria-checked="${on}">${label}</button>`;
+    };
+    const tagBetaBtn = (mode: BetaMode, label: string) => {
+      const on = tags.beta === mode;
+      return `<button role="radio" data-tag="beta" data-tag-mode="${mode}" class="${on ? 'is-on' : ''}" aria-checked="${on}">${label}</button>`;
+    };
     const banBlock = u.banned
       ? `
         <div class="adm-ban-card">
@@ -285,10 +310,10 @@ export class UsersSection implements AdminSectionInstance {
 
     aside.innerHTML = `
       <div class="adm-detail-head">
-        <div class="adm-avatar is-lg" aria-hidden="true">${esc(u.name.slice(0, 1).toUpperCase())}</div>
+        <div class="adm-avatar is-lg ${u.galaxyName ? 'is-galaxy' : ''}" aria-hidden="true">${esc(u.name.slice(0, 1).toUpperCase())}</div>
         <div class="adm-detail-id">
-          <div class="adm-detail-name">${esc(u.name)}</div>
-          <div class="adm-player-sub">${esc(providerName(u.provider))}</div>
+          <div class="adm-detail-name">${renderPlayerNameHtml(u.name, { galaxy: !!u.galaxyName, tags: u.unlockedTags, compactTags: true })}</div>
+          <div class="adm-player-sub">${esc(providerName(u.provider))}${u.galaxyName ? ' · Galaxy name' : ''}</div>
         </div>
         <button class="adm-btn adm-btn-icon" id="adm-detail-close" aria-label="Close details">×</button>
       </div>
@@ -305,6 +330,31 @@ export class UsersSection implements AdminSectionInstance {
           ${modeBtn('auto', 'Automatic')}${modeBtn('granted', 'Granted')}${modeBtn('revoked', 'Revoked')}
         </div>
         <p class="adm-hint ${u.hasBeta ? 'is-good' : ''}">${esc(this.betaExplain(u))}</p>
+      </section>
+
+      <section class="adm-card">
+        <h3>Scoreboard tags</h3>
+        <div class="adm-tag-rows">
+          <div class="adm-tag-row">
+            <div class="adm-tag-label">${renderTagBadgeHtml('dev')}</div>
+            <div class="adm-seg" role="radiogroup" aria-label="DEV tag">
+              ${tagGrantBtn('dev', false, 'Locked')}${tagGrantBtn('dev', true, 'Granted')}
+            </div>
+          </div>
+          <div class="adm-tag-row">
+            <div class="adm-tag-label">${renderTagBadgeHtml('beta')}</div>
+            <div class="adm-seg" role="radiogroup" aria-label="BETA tag">
+              ${tagBetaBtn('auto', 'Auto')}${tagBetaBtn('granted', 'Granted')}${tagBetaBtn('revoked', 'Revoked')}
+            </div>
+          </div>
+          <div class="adm-tag-row">
+            <div class="adm-tag-label">${renderTagBadgeHtml('contributor')}</div>
+            <div class="adm-seg" role="radiogroup" aria-label="CONTRIBUTOR tag">
+              ${tagGrantBtn('contributor', false, 'Locked')}${tagGrantBtn('contributor', true, 'Granted')}
+            </div>
+          </div>
+        </div>
+        <p class="adm-hint ${(u.unlockedTags?.length ?? 0) > 0 ? 'is-good' : ''}">${esc(this.tagsExplain(u))}</p>
       </section>
 
       <section class="adm-card">
@@ -342,6 +392,15 @@ export class UsersSection implements AdminSectionInstance {
         void this.act({ action: 'beta', userId: u.id, mode }, `Beta set to ${b.textContent} for ${u.name}`);
       })
     );
+    aside.querySelectorAll<HTMLButtonElement>('[data-tag]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const tag = b.dataset.tag as PlayerTagId;
+        const mode = b.dataset.tagMode as BetaMode | 'none';
+        if (tag === 'beta' && mode === tags.beta) return;
+        if (tag !== 'beta' && (mode === 'granted') === tags[tag]) return;
+        void this.act({ action: 'tag', userId: u.id, tag, mode }, `${tag.toUpperCase()} tag updated for ${u.name}`);
+      })
+    );
     aside.querySelectorAll<HTMLButtonElement>('[data-horns]').forEach((b) =>
       b.addEventListener('click', () => {
         const mode = b.dataset.horns as BetaMode;
@@ -372,6 +431,7 @@ export class UsersSection implements AdminSectionInstance {
       const note = aside.querySelector<HTMLTextAreaElement>('#adm-note')!.value;
       void this.act({ action: 'note', userId: u.id, note }, 'Note saved');
     });
+    syncGalaxyNames(aside);
   }
 
   private progressCards(u: AdminUser): string {
@@ -489,6 +549,7 @@ export class UsersSection implements AdminSectionInstance {
         const i = this.data.users.findIndex((x) => x.id === res.user!.id);
         if (i >= 0) this.data.users[i] = res.user;
       }
+      if (res.changed) this.ctx.onUserUpdated?.(a.userId);
       this.ctx.toast(res.changed ? okMsg : 'Nothing to change');
       this.renderList();
       this.renderDetail();

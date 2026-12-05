@@ -46,9 +46,28 @@ function sanitizeChatText(raw) {
     .slice(0, 120);
 }
 
+const VALID_TAGS = ['dev', 'beta', 'contributor'];
+
 function sanitizeName(raw) {
   const cleaned = String(raw || '').replace(/[^\w \-.]/g, '').trim().slice(0, 16);
   return cleaned || 'Player';
+}
+
+function sanitizeLevel(v) {
+  if (v === undefined || v === null) return undefined;
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return undefined;
+  return Math.max(0, Math.min(999, n));
+}
+
+function sanitizeTags(v) {
+  if (!Array.isArray(v)) return undefined;
+  const set = new Set();
+  for (const x of v) {
+    if (VALID_TAGS.includes(x)) set.add(x);
+  }
+  const out = VALID_TAGS.filter((t) => set.has(t));
+  return out.length ? out : undefined;
 }
 
 function generateRoomCode() {
@@ -172,6 +191,10 @@ class MatchRoom {
       slot: -1,
       bodyIndex: Math.max(0, Math.min(6, Number(profile.bodyIndex) || 0)),
       paintIndex: team === 0 ? ((profile.paintIndex === 1 ? 0 : Number(profile.paintIndex) || 0)) : 1,
+      cosmetics: typeof profile.cosmetics === 'string' ? profile.cosmetics.slice(0, 200) : undefined,
+      level: sanitizeLevel(profile.level),
+      tags: sanitizeTags(profile.tags),
+      galaxyName: profile.galaxyName === true ? true : undefined,
       isHost,
       goals: 0,
       demos: 0,
@@ -347,6 +370,9 @@ class MatchRoom {
     if (msg.steerSens !== undefined) p.steerSens = Math.max(1.0, Math.min(10.0, Number(msg.steerSens) || 1.3));
     if (msg.aerialSens !== undefined) p.aerialSens = Math.max(1.0, Math.min(10.0, Number(msg.aerialSens) || 1.3));
     if (typeof msg.cosmetics === 'string') p.cosmetics = msg.cosmetics.slice(0, 200);
+    if (msg.level !== undefined) p.level = sanitizeLevel(msg.level);
+    if (msg.tags !== undefined) p.tags = sanitizeTags(msg.tags);
+    if (msg.galaxyName !== undefined) p.galaxyName = msg.galaxyName === true ? true : undefined;
     if (p.slot >= 0) {
       this.mod._sim_set_car_config(p.slot, p.bodyIndex, p.dodgeDeadzone, p.steerSens, p.aerialSens);
     }
@@ -645,6 +671,9 @@ class MatchRoom {
       bodyIndex: p.bodyIndex,
       paintIndex: p.paintIndex,
       cosmetics: p.cosmetics,
+      level: p.level,
+      tags: p.tags,
+      galaxyName: p.galaxyName,
       isHost: p.id === this.hostId,
       goals: p.goals,
       demos: p.demos,

@@ -1,6 +1,8 @@
 import { CAR_BODIES, GAME_MODE_LIST, GameModeId, MapLightingTheme } from '../physics/constants';
 import { AzurePublicRoom, HostAdminCommand, MatchFormat, QueueStatusPayload, RoomStatePayload } from '../net/protocol';
 import { AzureConnectionPref, BackendCapabilities } from '../net/onlineManager';
+import { notifyGalaxyVisibility, syncGalaxyNames } from './galaxyNameShader';
+import { renderPlayerNameHtml, renderRankBadgeHtml } from './playerBadge';
 
 export interface OnlineModalCallbacks {
   onCreateAzure: (format: MatchFormat, gameMode: GameModeId, name: string, connPref: AzureConnectionPref) => void;
@@ -179,8 +181,10 @@ export class OnlineModal {
         void this.refreshLiveRooms();
         this.startRoomBrowserPoll();
       }
+      syncGalaxyNames(this.root);
     } else {
       this.stopRoomBrowserPoll();
+      notifyGalaxyVisibility();
     }
   }
 
@@ -362,7 +366,7 @@ export class OnlineModal {
           const pingTag = p.pingMs > 0 ? `<span class="ping-meta">${p.pingMs}ms</span>` : '';
           return `
             <div class="roster-row">
-              <div class="roster-name">${escapeHtml(p.name)} ${youTag} ${hostTag}</div>
+              <div class="roster-name">${renderRankBadgeHtml(p)} ${renderPlayerNameHtml(p.name, { galaxy: !!p.galaxyName, tags: p.tags, compactTags: true })} ${youTag} ${hostTag}</div>
               <div class="roster-meta">${bodyName} ${pingTag}</div>
               ${
                 isHost
@@ -515,6 +519,7 @@ export class OnlineModal {
     if (html === this.lastRoomHtml && el.querySelector('.room-banner')) return;
     this.lastRoomHtml = html;
     el.innerHTML = html;
+    syncGalaxyNames(el);
 
     el.querySelector('#btn-copy-invite')?.addEventListener('click', () => {
       navigator.clipboard?.writeText(inviteUrl).catch(() => {});

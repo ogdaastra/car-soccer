@@ -3,6 +3,8 @@ import { SimSnapshot } from '../physics/simClient';
 import { KeybindMap, formatActionKbmPair, formatActionPrimaryKbm } from '../input/keybinds';
 import { ChatMessagePayload, DemoEventPayload, GoalEventPayload, RoomStatePayload } from '../net/protocol';
 import { ReplayCameraMode, ReplayClipMeta, ReplayPlaybackKind } from '../replay/replayManager';
+import { notifyGalaxyVisibility, syncGalaxyNames } from './galaxyNameShader';
+import { renderPlayerNameHtml, renderRankBadgeHtml } from './playerBadge';
 
 export const QUICK_CHAT_PHRASES = [
   'Nice shot!',
@@ -951,7 +953,13 @@ export class HudController {
 
       // Post-match overlay
       if (room.phase === 'post_match') {
-        const pmKey = `${room.blueScore}:${room.orangeScore}:${room.winnerTeam}:${match.isHost}:${room.players.length}`;
+        const pmKey = JSON.stringify([
+          room.blueScore,
+          room.orangeScore,
+          room.winnerTeam,
+          match.isHost,
+          room.players.map((p) => [p.id, p.name, p.level ?? null, p.galaxyName ? 1 : 0, p.tags ?? [], p.score ?? 0, p.goals]),
+        ]);
         if (pmKey !== this.lastPostMatchKey) {
           this.lastPostMatchKey = pmKey;
           const title =
@@ -966,10 +974,10 @@ export class HudController {
           const hasStats = room.players.some((p) => p.score !== undefined);
           const rows = hasStats
             ? `<table class="stats-table">
-                <thead><tr><th>Player</th><th>Score</th><th>Goals</th><th>Shots</th><th>Saves</th><th>Demos</th><th>Touches</th></tr></thead>
+                <thead><tr><th class="tsb-rank-col">Rank</th><th>Player</th><th>Score</th><th>Goals</th><th>Shots</th><th>Saves</th><th>Demos</th><th>Touches</th></tr></thead>
                 <tbody>${ranked
                   .map(
-                    (p) => `<tr class="${p.team === 0 ? 'blue' : 'orange'}"><td>${escapeHtml(p.name)}${p === mvp ? ' ★' : ''}</td><td>${p.score ?? 0}</td><td>${p.goals}</td><td>${p.shots ?? 0}</td><td>${p.saves ?? 0}</td><td>${p.demos}</td><td>${p.touches ?? 0}</td></tr>`
+                    (p) => `<tr class="${p.team === 0 ? 'blue' : 'orange'}"><td class="tsb-rank-cell">${renderRankBadgeHtml(p)}</td><td class="stats-player-cell">${renderPlayerNameHtml(p.name, { galaxy: !!p.galaxyName, tags: p.tags, compactTags: true })}${p === mvp ? ' <span class="pm-mvp-star" title="MVP">★</span>' : ''}</td><td>${p.score ?? 0}</td><td>${p.goals}</td><td>${p.shots ?? 0}</td><td>${p.saves ?? 0}</td><td>${p.demos}</td><td>${p.touches ?? 0}</td></tr>`
                   )
                   .join('')}</tbody>
               </table>`
@@ -977,7 +985,7 @@ export class HudController {
                 .map(
                   (p) => `
               <div class="pm-row ${p.team === 0 ? 'blue' : 'orange'}">
-                <span>${escapeHtml(p.name)}</span>
+                <span class="pm-row-player">${renderRankBadgeHtml(p)} ${renderPlayerNameHtml(p.name, { galaxy: !!p.galaxyName, tags: p.tags, compactTags: true })}</span>
                 <span>${p.team === 0 ? 'BLUE' : 'ORANGE'}</span>
                 <span>${p.goals} G</span>
                 <span>${p.demos} DEMO</span>
@@ -987,7 +995,7 @@ export class HudController {
                 .join('');
           const mvpCard =
             hasStats && mvp
-              ? `<div class="mvp-card"><div class="mvp-kicker">MVP</div><div class="mvp-name">${escapeHtml(mvp.name)}</div><div class="mvp-line">${mvp.score ?? 0} pts · ${mvp.goals} goals · ${mvp.saves ?? 0} saves</div></div>`
+              ? `<div class="mvp-card"><div class="mvp-kicker">MVP</div><div class="mvp-name">${renderPlayerNameHtml(mvp.name, { galaxy: !!mvp.galaxyName, tags: mvp.tags, compactTags: true })}</div><div class="mvp-line">${mvp.score ?? 0} pts · ${mvp.goals} goals · ${mvp.saves ?? 0} saves</div></div>`
               : '';
           this.postMatchEl.innerHTML = `
             <div class="pm-card">
@@ -1009,10 +1017,12 @@ export class HudController {
             </div>
           `;
           this.postMatchEl.classList.remove('hidden');
+          syncGalaxyNames(this.postMatchEl);
         }
       } else if (this.lastPostMatchKey !== '') {
         this.lastPostMatchKey = '';
         this.postMatchEl.classList.add('hidden');
+        notifyGalaxyVisibility();
       }
     } else {
       if (this.lastCountdownLabel !== '') {
@@ -1023,6 +1033,7 @@ export class HudController {
       if (this.lastPostMatchKey !== '') {
         this.lastPostMatchKey = '';
         this.postMatchEl.classList.add('hidden');
+        notifyGalaxyVisibility();
       }
     }
 

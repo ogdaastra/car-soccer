@@ -1,8 +1,11 @@
 import { Account, AccountStatus, loginUrl, logoutUrl, providerLabel } from '../account/account';
 import { BETA_ENDS_AT, isBetaActive } from '../account/beta';
 import { describeBan, PlayerBan } from '../account/registry';
+import { PLAYER_TAGS, PlayerTagId, sanitizeTagList } from '../account/tags';
 import { SLOTS } from '../cosmetics/catalog';
 import type { ProgressView } from '../progress/rules';
+import { notifyGalaxyVisibility, syncGalaxyNames } from './galaxyNameShader';
+import { renderPlayerNameHtml, renderRankBadgeHtml, renderTagBadgeHtml } from './playerBadge';
 
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
 
@@ -29,13 +32,15 @@ export interface AccountPanelCallbacks {
   onOpenGarage: () => void;
   onOpenAdmin: () => void;
   onOpenCrates: () => void;
+  onToggleTag: (tag: PlayerTagId, enabled: boolean) => void;
+  onRefreshAccount?: () => void;
 }
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
-/** Sign in / out and see your account + beta rewards. */
+/** Sign in / out and see your account, beta rewards, and unlocked scoreboard tags. */
 export class AccountPanel {
   public isOpen = false;
   private root: HTMLElement;
@@ -45,6 +50,10 @@ export class AccountPanel {
   private ban: PlayerBan | null = null;
   private progress: ProgressView | null = null;
   private progressOnServer = false;
+  private unlockedTags: PlayerTagId[] = [];
+  private activeTags: PlayerTagId[] = [];
+  private galaxyName = false;
+  private displayName = 'Player';
 
   constructor(parent: HTMLElement, private readonly cb: AccountPanelCallbacks) {
     this.root = document.createElement('div');
@@ -58,6 +67,7 @@ export class AccountPanel {
   setStatus(status: AccountStatus, hasBeta: boolean): void {
     this.status = status;
     this.hasBeta = hasBeta;
+    if (status.account?.name) this.displayName = status.account.name;
     if (this.isOpen) this.render();
   }
 
@@ -65,6 +75,16 @@ export class AccountPanel {
   setRegistryInfo(isAdmin: boolean, ban: PlayerBan | null): void {
     this.isAdmin = isAdmin;
     this.ban = ban;
+    if (this.isOpen) this.render();
+  }
+
+  /** Unlocked & active scoreboard tags plus galaxy-name status. */
+  setTagState(unlocked: readonly PlayerTagId[], active: readonly PlayerTagId[], galaxyName: boolean, displayName?: string): void {
+    this.unlockedTags = sanitizeTagList(unlocked);
+    const unlockedSet = new Set(this.unlockedTags);
+    this.activeTags = sanitizeTagList(active).filter((t) => unlockedSet.has(t));
+    this.galaxyName = galaxyName;
+    if (displayName) this.displayName = displayName;
     if (this.isOpen) this.render();
   }
 
@@ -88,6 +108,38 @@ export class AccountPanel {
       </button>`;
   }
 
+  /** Only rendered when at least one tag is unlocked (completely hidden otherwise). */
+  private tagsSection(): string {
+    if (!this.unlockedTags.length) return '';
+    const activeSet = new Set(this.activeTags);
+    const previewName = this.status.account?.name || this.displayName || 'Player';
+    const previewRank = renderRankBadgeHtml({ id: 'local', level: this.progress?.level ?? 0 });
+    const rows = this.unlockedTags
+      .map((tag) => {
+        const meta = PLAYER_TAGS[tag];
+        const on = activeSet.has(tag);
+        return `<li class="acct-tag-row">
+          <div class="acct-tag-info">
+            <div class="acct-tag-head">${renderTagBadgeHtml(tag)}<span class="acct-tag-title">${esc(meta.title)}</span></div>
+            <span class="acct-tag-desc">${esc(meta.description)}</span>
+          </div>
+          <button type="button" class="acct-switch ${on ? 'is-on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" data-toggle-tag="${tag}" aria-label="Show ${esc(meta.label)} tag next to name">
+            <span class="acct-switch-thumb" aria-hidden="true"></span>
+          </button>
+        </li>`;
+      })
+      .join('');
+    return `
+      <div class="acct-tags-block">
+        <div class="acct-tags-label">Scoreboard tags</div>
+        <div class="acct-tag-preview" aria-label="Scoreboard preview">
+          ${previewRank}
+          ${renderPlayerNameHtml(previewName, { galaxy: this.galaxyName, tags: this.activeTags })}
+        </div>
+        <ul class="acct-tag-list" aria-label="Unlocked name tags">${rows}</ul>
+      </div>`;
+  }
+
   get account(): Account | null {
     return this.status.account;
   }
@@ -96,7 +148,12 @@ export class AccountPanel {
     if (open === this.isOpen) return;
     this.isOpen = open;
     this.root.classList.toggle('hidden', !open);
-    if (open) this.render();
+    if (open) {
+      this.render();
+      this.cb.onRefreshAccount?.();
+    } else {
+      notifyGalaxyVisibility();
+    }
     this.cb.onOpenChange(open);
   }
 
@@ -111,12 +168,14 @@ export class AccountPanel {
     if (!available) {
       body = `
         ${this.progressCard()}
+        ${this.tagsSection()}
         <p class="acct-note">Accounts use the Azure site's built-in sign-in, which isn't available on this host (local dev or another mirror). Open the game on its Azure address to sign in.</p>
         <p class="acct-note">${betaLine}</p>
-        ${rewardList(false)}`;
+        ${rewardList(this.hasBeta)}`;
     } else if (!account) {
       body = `
         ${this.progressCard()}
+        ${this.tagsSection()}
         <p class="acct-note">Sign in to keep your level, crates and parts on your account. Progress you earn as a guest stays on this device. ${betaLine}</p>
         ${rewardList(false)}
         <div class="acct-actions">
@@ -126,13 +185,14 @@ export class AccountPanel {
     } else {
       body = `
         <div class="acct-card">
-          <div class="acct-avatar" aria-hidden="true">${esc(account.name.slice(0, 1).toUpperCase())}</div>
+          <div class="acct-avatar ${this.galaxyName ? 'is-galaxy' : ''}" aria-hidden="true">${esc(account.name.slice(0, 1).toUpperCase())}</div>
           <div>
-            <div class="acct-name">${esc(account.name)} ${this.hasBeta ? '<span class="acct-beta">Beta player</span>' : ''}</div>
+            <div class="acct-name">${renderPlayerNameHtml(account.name, { galaxy: this.galaxyName, tags: this.activeTags })} ${this.hasBeta && !this.activeTags.includes('beta') ? '<span class="acct-beta">Beta player</span>' : ''}</div>
             <div class="acct-sub">Signed in with ${esc(providerLabel(account.provider))}</div>
           </div>
         </div>
         ${this.progressCard()}
+        ${this.tagsSection()}
         ${this.ban ? `<p class="acct-note acct-banned">${esc(describeBan(this.ban))}${this.ban.reason ? ` Reason: ${esc(this.ban.reason)}` : ''} Online play is off for this account.</p>` : ''}
         <p class="acct-note">${
           this.hasBeta
@@ -168,5 +228,13 @@ export class AccountPanel {
       this.setOpen(false);
       this.cb.onOpenAdmin();
     });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-toggle-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tag = btn.dataset.toggleTag as PlayerTagId;
+        const next = btn.getAttribute('aria-checked') !== 'true';
+        this.cb.onToggleTag(tag, next);
+      });
+    });
+    syncGalaxyNames(this.root);
   }
 }
