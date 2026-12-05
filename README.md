@@ -1,6 +1,6 @@
-# RL Physics Lab — Exact 120Hz Rocket League Free Play (WebAssembly)
+# Nitrokick
 
-A playable browser Free Play simulator mirroring **Rocket League's exact physics** down to replay-verified Bullet 3 rigid-body precision, paired with a PBR Three.js DFH Stadium dusk visual renderer.
+Nitrokick is arcade car football that runs in the browser: drive, boost and fly rocket cars to hit a giant ball into the net, against bots, in training packs or online with friends. Under the hood it runs a 120 Hz rigid-body physics engine compiled to WebAssembly, rendered with Three.js.
 
 Rather than approximating vehicle handling or ball bounces in JavaScript, this app compiles **RocketSim + RocketSim PR #86 (real-game replay parity) + RocketGPU bit-exact constants + RL-patched Bullet Physics 3.24** directly to **WebAssembly** (`public/rocketsim.wasm`, 590 KB, >37,000 ticks/sec — 300× real-time) with a clean-room parametric **DFH Stadium (Soccar)** BVH triangle mesh.
 
@@ -27,7 +27,7 @@ Cross-verified against real Rocket League match recordings via **RocketSim PR #8
 ## Graphics, Performance & Game Feel
 - **Dusk DFH Stadium (Low Draw-Call Pipeline)**: Merged static stadium architecture, instanced boost pads, scoped PMREM floodlight reflections (Car & Ball only), golden-dusk sky dome with early-Z culling, towering floodlight pylons, tiered grandstands, distortion-free hexagonal dome glass, circular-filleted team trim bands, mowed turf, and woven diamond goal nets (`~50` draw calls total).
 - **Sculpted 3D Cars & Clearcoat Paint**: Distinct multi-part beveled 3D silhouettes for all 6 hitboxes aligned 1:1 to their exact Bullet hitboxes, 5 selectable metallic paint finishes, merged 5-spoke rims with live suspension arms, headlights, dynamic brake taillights, and grounded contact shadows.
-- **High-FPS Quality Modes & Adaptive Scaling**: Choose between **Fast (Max FPS)**, **Balanced**, and **High + Shadows** inside the Physics Lab (`Esc`), plus automatic software-WebGL detection and dynamic resolution scaling so gameplay stays responsive even on integrated laptop GPUs.
+- **High-FPS Quality Modes & Adaptive Scaling**: Choose between **Fast (Max FPS)**, **Balanced**, and **High + Shadows** in Settings (`Esc`), plus automatic software-WebGL detection and dynamic resolution scaling so gameplay stays responsive even on integrated laptop GPUs.
 - **Pooled VFX & Web Audio**: Zero-GC pooled boost plasma plumes, dual supersonic rear-wheel ribbons, exact-contact car-ball shockwaves & sparks, fast-ball motion ribbon, powerslide tire smoke, body wall-scrape sparks, team-colored goal explosions, and synthesized Web Audio cues.
 
 ---
@@ -43,7 +43,7 @@ Cross-verified against real Rocket League match recordings via **RocketSim PR #8
 - `J` / `Right Shift` / `Left Click`: Boost
 - `F` / `C` / `Tab`: Toggle Ball Cam / Car Cam · Hold `V`: Rear View
 - `1`–`7`: Free Play Ball Controls (`1` Dribble, `2` Pass, `3` Pop, `4` Defend Shot, `5` Wall-to-Air Setup, `6` Aerial Pass, `7` Possession)
-- `R`: Reset Shot (retries the current shot in training) · `H`: Exact Hitbox & 4-Wheel Raycast Debug Overlay · `Esc`: Physics Lab & Settings
+- `R`: Reset Shot (retries the current shot in training) · `H`: Exact Hitbox & 4-Wheel Raycast Debug Overlay · `Esc`: Settings
 - `G`: Garage (boost trails, goal explosions, decals, paint finishes, wheels, toppers, engine audio, goal horns) · `P`: Play menu (matches vs bots, training packs)
 
 ### Gamepad (Xbox / DualSense / DualShock)

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
+import './ui/menus.css';
 import { GameModeId, MapLightingTheme, RL_CONST } from './physics/constants';
 import { RocketSimClient, CarControlsInput, SimSnapshot } from './physics/simClient';
 import { InputManager } from './input/inputManager';
@@ -71,7 +72,7 @@ async function bootstrap(): Promise<void> {
   const sim = new RocketSimClient();
   let arenaBundle;
   try {
-    loadingStatus.textContent = 'Initializing 120Hz Replay-Parity Bullet 3.24 · DFH Stadium & Core 707…';
+    loadingStatus.textContent = 'Building the arena and warming up the physics…';
     arenaBundle = await sim.init();
   } catch (err) {
     loadingStatus.textContent = `Physics WASM failed to load: ${String(err)}`;

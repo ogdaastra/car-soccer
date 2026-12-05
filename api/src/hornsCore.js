@@ -192,7 +192,7 @@ class RepoStore {
     if (!this.loading) {
       this.loading = (async () => {
         try {
-          const res = await this.fetch(`${this.rawBase}/index.json`, { headers: { 'User-Agent': 'car-soccer-horns' } });
+          const res = await this.fetch(`${this.rawBase}/index.json`, { headers: { 'User-Agent': 'nitrokick-horns' } });
           if (res.status === 404) this.committedList = [];
           else if (res.ok) {
             const j = await res.json();
@@ -251,7 +251,7 @@ class RepoStore {
       const rel = clipPath(meta).slice(GALLERY_DIR.length + 1);
       for (const base of [this.rawBase, this.cdnBase]) {
         try {
-          const res = await this.fetch(`${base}/${rel}`, { headers: { 'User-Agent': 'car-soccer-horns' } });
+          const res = await this.fetch(`${base}/${rel}`, { headers: { 'User-Agent': 'nitrokick-horns' } });
           if (!res.ok) continue;
           const b = Buffer.from(await res.arrayBuffer());
           if (b.length > MAX_BYTES || sniffMime(b) !== meta.mime) continue;

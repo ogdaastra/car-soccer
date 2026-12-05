@@ -33,6 +33,11 @@ export class GarageCamera {
   private pointers = new Map<number, { x: number; y: number }>();
   private pinchDist = 0;
   private readonly bar: HTMLDivElement;
+  /** Projection shift (px) that centres the car in the space the Garage panel leaves free */
+  private frameX = 0;
+  private frameY = 0;
+  private frameDirty = true;
+  private viewCam: THREE.PerspectiveCamera | null = null;
   private readonly hint: HTMLDivElement;
   private readonly tmpFwd = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
@@ -53,10 +58,11 @@ export class GarageCamera {
     }
     this.hint = document.createElement('div');
     this.hint.className = 'garage-view-hint';
-    this.hint.textContent = 'Drag to look around · Scroll to zoom · Right-drag to pan · Double-click to reset';
+    this.hint.textContent = 'Drag to look around, scroll to zoom, right-drag to pan, double-click to reset';
     this.bar.appendChild(this.hint);
     document.body.appendChild(this.bar);
 
+    window.addEventListener('resize', () => { this.frameDirty = true; });
     canvas.addEventListener('pointerdown', this.onDown);
     window.addEventListener('pointermove', this.onMove);
     window.addEventListener('pointerup', this.onUp);
@@ -72,6 +78,8 @@ export class GarageCamera {
     if (on === this.active) return;
     this.active = on;
     this.bar.classList.toggle('hidden', !on);
+    this.frameDirty = true;
+    if (!on) this.viewCam?.clearViewOffset();
     if (on) {
       // Always open on the hero shot, already settled (no swoop)
       this.snapTo('hero');
@@ -180,7 +188,32 @@ export class GarageCamera {
    * Place the camera around the car. Car-local frame comes from the car group's orientation so
    * "Front" always means the front bumper, but the camera itself holds still unless you move it.
    */
+  /** Measure the open Garage panel and shift the projection so the car sits in the free space beside / above it. */
+  private applyFraming(camera: THREE.PerspectiveCamera): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (this.frameDirty) {
+      this.frameDirty = false;
+      const panel = document.querySelector<HTMLElement>('.garage-panel:not(.hidden)');
+      this.frameX = 0;
+      this.frameY = 0;
+      if (panel && panel.offsetWidth > 0) {
+        // offset* ignores the panel's slide-in transform, so this is its resting position
+        const left = panel.offsetLeft;
+        const top = panel.offsetTop;
+        if (left > w * 0.35 && panel.offsetHeight > h * 0.5) this.frameX = Math.round((w - left) / 2);
+        else if (top > h * 0.25) this.frameY = Math.round((h - top) / 2);
+      }
+      if (this.frameX || this.frameY) camera.setViewOffset(w, h, this.frameX, this.frameY, w, h);
+      else camera.clearViewOffset();
+    } else if ((this.frameX || this.frameY) && !camera.view?.enabled) {
+      camera.setViewOffset(w, h, this.frameX, this.frameY, w, h);
+    }
+  }
+
   update(camera: THREE.PerspectiveCamera, car: THREE.Object3D, dt: number): void {
+    this.viewCam = camera;
+    this.applyFraming(camera);
     const k = 1 - Math.exp(-Math.min(dt, 0.1) * 9);
     this.yaw += (this.tYaw - this.yaw) * k;
     this.pitch += (this.tPitch - this.pitch) * k;

@@ -149,20 +149,20 @@ export class SettingsDrawer {
   private render(): void {
     this.root.innerHTML = `
       <div class="lab-backdrop" id="lab-backdrop">
-        <aside class="lab-drawer" role="dialog" aria-label="Physics Lab and Settings">
+        <aside class="lab-drawer" role="dialog" aria-labelledby="lab-title">
           <header class="lab-header">
             <div>
-              <div class="lab-kicker">EXACT 120HZ BULLET 3.24 ENGINE</div>
-              <h2 class="lab-title">PHYSICS LAB</h2>
+              <h2 class="lab-title" id="lab-title">Settings</h2>
+              <p class="lab-sub">Free play, camera, controls and graphics</p>
             </div>
             <button class="lab-close-btn" id="btn-lab-close">Resume <kbd>Esc</kbd></button>
           </header>
 
           <nav class="lab-tabs" role="tablist">
-            <button class="lab-tab active" data-tab="practice">Mode &amp; Car</button>
+            <button class="lab-tab active" data-tab="practice">Free play</button>
             <button class="lab-tab" data-tab="camera">Camera</button>
-            <button class="lab-tab" data-tab="controls">Controls &amp; Binds</button>
-            <button class="lab-tab" data-tab="physics">Exact Spec</button>
+            <button class="lab-tab" data-tab="controls">Controls</button>
+            <button class="lab-tab" data-tab="physics">Physics</button>
           </nav>
 
           <div class="lab-content" id="lab-content"></div>
@@ -272,13 +272,13 @@ export class SettingsDrawer {
 
     el.innerHTML = `
       <section class="lab-section">
-        <h3>Game Mode (Exact RocketSim Physics)</h3>
+        <h3>Game mode</h3>
         <div class="seg-group" style="margin-bottom: 6px;">${modeBtns}</div>
         <div class="mode-desc-note">${activeModeMeta.tagline}</div>
       </section>
 
       <section class="lab-section">
-        <h3>Map &amp; Time of Day</h3>
+        <h3>Map &amp; time of day</h3>
         <div class="seg-group">
           <button class="seg-btn ${isDfh ? 'active' : ''}" data-map-pick="dfh">DFH Stadium</button>
           <button class="seg-btn ${this.state.mapTheme === 'neon' ? 'active' : ''}" data-map-pick="neon">Neon City</button>
@@ -288,7 +288,7 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Replays &amp; Goal Theater</h3>
+        <h3>Replays</h3>
         <div class="preset-grid" style="margin-bottom: 8px;">
           <button class="preset-btn accent" id="btn-open-replay">Open Replay Theater</button>
           <button class="preset-btn" id="btn-load-replay">Load .rlreplay File</button>
@@ -300,7 +300,7 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Official Rocket League Car Body &amp; Hitbox</h3>
+        <h3>Car body &amp; hitbox</h3>
         <div class="body-grid">${bodyCards}</div>
       </section>
 
@@ -310,18 +310,18 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Graphics Quality</h3>
+        <h3>Graphics quality</h3>
         <div class="seg-group">${qualityBtns}</div>
         <div class="gfx-detail">${detailRows}</div>
       </section>
 
       <section class="lab-section">
-        <h3>Simulation Speed (120Hz Physics Preserved)</h3>
+        <h3>Simulation speed</h3>
         <div class="seg-group">${speedBtns}</div>
       </section>
 
       <section class="lab-section">
-        <h3>Practice &amp; Diagnostics</h3>
+        <h3>Practice &amp; diagnostics</h3>
         <label class="toggle-row">
           <span>Consume Boost (33.3/s · Collect Boost Pads)</span>
           <input type="checkbox" id="chk-consume-boost" ${!this.state.infiniteBoost ? 'checked' : ''} />
@@ -349,7 +349,7 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Kickoff &amp; Drill Spawns</h3>
+        <h3>Kickoff &amp; drill spawns</h3>
         <div class="preset-grid">
           <button class="preset-btn" data-kickoff="5">Midfield Practice</button>
           <button class="preset-btn" data-kickoff="0">Far Center (Musty Speedflip)</button>
@@ -493,17 +493,17 @@ export class SettingsDrawer {
     const c = this.state.camera;
     el.innerHTML = `
       <section class="lab-section">
-        <h3>Camera Presets</h3>
+        <h3>Camera presets</h3>
         <div class="seg-group">
           <button class="seg-btn" id="cam-preset-pro">RLCS Pro (110/270)</button>
           <button class="seg-btn" id="cam-preset-wide">Wide (110/300)</button>
           <button class="seg-btn" id="cam-preset-dribble">Dribble (108/250)</button>
-          <button class="seg-btn" id="cam-preset-rl">RL Default (90/270)</button>
+          <button class="seg-btn" id="cam-preset-rl">Classic (90/270)</button>
         </div>
       </section>
 
       <section class="lab-section">
-        <h3>Exact Rocket League Camera Parameters</h3>
+        <h3>Camera parameters</h3>
         ${this.sliderHtml('cam-fov', 'Field of View (H-FOV)', c.fov, 60, 110, 1, '°')}
         ${this.sliderHtml('cam-dist', 'Distance', c.distance, 100, 400, 10, ' UU')}
         ${this.sliderHtml('cam-height', 'Height', c.height, 40, 200, 10, ' UU')}
@@ -514,7 +514,7 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Ball Cam &amp; Behavior</h3>
+        <h3>Ball cam &amp; behaviour</h3>
         <div class="seg-group" style="margin-bottom: 12px;">
           <button class="seg-btn ${c.ballCamMode === 'toggle' ? 'active' : ''}" id="cam-mode-toggle">Ball Cam: Toggle</button>
           <button class="seg-btn ${c.ballCamMode === 'hold' ? 'active' : ''}" id="cam-mode-hold">Ball Cam: Hold</button>
@@ -650,12 +650,12 @@ export class SettingsDrawer {
 
     el.innerHTML = `
       <section class="lab-section">
-        <h3>Keybind Presets &amp; Reset</h3>
+        <h3>Keybind presets</h3>
         <div class="preset-grid" style="margin-bottom: 10px;">
           <button class="preset-btn" data-bind-preset="hybrid">Lab Default (KBM+Mouse)</button>
-          <button class="preset-btn" data-bind-preset="classic_kbm">RL Classic KBM (LMB/RMB)</button>
+          <button class="preset-btn" data-bind-preset="classic_kbm">Classic KBM (LMB/RMB)</button>
           <button class="preset-btn" data-bind-preset="keyboard_only">Keyboard-Only (Space/J)</button>
-          <button class="preset-btn" data-bind-preset="modern_kbm">RL Modern KBM (Shift/Space)</button>
+          <button class="preset-btn" data-bind-preset="modern_kbm">Modern KBM (Shift/Space)</button>
           <button class="preset-btn" data-bind-preset="pro_gamepad">Pro Pad (RB Boost / LB Roll)</button>
           <button class="preset-btn danger" id="btn-reset-binds">Reset All Defaults</button>
         </div>
@@ -669,14 +669,14 @@ export class SettingsDrawer {
       </section>
 
       <section class="lab-section">
-        <h3>Customizable Bindings (Saved Automatically)</h3>
+        <h3>Key bindings (saved automatically)</h3>
         <div class="binds-table">${categoriesHtml}</div>
       </section>
 
       <section class="lab-section">
-        <h3>Exact Rocket League Sensitivity &amp; Deadzones</h3>
+        <h3>Sensitivity &amp; deadzones</h3>
         <div class="seg-group" style="margin-bottom: 14px;">
-          <button class="seg-btn ${inp.deadzoneShape === 'cross' ? 'active' : ''}" id="dz-cross">Cross Deadzone (RL Default)</button>
+          <button class="seg-btn ${inp.deadzoneShape === 'cross' ? 'active' : ''}" id="dz-cross">Cross Deadzone (Default)</button>
           <button class="seg-btn ${inp.deadzoneShape === 'circle' ? 'active' : ''}" id="dz-circle">Circle Deadzone</button>
         </div>
         ${this.sliderHtml('inp-dz', 'Controller Deadzone', inp.controllerDeadzone, 0.0, 0.75, 0.01, '')}
@@ -688,7 +688,7 @@ export class SettingsDrawer {
           <input type="checkbox" id="chk-mouse-btn" ${inp.mouseButtonsEnabled ? 'checked' : ''} />
         </label>
         <label class="toggle-row">
-          <span>KBM Air Pitch Safety (RL Default — smoother speedflips)</span>
+          <span>KBM Air Pitch Safety (default, smoother speedflips)</span>
           <input type="checkbox" id="chk-air-pitch-safety" ${inp.airPitchSafety ? 'checked' : ''} />
         </label>
       </section>
@@ -784,7 +784,7 @@ export class SettingsDrawer {
 
     el.innerHTML = `
       <section class="lab-section">
-        <h3>Verified 120Hz Rocket League Physics Parameters</h3>
+        <h3>Physics parameters (120 Hz)</h3>
         <p class="spec-intro">
           Every physics tick runs inside Bullet 3.24 + RocketSim compiled to WebAssembly with real-game replay parity:
           ground-boost auto-throttle override, exact speedflip diagonal torque &amp; 0.041s pitch-only flip cancel,

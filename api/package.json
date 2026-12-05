@@ -1,5 +1,5 @@
 {
-  "name": "car-soccer-azure-api",
+  "name": "nitrokick-azure-api",
   "version": "1.0.0",
   "private": true,
   "description": "Same-origin Azure Static Web Apps WebRTC signaling and firewall-safe HTTPS relay",

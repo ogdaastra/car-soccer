@@ -107,7 +107,7 @@ export const GAME_MODE_LIST: Array<{
     num: 0,
     name: 'Soccar',
     shortName: 'Soccar',
-    tagline: 'DFH Stadium · Standard 5:00 RL physics & boost pads',
+    tagline: 'DFH Stadium · Standard 5:00 match with boost pads',
     winScore: 0,
   },
   {

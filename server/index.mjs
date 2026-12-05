@@ -920,7 +920,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('RL Physics Lab Dedicated 120Hz Server (WebSocket endpoint)');
+  res.end('Nitrokick dedicated 120Hz server (WebSocket endpoint)');
 });
 
 const wss = new WebSocketServer({ server });
@@ -1028,5 +1028,5 @@ function schedulerLoop() {
 schedulerLoop();
 
 server.listen(PORT, () => {
-  console.log(`[RL Physics Lab Server] Listening on port ${PORT} (120Hz RocketSim WASM)`);
+  console.log(`[Nitrokick server] Listening on port ${PORT} (120Hz RocketSim WASM)`);
 });

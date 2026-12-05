@@ -17,8 +17,39 @@ export interface GarageCallbacks {
   onLockedClick: (item: CosmeticItem) => void;
 }
 
+/** The Garage rail: slots grouped the way you'd build a car, with sentence-case names. */
+const GROUPS: Array<{ name: string; slots: Array<[CosmeticSlot, string]> }> = [
+  {
+    name: 'Car',
+    slots: [
+      ['paint', 'Paint'],
+      ['finish', 'Finish'],
+      ['decal', 'Decal'],
+      ['decalColor', 'Decal colour'],
+      ['wheels', 'Wheels'],
+      ['rimColor', 'Rim colour'],
+      ['topper', 'Topper'],
+    ],
+  },
+  { name: 'Effects', slots: [['boostTrail', 'Boost'], ['goalExplosion', 'Goal explosion']] },
+  { name: 'Sound', slots: [['engine', 'Engine'], ['goalHorn', 'Goal horn']] },
+];
+
+const SLOT_LABEL = new Map(GROUPS.flatMap((g) => g.slots));
+
+const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 12.5 4 4 9-9" /></svg>';
+const LOCK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5.5 11h13v9h-13z" /></svg>';
+
+function esc(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
+function swatchCss(it: CosmeticItem): string {
+  return it.swatch.length > 1 ? `linear-gradient(135deg, ${it.swatch.join(', ')})` : it.swatch[0];
+}
+
 /**
- * Garage: a side panel over the live 3D scene. While it's open the camera orbits your car (see main.ts),
+ * Garage: a side panel over the live 3D scene. While it's open the camera frames your car (see main.ts),
  * boost previews fire the equipped trail, and goal explosions/horns can be previewed in place.
  */
 export class Garage {
@@ -34,7 +65,7 @@ export class Garage {
     this.root = document.createElement('div');
     this.root.className = 'garage-panel hidden';
     this.root.setAttribute('role', 'dialog');
-    this.root.setAttribute('aria-label', 'Garage');
+    this.root.setAttribute('aria-labelledby', 'garage-title');
     parent.appendChild(this.root);
     this.render();
   }
@@ -85,65 +116,143 @@ export class Garage {
     this.equip('goalHorn', value);
   }
 
+  /** Name + swatch of what's equipped in a slot (gallery horns aren't in the catalog) */
+  private equippedInfo(slot: CosmeticSlot): { name: string; blurb: string; swatch: string } {
+    const id = this.loadout[slot];
+    const it = findItem(slot, id);
+    if (it) return { name: it.name, blurb: it.blurb, swatch: swatchCss(it) };
+    if (slot === 'goalHorn' && id?.startsWith('clip:')) {
+      return { name: 'Community horn', blurb: 'A clip from the horn gallery. It plays when you score.', swatch: 'linear-gradient(135deg, #ffb224, #ff7a1a)' };
+    }
+    return { name: 'Default', blurb: '', swatch: '#2a2d35' };
+  }
+
+  private renderedSlot: CosmeticSlot | null = null;
+
   private render(): void {
     const slot = SLOTS.find((s) => s.id === this.activeSlot) ?? SLOTS[0];
-    const tabs = SLOTS.map(
-      (s) =>
-        `<button class="garage-tab ${s.id === slot.id ? 'active' : ''}" data-slot="${s.id}" role="tab" aria-selected="${s.id === slot.id}">${s.label}</button>`
+    // keep scroll positions when re-rendering the same category (e.g. after equipping)
+    const prevMain = this.root.querySelector<HTMLElement>('.garage-main')?.scrollTop ?? 0;
+    const prevRail = this.root.querySelector<HTMLElement>('.garage-rail');
+    const prevRailPos = prevRail ? [prevRail.scrollLeft, prevRail.scrollTop] : [0, 0];
+    const sameSlot = this.renderedSlot === slot.id;
+    this.renderedSlot = slot.id;
+    const slotLabel = SLOT_LABEL.get(slot.id) ?? slot.label;
+    const focusedItem = document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement)
+      ? (document.activeElement.dataset.item ? `[data-item="${CSS.escape(document.activeElement.dataset.item)}"]`
+        : document.activeElement.dataset.slot ? `[data-slot="${CSS.escape(document.activeElement.dataset.slot)}"]` : '')
+      : '';
+
+    const rail = GROUPS.map(
+      (g) => `<div class="garage-group" role="presentation">
+          <div class="garage-group-name" aria-hidden="true">${g.name}</div>
+          ${g.slots
+            .map(([id, label]) => {
+              const info = this.equippedInfo(id);
+              const active = id === slot.id;
+              return `<button type="button" class="garage-tab ${active ? 'active' : ''}" data-slot="${id}" role="tab" aria-selected="${active}" aria-controls="garage-main" tabindex="${active ? 0 : -1}">
+                <span class="garage-tab-swatch" style="background:${info.swatch}" aria-hidden="true"></span>
+                <span class="garage-tab-text">
+                  <span class="garage-tab-name">${label}</span>
+                  <span class="garage-tab-value">${esc(info.name)}</span>
+                </span>
+              </button>`;
+            })
+            .join('')}
+        </div>`
     ).join('');
+
     const items = slot.items
       .map((it) => {
         const equipped = this.loadout[slot.id] === it.id;
         const locked = !!it.exclusive && !this.cb.isUnlocked(it);
-        const sw = it.swatch.length > 1
-          ? `linear-gradient(135deg, ${it.swatch.join(', ')})`
-          : it.swatch[0];
-        return `<button class="garage-item ${equipped ? 'equipped' : ''} ${locked ? 'locked' : ''} ${it.exclusive ? 'exclusive' : ''}" data-item="${it.id}" aria-pressed="${equipped}" ${locked ? 'aria-disabled="true"' : ''}>
-          <span class="garage-swatch" style="background:${sw}"></span>
-          <span class="garage-item-name">${it.name}</span>
-          <span class="garage-item-blurb">${it.blurb}</span>
-          ${equipped ? '<span class="garage-equipped-tag">Equipped</span>' : ''}
-          ${it.exclusive ? `<span class="garage-beta-tag">${locked ? 'Locked · ' : ''}Beta</span>` : ''}
+        const label = `${it.name}${equipped ? ', equipped' : ''}${locked ? ', locked beta reward' : it.exclusive ? ', beta reward' : ''}`;
+        return `<button type="button" class="garage-item ${equipped ? 'equipped' : ''} ${locked ? 'locked' : ''} ${it.exclusive ? 'exclusive' : ''}" data-item="${it.id}" aria-pressed="${equipped}" aria-label="${esc(label)}" ${locked ? 'aria-disabled="true"' : ''}>
+          <span class="garage-swatch" style="background:${swatchCss(it)}">
+            ${equipped ? `<span class="garage-badge is-equipped">${CHECK_ICON}</span>` : locked ? `<span class="garage-badge is-locked">${LOCK_ICON}</span>` : ''}
+          </span>
+          <span class="garage-item-name">${esc(it.name)}</span>
+          ${it.exclusive ? '<span class="garage-item-beta">Beta reward</span>' : ''}
         </button>`;
       })
       .join('');
-    const previewRow =
+
+    const preview =
       slot.id === 'goalExplosion'
-        ? `<button class="hud-chip" data-preview="goal">Replay explosion</button>`
+        ? `<button type="button" class="hud-chip" data-preview="goal">Replay explosion</button>`
         : slot.id === 'goalHorn'
-          ? `<button class="hud-chip" data-preview="horn">Play horn</button>`
+          ? `<button type="button" class="hud-chip" data-preview="horn">Play horn</button>`
           : slot.id === 'engine'
-            ? `<button class="hud-chip" data-preview="engine">Rev engine</button>`
-          : slot.id === 'boostTrail'
-            ? `<label class="garage-check"><input type="checkbox" id="garage-boost-preview" ${this.previewBoost ? 'checked' : ''}/> Show boost</label>`
-            : '';
+            ? `<button type="button" class="hud-chip" data-preview="engine">Rev engine</button>`
+            : slot.id === 'boostTrail'
+              ? `<label class="garage-check"><input type="checkbox" id="garage-boost-preview" ${this.previewBoost ? 'checked' : ''}/><span class="nk-switch" aria-hidden="true"></span> Show boost</label>`
+              : '';
+    const eq = this.equippedInfo(slot.id);
 
     this.root.innerHTML = `
-      <div class="garage-head">
+      <header class="nk-dialog-head garage-head">
         <div>
-          <div class="garage-title">Garage</div>
-          <div class="garage-sub">Saved on this device · other players see your look online</div>
+          <h2 class="nk-title" id="garage-title">Garage</h2>
+          <p class="garage-sub">Saved on this device. Other players see your look online.</p>
         </div>
-        <button class="hud-chip" id="garage-close" title="Close Garage (G)">Done</button>
+        <button type="button" class="hud-chip garage-done" id="garage-close" title="Close Garage (G)">Done</button>
+      </header>
+      <div class="garage-body">
+        <nav class="garage-rail" role="tablist" aria-label="Garage categories" aria-orientation="vertical">${rail}</nav>
+        <div class="garage-main" id="garage-main" role="tabpanel" aria-label="${slotLabel}">
+          <div class="garage-spot" aria-live="polite">
+            <div class="garage-spot-slot">${slotLabel}</div>
+            <div class="garage-spot-name" id="garage-spot-name">${esc(eq.name)}</div>
+            <p class="garage-spot-blurb" id="garage-spot-blurb">${esc(eq.blurb)}</p>
+            ${preview ? `<div class="garage-spot-actions">${preview}</div>` : ''}
+          </div>
+          <div class="garage-grid">${slot.id === 'goalHorn' && this.cb.hornStudio ? '<div class="horn-studio"></div>' : ''}${items}</div>
+        </div>
       </div>
-      <div class="garage-tabs" role="tablist">${tabs}</div>
-      <div class="garage-preview-row">${previewRow}</div>
-      <div class="garage-grid">${slot.id === 'goalHorn' && this.cb.hornStudio ? '<div class="horn-studio"></div>' : ''}${items}</div>
     `;
     const studioEl = this.root.querySelector<HTMLElement>('.horn-studio');
     if (studioEl) this.cb.hornStudio!.mount(studioEl);
     else this.cb.hornStudio?.unmount();
 
     this.root.querySelector('#garage-close')!.addEventListener('click', () => this.setOpen(false));
-    this.root.querySelectorAll<HTMLButtonElement>('[data-slot]').forEach((b) =>
+    const tabs = [...this.root.querySelectorAll<HTMLButtonElement>('[data-slot]')];
+    tabs.forEach((b, i) => {
       b.addEventListener('click', () => {
         this.activeSlot = b.dataset.slot as CosmeticSlot;
         this.render();
-      })
-    );
-    this.root.querySelectorAll<HTMLButtonElement>('[data-item]').forEach((b) =>
-      b.addEventListener('click', () => this.equip(slot.id, b.dataset.item!))
-    );
+      });
+      // roving focus between categories with the arrow keys
+      b.addEventListener('keydown', (e) => {
+        const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
+        if (!step) return;
+        e.preventDefault();
+        const next = tabs[(i + step + tabs.length) % tabs.length];
+        this.activeSlot = next.dataset.slot as CosmeticSlot;
+        this.render();
+        this.root.querySelector<HTMLElement>(`[data-slot="${next.dataset.slot}"]`)?.focus();
+      });
+    });
+
+    // hovering or focusing an item shows its name and description in the spotlight
+    const spotName = this.root.querySelector<HTMLElement>('#garage-spot-name')!;
+    const spotBlurb = this.root.querySelector<HTMLElement>('#garage-spot-blurb')!;
+    const spot = this.root.querySelector<HTMLElement>('.garage-spot')!;
+    const showSpot = (it: CosmeticItem | null) => {
+      const shown = it ?? null;
+      const isEquipped = !shown || this.loadout[slot.id] === shown.id;
+      spotName.textContent = shown ? shown.name : eq.name;
+      spotBlurb.textContent = shown ? shown.blurb : eq.blurb;
+      spot.classList.toggle('is-peek', !isEquipped);
+    };
+    this.root.querySelectorAll<HTMLButtonElement>('[data-item]').forEach((b) => {
+      const it = slot.items.find((x) => x.id === b.dataset.item) ?? null;
+      b.addEventListener('click', () => this.equip(slot.id, b.dataset.item!));
+      b.addEventListener('pointerenter', () => showSpot(it));
+      b.addEventListener('focus', () => showSpot(it));
+      b.addEventListener('pointerleave', () => showSpot(null));
+      b.addEventListener('blur', () => showSpot(null));
+    });
+
     this.root.querySelector('[data-preview="goal"]')?.addEventListener('click', () =>
       this.cb.onPreviewGoalExplosion(GOAL_EXPLOSIONS[this.loadout.goalExplosion]?.kind ?? 'classic')
     );
@@ -152,5 +261,10 @@ export class Garage {
     this.root.querySelector<HTMLInputElement>('#garage-boost-preview')?.addEventListener('change', (e) => {
       this.previewBoost = (e.target as HTMLInputElement).checked;
     });
+    const railEl = this.root.querySelector<HTMLElement>('.garage-rail')!;
+    railEl.scrollLeft = prevRailPos[0];
+    railEl.scrollTop = prevRailPos[1];
+    if (sameSlot) this.root.querySelector<HTMLElement>('.garage-main')!.scrollTop = prevMain;
+    if (focusedItem) this.root.querySelector<HTMLElement>(focusedItem)?.focus({ preventScroll: true });
   }
 }

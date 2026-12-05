@@ -1,9 +1,9 @@
 {
-  "name": "car-soccer-exact-physics",
+  "name": "nitrokick",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Exact 120Hz Bullet 3 Rocket League Free Play Physics Simulator in WebAssembly",
+  "description": "Nitrokick: arcade car football in the browser, on a 120Hz WebAssembly physics engine",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

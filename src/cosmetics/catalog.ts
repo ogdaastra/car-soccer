@@ -79,7 +79,7 @@ export const BOOST_TRAILS: Record<string, BoostTrailStyle & CosmeticItem> = {
     poof: 3.0, cloud: [1, 0.78, 0.35],
   },
   standard: {
-    id: 'standard', name: 'Gold Rush (Alpha)', blurb: 'Ultra-fine shimmering 24k gold dust inspired by RL Alpha Boost.',
+    id: 'standard', name: 'Gold Rush', blurb: 'Ultra-fine shimmering 24k gold dust.',
     swatch: ['#fffbe6', '#ffd24c', '#e07b08'],
     core: [1.0, 0.99, 0.9], mid: [1.0, 0.82, 0.28], tail: [0.92, 0.52, 0.05], teamTinted: false, particles: 'alpha', length: 0.72,
   },

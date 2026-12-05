@@ -359,7 +359,7 @@ export class HornStudio {
       const g = c.getContext('2d')!;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, w, h);
-      g.fillStyle = 'rgba(148,163,184,0.10)';
+      g.fillStyle = 'rgba(255,255,255,0.05)';
       g.fillRect(0, 0, w, h);
       const p = this.peaks!;
       const sx = (t: number) => ((t - t0) / (t1 - t0)) * w;
@@ -373,20 +373,20 @@ export class HornStudio {
         let pk = 0;
         for (let b = b0; b < b1 && b < p.length; b++) pk = Math.max(pk, p[b]);
         const bh = Math.max(1, pk * (h - 6));
-        g.fillStyle = x >= selA && x <= selB ? '#7dd3fc' : 'rgba(203,213,225,0.45)';
+        g.fillStyle = x >= selA && x <= selB ? '#ffb224' : 'rgba(238,236,231,0.38)';
         g.fillRect(x, (h - bh) / 2, 1, bh);
       }
-      g.fillStyle = 'rgba(56,189,248,0.16)';
+      g.fillStyle = 'rgba(255,178,36,0.12)';
       g.fillRect(selA, 0, selB - selA, h);
-      g.strokeStyle = '#38bdf8';
+      g.strokeStyle = '#ffb224';
       g.lineWidth = edges ? 2 : 1.5;
       g.strokeRect(selA + 0.5, 0.5, Math.max(1, selB - selA - 1), h - 1);
       if (edges) {
-        g.fillStyle = '#e0f2fe';
+        g.fillStyle = '#eeece7';
         for (const ex of [selA, selB]) g.fillRect(ex - 3, h / 2 - 12, 6, 24);
       }
       if (playT >= 0) {
-        g.fillStyle = '#fde047';
+        g.fillStyle = '#ffffff';
         g.fillRect(sx(playT) - 1, 0, 2, h);
       }
     };
