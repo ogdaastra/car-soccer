@@ -1,6 +1,8 @@
 import type { AdminContext, AdminSectionInstance } from './adminPanel';
 import { AdminApiError, AdminUser, BetaMode, UserList } from './adminApi';
 import { esc, fmtAgo, fmtDateTime, fmtLeft, providerName } from './util';
+import { GarageEditor } from './garageEditor';
+import { CRATES, CRATE_TIERS, ITEM_RARITY, RARITIES, REWARDS, levelNeed } from '../../progress/rules';
 
 type Filter = 'all' | 'beta' | 'nobeta' | 'banned';
 type Sort = 'lastSeen' | 'firstSeen' | 'name';
@@ -23,7 +25,9 @@ export class UsersSection implements AdminSectionInstance {
   private selectedId: string | null = null;
   private busy = false;
   private banArmTimer = 0;
+  private resetArmTimer = 0;
   private alive = true;
+  private garageEditor: GarageEditor | null = null;
 
   constructor(private readonly el: HTMLElement, private readonly ctx: AdminContext) {
     this.el.innerHTML = `
@@ -74,6 +78,8 @@ export class UsersSection implements AdminSectionInstance {
   destroy(): void {
     this.alive = false;
     window.clearTimeout(this.banArmTimer);
+    window.clearTimeout(this.resetArmTimer);
+    this.garageEditor?.close();
   }
 
   refresh(): void {
@@ -182,6 +188,7 @@ export class UsersSection implements AdminSectionInstance {
               </div>
             </div>
           </td>
+          <td class="adm-num">${u.progress ? `<span class="adm-level">${u.progress.level}</span>${u.progress.crates.length ? `<span class="adm-badge-why">${u.progress.crates.length} crate${u.progress.crates.length === 1 ? '' : 's'}</span>` : ''}` : '<span class="adm-muted">—</span>'}</td>
           <td title="${esc(fmtDateTime(u.firstSeen))}">${esc(fmtAgo(u.firstSeen))}</td>
           <td title="${esc(fmtDateTime(u.lastSeen))}">${esc(fmtAgo(u.lastSeen))}</td>
           <td>${this.betaBadge(u)}</td>
@@ -192,7 +199,7 @@ export class UsersSection implements AdminSectionInstance {
       .join('');
     wrap.innerHTML = `
       <table class="adm-table">
-        <thead><tr><th>Player</th><th>First seen</th><th>Last seen</th><th>Beta</th><th>Horns</th><th>Status</th></tr></thead>
+        <thead><tr><th>Player</th><th>Level</th><th>First seen</th><th>Last seen</th><th>Beta</th><th>Horns</th><th>Status</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
       ${users.length > ROW_LIMIT ? `<div class="adm-more">Showing ${ROW_LIMIT} of ${users.length}. Search to narrow it down.</div>` : ''}`;
@@ -308,6 +315,8 @@ export class UsersSection implements AdminSectionInstance {
         <p class="adm-hint ${u.canUploadHorns ? 'is-good' : ''}">${esc(this.hornExplain(u))}</p>
       </section>
 
+      ${this.progressCards(u)}
+
       <section class="adm-card">
         <h3>Ban</h3>
         ${banBlock}
@@ -358,10 +367,115 @@ export class UsersSection implements AdminSectionInstance {
       const len = BAN_LENGTHS[Number(aside.querySelector<HTMLSelectElement>('#adm-ban-days')!.value)] ?? BAN_LENGTHS[2];
       void this.act({ action: 'ban', userId: u.id, reason: reason || 'Breaking the rules', days: len.days }, `${u.name} banned (${len.label.toLowerCase()})`);
     });
+    this.bindProgress(aside, u);
     aside.querySelector('#adm-note-save')!.addEventListener('click', () => {
       const note = aside.querySelector<HTMLTextAreaElement>('#adm-note')!.value;
       void this.act({ action: 'note', userId: u.id, note }, 'Note saved');
     });
+  }
+
+  private progressCards(u: AdminUser): string {
+    const p = u.progress;
+    if (!p) return '';
+    const pct = p.need ? Math.min(100, (p.xp / p.need) * 100) : 0;
+    const crateCounts = CRATE_TIERS.map((t) => [t, p.crates.filter((c) => c.tier === t).length] as const).filter(([, n]) => n);
+    const owned = new Set(p.owned);
+    const starters = Object.entries(REWARDS.starters);
+    const bars = RARITIES.map((r) => {
+      const keys = [...ITEM_RARITY.entries()].filter(([, v]) => v === r.id).map(([k]) => k);
+      const have = keys.filter((k) => owned.has(k)).length + starters.filter(([s, id]) => ITEM_RARITY.get(`${s}:${id}`) === r.id).length;
+      return `<div class="adm-rar" style="--r:${r.color}" title="${esc(r.name)}: ${have} of ${keys.length}"><span>${esc(r.name)}</span><i><b style="width:${keys.length ? (have / keys.length) * 100 : 0}%"></b></i><em>${have}/${keys.length}</em></div>`;
+    }).join('');
+    return `
+      <section class="adm-card">
+        <h3>Level and crates</h3>
+        <div class="adm-prog">
+          <div class="adm-prog-lv"><span>Level</span><strong>${p.level}</strong></div>
+          <div class="adm-prog-main">
+            <div class="adm-xp"><i style="width:${pct}%"></i></div>
+            <div class="adm-prog-text">${p.xp} / ${p.need} XP · ${p.wins} win${p.wins === 1 ? '' : 's'} · ${p.opened} opened</div>
+          </div>
+        </div>
+        <div class="adm-field-row adm-level-row">
+          <label class="adm-select"><span>Set level</span><input type="number" id="adm-level" min="0" max="${REWARDS.limits.maxLevel}" value="${p.level}" inputmode="numeric" /></label>
+          <button class="adm-btn" id="adm-level-save">Set</button>
+        </div>
+        <p class="adm-hint">${
+          p.crates.length
+            ? `Unopened: ${crateCounts.map(([t, n]) => `${n} × ${esc(CRATES[t].name)}`).join(', ')}.`
+            : 'No unopened crates.'
+        } Setting a level doesn't give the crates for the levels skipped.</p>
+        <div class="adm-crate-btns">
+          ${CRATE_TIERS.map((t) => `<button class="adm-btn" data-give-crate="${t}" title="${esc(CRATES[t].blurb)}">Give ${esc(CRATES[t].name)}</button>`).join('')}
+          ${p.crates.length ? '<button class="adm-btn" id="adm-crates-clear">Remove crates</button>' : ''}
+        </div>
+      </section>
+
+      <section class="adm-card">
+        <h3>Garage</h3>
+        <p class="adm-hint adm-hint-top">${p.owned.length + starters.length} of ${ITEM_RARITY.size} parts, ${starters.length} of them starters.</p>
+        <div class="adm-rars">${bars}</div>
+        <div class="adm-field-row">
+          <button class="adm-btn is-primary" id="adm-garage-open">Edit garage</button>
+          <button class="adm-btn is-danger" id="adm-prog-reset">Reset progress</button>
+        </div>
+      </section>`;
+  }
+
+  private bindProgress(aside: HTMLElement, u: AdminUser): void {
+    if (!u.progress) return;
+    aside.querySelector('#adm-level-save')?.addEventListener('click', () => {
+      const lv = Math.round(Number(aside.querySelector<HTMLInputElement>('#adm-level')!.value));
+      if (!Number.isFinite(lv) || lv < 0 || lv > REWARDS.limits.maxLevel) {
+        this.ctx.toast(`Level must be 0 to ${REWARDS.limits.maxLevel}.`, 'error');
+        return;
+      }
+      const xp = lv === u.progress!.level ? u.progress!.xp : 0;
+      void this.act({ action: 'level', userId: u.id, level: lv, xp: Math.min(xp, levelNeed(lv) - 1) }, `${u.name} is now level ${lv}`);
+    });
+    aside.querySelectorAll<HTMLButtonElement>('[data-give-crate]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const tier = b.dataset.giveCrate as (typeof CRATE_TIERS)[number];
+        void this.act({ action: 'crate', userId: u.id, tier, count: 1 }, `Gave ${u.name} a ${CRATES[tier].name}`);
+      })
+    );
+    aside.querySelector('#adm-crates-clear')?.addEventListener('click', () => void this.act({ action: 'clearCrates', userId: u.id }, `Removed ${u.name}'s crates`));
+    aside.querySelector('#adm-garage-open')?.addEventListener('click', () => this.openGarage(u));
+    const reset = aside.querySelector<HTMLButtonElement>('#adm-prog-reset');
+    reset?.addEventListener('click', () => {
+      if (!reset.classList.contains('is-armed')) {
+        reset.classList.add('is-armed');
+        reset.textContent = 'Click again to reset';
+        window.clearTimeout(this.resetArmTimer);
+        this.resetArmTimer = window.setTimeout(() => {
+          reset.classList.remove('is-armed');
+          reset.textContent = 'Reset progress';
+        }, 4000);
+        return;
+      }
+      void this.act({ action: 'resetProgress', userId: u.id }, `${u.name} is back to level 0 with the starter kit`);
+    });
+  }
+
+  private openGarage(u: AdminUser): void {
+    if (this.garageEditor) return;
+    const host = this.el.closest<HTMLElement>('.adm-main') ?? this.el;
+    this.garageEditor = new GarageEditor(
+      host,
+      u,
+      this.ctx,
+      (updated) => {
+        if (!this.data) return;
+        const i = this.data.users.findIndex((x) => x.id === updated.id);
+        if (i >= 0) this.data.users[i] = updated;
+        this.renderList();
+        this.renderDetail();
+      },
+      () => {
+        this.garageEditor = null;
+        this.el.querySelector<HTMLElement>('#adm-garage-open')?.focus();
+      }
+    );
   }
 
   private async act(a: Parameters<AdminContext['api']['updateUser']>[0], okMsg: string): Promise<void> {

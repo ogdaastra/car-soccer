@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "rarities": [
+    { "id": "stock", "name": "Stock", "color": "#a5a8b1" },
+    { "id": "primer", "name": "Primer", "color": "#6fcf97" },
+    { "id": "chopshop", "name": "Chop Shop", "color": "#4aa8ff" },
+    { "id": "rally", "name": "Rally", "color": "#b48cff" },
+    { "id": "pro", "name": "Pro", "color": "#ff5ac8" },
+    { "id": "concept", "name": "Concept", "color": "#ffcf4d" },
+    { "id": "contraband", "name": "Contraband", "color": "#ff4b3e" }
+  ],
+  "beta": {
+    "name": "Beta",
+    "color": "#2ee6d6",
+    "items": { "boostTrail": ["prototype"], "decal": ["beta"] }
+  },
+  "starters": {
+    "boostTrail": "standard",
+    "goalExplosion": "classic",
+    "decal": "none",
+    "decalColor": "auto",
+    "finish": "gloss",
+    "wheels": "stock",
+    "rimColor": "stock",
+    "topper": "none",
+    "engine": "v8",
+    "goalHorn": "stadium",
+    "paint": "cobalt"
+  },
+  "free": { "goalHorn": ["custom"] },
+  "items": {
+    "boostTrail": {
+      "standard": "stock", "ember": "stock", "toxic": "stock",
+      "cumulus": "primer", "ribbon": "primer", "pixel": "primer", "team": "primer",
+      "afterburner": "chopshop", "sunburst": "chopshop", "shockwave": "chopshop", "frostbite": "chopshop",
+      "plasma": "rally", "nebula": "rally", "sakura": "rally",
+      "storm": "pro", "prism": "pro",
+      "hellfire": "concept",
+      "starfall": "contraband"
+    },
+    "goalExplosion": {
+      "classic": "stock",
+      "confetti": "primer", "fireworks": "primer",
+      "dome": "chopshop", "lightning": "chopshop",
+      "shapes": "rally", "splash": "rally", "implode": "rally",
+      "butterflies": "pro", "reaper": "pro",
+      "dragons": "concept",
+      "groundzero": "contraband"
+    },
+    "decal": {
+      "none": "stock", "stripes": "stock", "number": "stock",
+      "checker": "primer", "camo": "primer",
+      "flames": "chopshop", "tiger": "chopshop",
+      "circuit": "rally",
+      "squall": "pro"
+    },
+    "decalColor": {
+      "auto": "stock", "trim": "stock", "team": "stock", "white": "stock", "black": "stock", "silver": "stock",
+      "red": "primer", "orange": "primer", "yellow": "primer", "blue": "primer", "green": "primer", "brown": "primer",
+      "lime": "chopshop", "teal": "chopshop", "cyan": "chopshop", "purple": "chopshop", "pink": "chopshop", "crimson": "chopshop",
+      "gold": "rally"
+    },
+    "finish": {
+      "gloss": "stock", "matte": "stock",
+      "satin": "primer",
+      "pearl": "chopshop",
+      "carbon": "rally",
+      "chrome": "pro",
+      "shift": "concept",
+      "glow": "contraband"
+    },
+    "wheels": {
+      "stock": "stock", "star5": "stock", "split": "stock",
+      "mesh": "primer", "dish": "primer", "offroad": "primer",
+      "tri": "chopshop", "deepdish": "chopshop", "honeycomb": "chopshop",
+      "turbine": "rally", "gear": "rally",
+      "blade": "pro",
+      "neon": "concept"
+    },
+    "rimColor": {
+      "stock": "stock", "team": "stock", "silver": "stock", "black": "stock", "white": "stock", "gunmetal": "stock",
+      "red": "primer", "orange": "primer", "yellow": "primer", "blue": "primer", "green": "primer", "bronze": "primer",
+      "lime": "chopshop", "cyan": "chopshop", "purple": "chopshop", "pink": "chopshop",
+      "chrome": "rally", "gold": "rally"
+    },
+    "topper": {
+      "none": "stock", "cone": "stock",
+      "antennaFlag": "primer", "antennaBall": "primer",
+      "propeller": "chopshop", "shark": "chopshop",
+      "halo": "rally",
+      "crown": "pro",
+      "goldNugget": "concept"
+    },
+    "engine": {
+      "v8": "stock",
+      "turbo": "primer", "buzz": "primer",
+      "electric": "chopshop",
+      "silent": "rally",
+      "jet": "pro"
+    },
+    "goalHorn": {
+      "stadium": "stock",
+      "airhorn": "primer", "bell": "primer",
+      "synth": "chopshop", "retro": "chopshop",
+      "choir": "rally",
+      "duck": "pro"
+    },
+    "paint": {
+      "cobalt": "stock", "white": "stock", "black": "stock", "silver": "stock", "graphite": "stock", "sand": "stock",
+      "crimson": "primer", "sky": "primer", "lime": "primer", "lemon": "primer", "forest": "primer",
+      "emerald": "chopshop", "teal": "chopshop", "royal": "chopshop", "burgundy": "chopshop", "sunset": "chopshop",
+      "pink": "rally", "bronze": "rally"
+    }
+  },
+  "crates": {
+    "can": { "name": "Nitro Can", "size": "Small", "blurb": "One part.", "rolls": ["base"] },
+    "bottle": { "name": "Nitro Bottle", "size": "Medium", "blurb": "Two parts. One is Chop Shop or better.", "rolls": ["chopshop+", "base"] },
+    "tank": { "name": "Nitro Tank", "size": "Big", "blurb": "Three parts. One is Rally or better.", "rolls": ["rally+", "chopshop+", "base"] }
+  },
+  "odds": {
+    "base": { "stock": 52, "primer": 28, "chopshop": 13, "rally": 5, "pro": 1.6, "concept": 0.35, "contraband": 0.05 },
+    "chopshop+": { "chopshop": 64, "rally": 26, "pro": 8, "concept": 1.7, "contraband": 0.3 },
+    "rally+": { "rally": 70, "pro": 23, "concept": 6, "contraband": 1 }
+  },
+  "xp": {
+    "win": { "rookie": 80, "pro": 120, "allstar": 170, "online": 150 },
+    "boss": 60,
+    "perGoal": 10,
+    "maxGoalBonus": 50,
+    "levelBase": 100,
+    "levelStep": 15,
+    "levelMax": 300,
+    "ownAllXp": 40
+  },
+  "limits": { "minWinGapSec": 150, "maxWinsPerDay": 30, "maxCrates": 60, "maxLevel": 999 }
+}

@@ -28,6 +28,7 @@ export interface HudCallbacks {
   onOpenGarage: () => void;
   onOpenPlay: () => void;
   onOpenAccount: () => void;
+  onOpenCrates: () => void;
   onRematch: () => void;
   onReturnLobby: () => void;
   onLeaveOnline: () => void;
@@ -218,7 +219,7 @@ export class HudController {
         <div class="hud-quick-actions" aria-label="Menu, online and account">
           <div class="hud-menu" id="hud-menu">
             <button class="hud-chip hud-menu-btn" id="btn-fp-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="hud-menu-list">
-              <span class="hud-menu-burger" aria-hidden="true"><i></i><i></i><i></i></span> Menu
+              <span class="hud-menu-burger" aria-hidden="true"><i></i><i></i><i></i></span> Menu<span class="nk-count hidden" id="menu-crates-count" aria-label="crates to open">0</span>
             </button>
             <div class="hud-menu-list hidden" id="hud-menu-list" role="menu" aria-label="Menu">
               <button class="hud-menu-item nk-launch" role="menuitem" id="btn-fp-play" type="button">
@@ -230,6 +231,11 @@ export class HudController {
                 <span class="nk-launch-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 15.5 6.6 10a2 2 0 0 1 1.9-1.4h7a2 2 0 0 1 1.9 1.4l1.6 5.5M4 15.5h16v3H4zM7 18.5v1.5M17 18.5v1.5" /></svg></span>
                 <span class="nk-launch-text"><span class="nk-launch-name">Garage</span><span class="nk-launch-desc">Paint, boosts, wheels and goal horns</span></span>
                 <kbd>G</kbd>
+              </button>
+              <button class="hud-menu-item nk-launch" role="menuitem" id="btn-fp-crates" type="button">
+                <span class="nk-launch-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 3.5h6M10 3.5v2.2M14 3.5v2.2M8.5 8a3.5 3.5 0 0 1 7 0v11.5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1zM8.5 12.5h7" /></svg></span>
+                <span class="nk-launch-text"><span class="nk-launch-name">Crates</span><span class="nk-launch-desc" id="crates-launch-desc">Level 0 · win matches to earn crates</span></span>
+                <span class="nk-count hidden" id="crates-launch-count">0</span>
               </button>
               <button class="hud-menu-item nk-launch" role="menuitem" id="btn-fp-settings" type="button">
                 <span class="nk-launch-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4.5v5M6 14.5v5" /></svg></span>
@@ -246,7 +252,7 @@ export class HudController {
             </div>
           </div>
           <button class="hud-chip hud-chip-online" id="btn-fp-online" type="button" title="Play online with friends or quick match">Online</button>
-          <button class="hud-chip hud-account-btn" id="btn-fp-account" type="button" title="Account & beta rewards"><span class="hud-account-avatar" aria-hidden="true">?</span><span class="hud-account-name">Sign in</span></button>
+          <button class="hud-chip hud-account-btn" id="btn-fp-account" type="button" title="Account & beta rewards"><span class="hud-account-avatar" aria-hidden="true">?</span><span class="hud-account-name">Sign in</span><span class="hud-level" id="hud-level" title="Your level">0</span></button>
         </div>
       </div>
 
@@ -424,6 +430,7 @@ export class HudController {
     this.root.querySelector('#btn-fp-garage')!.addEventListener('click', () => cb.onOpenGarage());
     this.root.querySelector('#btn-fp-play')!.addEventListener('click', () => cb.onOpenPlay());
     this.root.querySelector('#btn-fp-account')!.addEventListener('click', () => cb.onOpenAccount());
+    this.root.querySelector('#btn-fp-crates')!.addEventListener('click', () => cb.onOpenCrates());
     this.root.querySelector('#btn-fp-settings')!.addEventListener('click', () => cb.onToggleDrawer());
     this.camBadgeEl.addEventListener('click', () => cb.onToggleBallCam());
     this.boostModeBtnEl.addEventListener('click', () => cb.onToggleInfiniteBoost());
@@ -516,6 +523,7 @@ export class HudController {
       if (target?.id === 'btn-pm-rematch') cb.onRematch();
       else if (target?.id === 'btn-pm-lobby') cb.onReturnLobby();
       else if (target?.id === 'btn-pm-leave') cb.onLeaveOnline();
+      else if ((e.target as HTMLElement | null)?.closest('#btn-pm-crates')) cb.onOpenCrates();
     });
   }
 
@@ -556,6 +564,29 @@ export class HudController {
     document.addEventListener('pointerdown', (e) => {
       if (!list.classList.contains('hidden') && !(e.target as HTMLElement).closest('#hud-menu')) setOpen(false);
     });
+  }
+
+  private pmRewardHtml = '';
+
+  /** XP / crate summary shown on the full-time card (main.ts fills it after a match) */
+  setPostMatchReward(html: string): void {
+    this.pmRewardHtml = html;
+    const el = this.postMatchEl?.querySelector<HTMLElement>('#pm-reward');
+    if (el) el.innerHTML = html;
+  }
+
+  /** Level badge on the account button, crate counts on the menu */
+  setProgress(level: number, crates: number): void {
+    const lv = this.root.querySelector<HTMLElement>('#hud-level');
+    if (lv) lv.textContent = String(level);
+    const desc = this.root.querySelector<HTMLElement>('#crates-launch-desc');
+    if (desc) desc.textContent = crates ? `Level ${level} · ${crates} to open` : `Level ${level} · win matches to earn crates`;
+    for (const id of ['#crates-launch-count', '#menu-crates-count']) {
+      const el = this.root.querySelector<HTMLElement>(id);
+      if (!el) continue;
+      el.textContent = String(crates);
+      el.classList.toggle('hidden', crates === 0);
+    }
   }
 
   setAccountLabel(label: string, isBeta: boolean): void {
@@ -944,6 +975,7 @@ export class HudController {
                 <span class="orange">${room.orangeScore}</span>
               </div>
               ${mvpCard}
+              <div class="pm-reward" id="pm-reward">${this.pmRewardHtml}</div>
               <div class="pm-table">${rows}</div>
               <div class="pm-actions">
                 ${match.isHost ? '<button class="online-btn primary" id="btn-pm-rematch">Rematch</button>' : '<span class="wait-note">Waiting for Host rematch...</span>'}

@@ -1,0 +1,375 @@
+/* ============================================================
+   Progression: Nitro crates, level, rarity tags in the Garage
+   ============================================================ */
+
+.nk-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font: 700 11.5px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-amber-ink);
+  background: var(--nk-amber);
+}
+.hud-chip-primary .nk-count { color: var(--nk-amber); background: var(--nk-amber-ink); }
+
+/* ---------- Crates dialog ---------- */
+.crates-menu,
+.play-menu.nk-dialog.crates-menu { width: min(620px, 100%); }
+.crates-body {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 20px 24px 22px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.crates-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.crates-h-sub { font: 500 12.5px/1.2 var(--font-sans); color: var(--nk-dim); text-align: right; }
+
+.crates-level { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 20px; }
+.crates-level-num { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.crates-level-num span { font: 600 12.5px/1 var(--font-sans); color: var(--nk-dim); }
+.crates-level-num strong {
+  font-family: var(--font-display);
+  font-size: 56px;
+  font-weight: 900;
+  font-style: italic;
+  font-stretch: 125%;
+  line-height: 0.92;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.crates-xp {
+  height: 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--nk-raised-2);
+  box-shadow: inset 0 0 0 1px var(--nk-line);
+}
+.crates-xp i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #d98c00, var(--nk-amber) 70%, #ffd98a);
+  transition: width 0.6s var(--nk-ease);
+}
+.crates-xp-text { display: flex; justify-content: space-between; margin-top: 8px; font: 600 12.5px/1 var(--font-sans); color: var(--nk-dim); font-variant-numeric: tabular-nums; }
+
+/* the next ten levels and the crate each one gives */
+.crates-road {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  align-items: end;
+  gap: 4px;
+  margin: 0;
+  padding: 12px 10px 10px;
+  list-style: none;
+  border-radius: 14px;
+  background: var(--nk-raised);
+  box-shadow: inset 0 0 0 1px var(--nk-line);
+}
+.crates-road-step { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.crates-road-step .nk-crate { width: 27px; height: auto; opacity: 0.72; }
+.crates-road-step.is-bottle .nk-crate { width: 34px; opacity: 0.92; }
+.crates-road-step.is-tank .nk-crate { width: 46px; opacity: 1; }
+.crates-road-lv { font: 600 11.5px/1 var(--font-sans); color: var(--nk-mute); font-variant-numeric: tabular-nums; }
+.crates-road-step.is-next .crates-road-lv { color: var(--nk-bone); }
+.crates-road-step.is-next .nk-crate { opacity: 1; filter: drop-shadow(0 0 6px rgba(255, 178, 36, 0.45)); }
+
+.crates-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.crates-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 12px 8px 8px;
+  border-radius: 14px;
+  background: var(--nk-raised);
+  box-shadow: inset 0 0 0 1px var(--nk-line);
+}
+.crates-row-art { display: grid; place-items: center; height: 56px; }
+.crates-row-art .nk-crate { height: 56px; width: auto; }
+.crates-row-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.crates-row-name { font: 700 14.5px/1.2 var(--font-sans); }
+.crates-row-sub { font-size: 12.5px; line-height: 1.35; color: var(--nk-dim); }
+.crates-empty, .crates-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--nk-dim); }
+.crates-note { padding-top: 2px; border-top: 1px solid var(--nk-line); padding-top: 14px; }
+.crates-link { padding: 0; font: inherit; color: var(--nk-bone); text-decoration: underline; text-underline-offset: 2px; background: none; border: 0; cursor: pointer; }
+.crates-error { margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; color: #ffd2cd; background: rgba(255, 90, 78, 0.12); box-shadow: inset 0 0 0 1px rgba(255, 90, 78, 0.35); }
+
+.crates-collection { display: flex; flex-direction: column; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.crates-col { display: grid; grid-template-columns: 92px minmax(0, 1fr) 56px; align-items: center; gap: 12px; font-size: 13px; }
+.crates-col-name { font-weight: 650; color: var(--r); }
+.crates-col-bar { height: 6px; overflow: hidden; border-radius: 999px; background: var(--nk-raised-2); }
+.crates-col-bar i { display: block; height: 100%; border-radius: inherit; background: var(--r); }
+.crates-col-num { color: var(--nk-dim); text-align: right; font-variant-numeric: tabular-nums; }
+
+.crates-odds { font-size: 12.5px; color: var(--nk-dim); }
+.crates-odds summary { font: 600 13px/1.2 var(--font-sans); color: var(--nk-bone); cursor: pointer; }
+.crates-odds p { margin: 10px 0; line-height: 1.5; }
+.crates-odds-crate { margin-top: 10px; }
+.crates-odds-name { margin-bottom: 4px; font-weight: 650; color: var(--nk-bone); }
+.crates-odds-roll { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 3px; }
+.crates-odds-n { min-width: 46px; color: var(--nk-mute); }
+.crates-odds-roll span[style] { color: var(--r); font-variant-numeric: tabular-nums; }
+
+/* ---------- Opening ---------- */
+.crates-menu.is-opening .nk-close { visibility: hidden; }
+.crates-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 360px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: radial-gradient(60% 55% at 50% 52%, #20242c 0%, #101216 78%);
+}
+.crates-stage-can { position: relative; z-index: 2; }
+.crates-stage .nk-crate.is-hero { width: 150px; height: auto; filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.6)); }
+.crates-stage-label { position: absolute; bottom: 16px; left: 0; right: 0; margin: 0; text-align: center; font: 600 13px/1 var(--font-sans); color: var(--nk-dim); }
+.crates-stage-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(34% 30% at 50% 50%, rgba(238, 236, 231, 0.12), transparent 70%);
+}
+/* charging: the can rattles and frost vents from the valve */
+.crates-stage.is-charging .crates-stage-can { animation: nk-rattle 0.11s linear infinite, nk-swell 1.3s var(--nk-ease) both; }
+.crates-stage.is-charging .crates-stage-glow { animation: nk-breathe 1.3s ease-in both; }
+@keyframes nk-rattle {
+  0%, 100% { translate: 0 0; rotate: 0deg; }
+  25% { translate: -2px 1px; rotate: -1.4deg; }
+  75% { translate: 2px -1px; rotate: 1.4deg; }
+}
+@keyframes nk-swell { from { scale: 0.92; } to { scale: 1.06; } }
+@keyframes nk-breathe { from { opacity: 0.2; } to { opacity: 1; } }
+/* frost venting from the valve while it charges */
+.crates-frost { position: absolute; left: 50%; top: 58px; width: 0; height: 0; }
+.crates-stage.is-bottle .crates-frost { top: 24px; }
+.crates-stage.is-tank .crates-frost { top: 16px; }
+.crates-frost i {
+  position: absolute;
+  left: -10px;
+  top: -10px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(226, 236, 255, 0.8), rgba(226, 236, 255, 0) 70%);
+  opacity: 0;
+}
+.crates-stage.is-charging .crates-frost i { animation: nk-vent 0.95s ease-out infinite; }
+.crates-stage.is-charging .crates-frost i:nth-child(2) { --dx: -20px; animation-delay: 0.32s; }
+.crates-stage.is-charging .crates-frost i:nth-child(3) { --dx: 18px; animation-delay: 0.64s; }
+@keyframes nk-vent {
+  0% { opacity: 0; translate: 0 0; scale: 0.4; }
+  20% { opacity: 0.9; }
+  100% { opacity: 0; translate: var(--dx, 4px) -58px; scale: 2.8; }
+}
+/* burst: a soft flash and light rays in the colour of the best part inside */
+.crates-stage-rays,
+.crates-stage-flash { position: absolute; pointer-events: none; opacity: 0; }
+.crates-stage-rays {
+  left: 50%;
+  top: 50%;
+  width: 560px;
+  height: 560px;
+  margin: -280px 0 0 -280px;
+  background: repeating-conic-gradient(from 0deg, color-mix(in srgb, var(--burst, #eeece7) 55%, transparent) 0deg 4deg, transparent 4deg 22.5deg);
+  -webkit-mask: radial-gradient(circle, #000 0%, rgba(0, 0, 0, 0.55) 26%, transparent 60%);
+  mask: radial-gradient(circle, #000 0%, rgba(0, 0, 0, 0.55) 26%, transparent 60%);
+}
+.crates-stage-flash {
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.9) 0%, color-mix(in srgb, var(--burst, #eeece7) 60%, transparent) 12%, transparent 44%);
+}
+.crates-stage.is-burst .crates-stage-can { animation: nk-pop-out 0.36s ease-in forwards; }
+.crates-stage.is-burst .crates-stage-rays { animation: nk-rays 0.95s ease-out forwards; }
+.crates-stage.is-burst .crates-stage-flash { animation: nk-flashbang 0.6s ease-out forwards; }
+.crates-stage.is-burst .crates-stage-glow {
+  background: radial-gradient(46% 42% at 50% 50%, color-mix(in srgb, var(--burst) 26%, transparent), transparent 72%);
+  transition: background 0.3s;
+}
+.crates-stage.is-burst .crates-stage-label { opacity: 0; }
+@keyframes nk-pop-out { to { scale: 1.25; opacity: 0; filter: brightness(1.8); } }
+@keyframes nk-rays { 0% { opacity: 0; scale: 0.35; rotate: 0deg; } 22% { opacity: 1; } 100% { opacity: 0; scale: 1.1; rotate: 30deg; } }
+@keyframes nk-flashbang { 0% { opacity: 0; scale: 0.5; } 16% { opacity: 1; } 100% { opacity: 0; scale: 1.5; } }
+
+.crates-reveal { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 4px 0 2px; }
+.crates-reveal-kicker { margin: 0; font: 600 13px/1 var(--font-sans); color: var(--nk-dim); }
+.crates-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; width: 100%; }
+.crates-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 168px;
+  padding: 10px 10px 12px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--r) 16%, var(--nk-raised)) 0%, var(--nk-raised) 60%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--r) 55%, transparent), 0 14px 30px -14px color-mix(in srgb, var(--r) 70%, transparent);
+  animation: nk-deal 0.5s var(--nk-ease) both;
+  animation-delay: calc(var(--i) * 0.16s);
+}
+@keyframes nk-deal { from { opacity: 0; transform: translateY(18px) rotateX(55deg) scale(0.9); } to { opacity: 1; transform: none; } }
+.crates-card-swatch { display: block; aspect-ratio: 4 / 3; border-radius: 10px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.crates-card-rarity { margin-top: 4px; font: 700 12px/1 var(--font-sans); color: var(--r); }
+.crates-card-name {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 900;
+  font-style: italic;
+  font-stretch: 112%;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+.crates-card-slot { font-size: 12px; color: var(--nk-dim); }
+.crates-equip { justify-content: center; margin-top: 6px; }
+.crates-equip:disabled { color: var(--nk-amber); border-color: rgba(255, 178, 36, 0.45); background: transparent; cursor: default; }
+/* the rarest tiers get a little more */
+.crates-card.rarity-concept, .crates-card.rarity-contraband { box-shadow: inset 0 0 0 1.5px var(--r), 0 0 34px -6px var(--r); }
+.crates-card.rarity-contraband {
+  background:
+    repeating-linear-gradient(-45deg, rgba(255, 75, 62, 0.12) 0 8px, transparent 8px 16px),
+    linear-gradient(180deg, rgba(255, 75, 62, 0.22), var(--nk-raised) 65%);
+}
+.crates-bonus { margin: 0; font-size: 13px; color: var(--nk-dim); text-align: center; }
+.crates-bonus strong { color: var(--nk-bone); }
+.crates-reveal-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+/* ---------- Garage: rarity tags and locks ---------- */
+.garage-head-actions { display: flex; align-items: center; gap: 8px; }
+.garage-crates.has-crates { border-color: rgba(255, 178, 36, 0.5); }
+.garage-swatch.has-rarity::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--r);
+}
+.garage-item-rarity { margin-top: -4px; font: 600 11.5px/1.2 var(--font-sans); color: var(--r); }
+.garage-item.locked .garage-item-rarity { opacity: 0.8; }
+.garage-item.locked { cursor: not-allowed; }
+.garage-item.is-denied .garage-swatch { animation: nk-deny 0.32s ease; }
+@keyframes nk-deny { 0%, 100% { translate: 0; } 25% { translate: -4px; } 75% { translate: 4px; } }
+.garage-spot-count { margin-left: 6px; color: var(--nk-mute); font-weight: 500; }
+.garage-spot-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 20px; margin: -2px 0 8px; }
+.garage-rarity-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font: 700 11.5px/1 var(--font-sans);
+  color: var(--r);
+  background: color-mix(in srgb, var(--r) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--r) 40%, transparent);
+}
+.garage-spot-lock { font-size: 12.5px; color: var(--nk-dim); }
+.garage-spot-status.is-flash .garage-spot-lock { animation: nk-flash 0.6s ease; }
+@keyframes nk-flash { 0%, 100% { color: var(--nk-dim); } 30% { color: var(--nk-bone); } }
+.garage-spot.is-peek.is-locked .garage-spot-slot::after { content: none; }
+
+/* ---------- Top bar + menu ---------- */
+.hud-level {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font: italic 900 11px/1 var(--font-display);
+  font-stretch: 112%;
+  color: var(--nk-bone);
+  background: var(--nk-raised-2);
+  box-shadow: inset 0 0 0 1px var(--nk-line-strong);
+  font-variant-numeric: tabular-nums;
+}
+.hud-menu-btn .nk-count { margin-left: 2px; }
+#btn-fp-crates .nk-launch-icon svg { stroke-width: 1.7; }
+
+/* ---------- Post-match: XP earned ---------- */
+.pm-reward {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px auto 4px;
+  width: min(440px, 100%);
+  padding: 14px 16px;
+  text-align: left;
+  border-radius: 14px;
+  background: rgba(30, 33, 41, 0.92);
+  box-shadow: inset 0 0 0 1px var(--nk-line-strong);
+}
+.pm-reward:empty { display: none; }
+.pm-reward-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.pm-reward-xp {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 900;
+  font-style: italic;
+  font-stretch: 120%;
+  line-height: 1;
+  color: var(--nk-bone);
+}
+.pm-reward-level { font: 600 13px/1 var(--font-sans); color: var(--nk-dim); font-variant-numeric: tabular-nums; }
+.pm-reward-bits { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--nk-dim); }
+.pm-reward .crates-xp { height: 8px; }
+.pm-reward-crates { display: flex; align-items: center; gap: 12px; padding-top: 2px; }
+.pm-reward-crates .nk-crate { height: 44px; width: auto; }
+.pm-reward-crates-text { flex: 1; font: 600 13.5px/1.3 var(--font-sans); }
+.pm-reward-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--nk-dim); }
+
+@media (max-width: 560px) {
+  .crates-body { padding: 16px; gap: 18px; }
+  .crates-level-num strong { font-size: 44px; }
+  .crates-col { grid-template-columns: 80px minmax(0, 1fr) 48px; }
+  .crates-card { width: calc(50% - 6px); min-width: 140px; }
+  .crates-road { gap: 2px; padding: 10px 6px 8px; }
+  .crates-road-step .nk-crate { width: 22px; }
+  .crates-road-step.is-bottle .nk-crate { width: 27px; }
+  .crates-road-step.is-tank .nk-crate { width: 34px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crates-stage.is-charging .crates-stage-can,
+  .crates-stage.is-burst .crates-stage-can,
+  .crates-stage.is-charging .crates-frost i,
+  .crates-stage.is-burst .crates-stage-rays,
+  .crates-stage.is-burst .crates-stage-flash,
+  .crates-card,
+  .garage-item.is-denied .garage-swatch { animation: none; }
+  .crates-xp i { transition: none; }
+}
+
+/* ---------- Account panel: level card ---------- */
+.acct-progress {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  color: var(--nk-bone);
+  text-align: left;
+  border: 0;
+  border-radius: 14px;
+  background: var(--nk-raised);
+  box-shadow: inset 0 0 0 1px var(--nk-line);
+  cursor: pointer;
+}
+.acct-progress:hover { box-shadow: inset 0 0 0 1px var(--nk-line-strong); }
+.acct-progress-lv { display: flex; flex-direction: column; gap: 2px; }
+.acct-progress-lv span { font: 600 11.5px/1 var(--font-sans); color: var(--nk-dim); }
+.acct-progress-lv strong { font: italic 900 34px/0.95 var(--font-display); font-stretch: 125%; font-variant-numeric: tabular-nums; }
+.acct-progress-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.acct-progress .crates-xp { height: 8px; }
+.acct-progress-text { font: 600 13px/1.2 var(--font-sans); font-variant-numeric: tabular-nums; }
+.acct-progress-where { font-size: 12px; color: var(--nk-dim); }

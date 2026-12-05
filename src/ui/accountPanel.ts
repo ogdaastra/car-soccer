@@ -2,6 +2,7 @@ import { Account, AccountStatus, loginUrl, logoutUrl, providerLabel } from '../a
 import { BETA_ENDS_AT, isBetaActive } from '../account/beta';
 import { describeBan, PlayerBan } from '../account/registry';
 import { SLOTS } from '../cosmetics/catalog';
+import type { ProgressView } from '../progress/rules';
 
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
 
@@ -27,6 +28,7 @@ export interface AccountPanelCallbacks {
   onOpenChange: (open: boolean) => void;
   onOpenGarage: () => void;
   onOpenAdmin: () => void;
+  onOpenCrates: () => void;
 }
 
 function esc(s: string): string {
@@ -41,6 +43,8 @@ export class AccountPanel {
   private hasBeta = false;
   private isAdmin = false;
   private ban: PlayerBan | null = null;
+  private progress: ProgressView | null = null;
+  private progressOnServer = false;
 
   constructor(parent: HTMLElement, private readonly cb: AccountPanelCallbacks) {
     this.root = document.createElement('div');
@@ -62,6 +66,26 @@ export class AccountPanel {
     this.isAdmin = isAdmin;
     this.ban = ban;
     if (this.isOpen) this.render();
+  }
+
+  setProgress(p: ProgressView, onServer: boolean): void {
+    this.progress = p;
+    this.progressOnServer = onServer;
+    if (this.isOpen) this.render();
+  }
+
+  private progressCard(): string {
+    const p = this.progress;
+    if (!p) return '';
+    const pct = p.need ? Math.min(100, (p.xp / p.need) * 100) : 0;
+    return `<button type="button" class="acct-progress" id="acct-crates">
+        <span class="acct-progress-lv"><span>Level</span><strong>${p.level}</strong></span>
+        <span class="acct-progress-main">
+          <span class="crates-xp" aria-hidden="true"><i style="width:${pct}%"></i></span>
+          <span class="acct-progress-text">${p.xp} / ${p.need} XP · ${p.crates.length ? `${p.crates.length} crate${p.crates.length === 1 ? '' : 's'} to open` : `${p.wins} win${p.wins === 1 ? '' : 's'}`}</span>
+          <span class="acct-progress-where">${this.progressOnServer ? 'Saved to your account' : 'Saved on this device'}</span>
+        </span>
+      </button>`;
   }
 
   get account(): Account | null {
@@ -86,12 +110,14 @@ export class AccountPanel {
     let body: string;
     if (!available) {
       body = `
+        ${this.progressCard()}
         <p class="acct-note">Accounts use the Azure site's built-in sign-in, which isn't available on this host (local dev or another mirror). Open the game on its Azure address to sign in.</p>
         <p class="acct-note">${betaLine}</p>
         ${rewardList(false)}`;
     } else if (!account) {
       body = `
-        <p class="acct-note">Sign in to keep your name and unlock rewards. ${betaLine}</p>
+        ${this.progressCard()}
+        <p class="acct-note">Sign in to keep your level, crates and parts on your account. Progress you earn as a guest stays on this device. ${betaLine}</p>
         ${rewardList(false)}
         <div class="acct-actions">
           <a class="hud-chip hud-chip-primary acct-btn" href="${loginUrl('github')}">Sign in with GitHub</a>
@@ -106,6 +132,7 @@ export class AccountPanel {
             <div class="acct-sub">Signed in with ${esc(providerLabel(account.provider))}</div>
           </div>
         </div>
+        ${this.progressCard()}
         ${this.ban ? `<p class="acct-note acct-banned">${esc(describeBan(this.ban))}${this.ban.reason ? ` Reason: ${esc(this.ban.reason)}` : ''} Online play is off for this account.</p>` : ''}
         <p class="acct-note">${
           this.hasBeta
@@ -132,6 +159,10 @@ export class AccountPanel {
     this.root.querySelector('#acct-garage')?.addEventListener('click', () => {
       this.setOpen(false);
       this.cb.onOpenGarage();
+    });
+    this.root.querySelector('#acct-crates')?.addEventListener('click', () => {
+      this.setOpen(false);
+      this.cb.onOpenCrates();
     });
     this.root.querySelector('#acct-admin')?.addEventListener('click', () => {
       this.setOpen(false);

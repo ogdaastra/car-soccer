@@ -40,7 +40,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     id: 'users',
     label: 'Players',
     icon: 'users',
-    description: 'Everyone who has signed in. Ban players, change beta status and keep notes.',
+    description: 'Everyone who has signed in. Ban players, change beta, manage levels, crates and garages, and keep notes.',
     mount: (el, ctx) => new UsersSection(el, ctx),
   },
   {

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import './style.css';
 import './ui/menus.css';
 import './ui/touch.css';
+import './ui/crates.css';
 import { GameModeId, MapLightingTheme, RL_CONST } from './physics/constants';
 import { RocketSimClient, CarControlsInput, SimSnapshot } from './physics/simClient';
 import { InputManager } from './input/inputManager';
@@ -48,6 +49,10 @@ import { BotPause } from './ui/botPause';
 import { hasDeviceGrant, resolveBeta } from './account/beta';
 import { syncAccount, PlayerBan } from './account/registry';
 import { AdminPanel } from './ui/admin/adminPanel';
+import { ProgressService, WinResult } from './progress/progressService';
+import { CRATES, ITEM_RARITY, REWARDS, WinReport } from './progress/rules';
+import { CratesPanel } from './ui/cratesPanel';
+import { crateSvg } from './ui/crateArt';
 import { BanNotice } from './ui/banNotice';
 import {
   ENGINES,
@@ -296,8 +301,12 @@ async function bootstrap(): Promise<void> {
   let accountBan: PlayerBan | null = null;
   let isAdminUser = false;
   let hasBeta = false;
-  // Beta items stay locked until an account check proves the player earned them
-  loadout = enforceUnlocks(loadout, false);
+  let cratesPanel: CratesPanel | null = null;
+  // Level, XP, crates and the garage items this player owns (guest: this device; signed in: server)
+  const progress = new ProgressService();
+  // Beta items and anything not earned yet stay locked until the account check says otherwise
+  loadout = progress.enforce(enforceUnlocks(loadout, false));
+  carRenderer.setLoadout(loadout, 0);
   let prevLocalBoost = -1;
   let lastCrowdOohAt = 0;
   // Decoding a cosmetics string allocates; remote cars ask every frame, so memoise by string
@@ -846,6 +855,7 @@ async function bootstrap(): Promise<void> {
       !!garage?.isOpen ||
       !!playMenu?.isOpen ||
       !!accountPanel?.isOpen ||
+      !!cratesPanel?.isOpen ||
       !!adminPanel?.isOpen ||
       !!banNotice?.isOpen ||
       botPause.isPaused() ||
@@ -1107,6 +1117,10 @@ async function bootstrap(): Promise<void> {
 
   const toggleDrawer = () => {
     // Esc closes the Garage / Play menu first instead of opening the Lab drawer
+    if (cratesPanel?.isOpen) {
+      cratesPanel.back();
+      return;
+    }
     if (garage?.isOpen) {
       garage.setOpen(false);
       return;
@@ -1178,6 +1192,7 @@ async function bootstrap(): Promise<void> {
     onOpenGarage: () => garage?.toggle(),
     onOpenPlay: () => playMenu?.setOpen(!playMenu.isOpen),
     onOpenAccount: () => accountPanel?.setOpen(!accountPanel.isOpen),
+    onOpenCrates: () => cratesPanel?.setOpen(true),
     onRematch: () => online.rematch(),
     onReturnLobby: () => {
       online.returnToLobby();
@@ -1436,8 +1451,15 @@ async function bootstrap(): Promise<void> {
       // rev on the spot: the wheels spin and the engine climbs through the gears, the car stays put
       enginePreviewT = 0;
     },
-    isUnlocked: (item) => item.exclusive !== 'beta' || hasBeta,
+    isUnlocked: (slot, item) => progress.owns(slot, item.id),
     onLockedClick: () => accountPanel?.setOpen(true),
+    getProgress: () => ({
+      level: progress.progress.level,
+      crates: progress.progress.crates.length,
+      owned: progress.progress.owned.length + Object.keys(REWARDS.starters).length,
+      total: ITEM_RARITY.size,
+    }),
+    onOpenCrates: () => cratesPanel?.setOpen(true),
     onOpenChange: (open) => {
       carRenderer.forceBoostVisual = false;
       vfxManager.previewBoost = false;
@@ -1486,8 +1508,10 @@ async function bootstrap(): Promise<void> {
   };
   botPause.onChange = () => syncControlsLock();
 
+  let botMatchBoss = false;
   playMenu = new PlayMenu(document.body, {
     onStartBotMatch: (format, mode, difficulty, boss) => {
+      botMatchBoss = boss;
       training?.stop();
       if (replayManager.isPlaying) replayManager.stop();
       online.startBotMatch(format, mode, getLocalProfile(onlineModal.playerName || 'You'), difficulty, encodeLoadout(loadout), boss);
@@ -1528,8 +1552,94 @@ async function bootstrap(): Promise<void> {
     onOpenChange: () => syncControlsLock(),
     onOpenGarage: () => garage?.setOpen(true),
     onOpenAdmin: () => adminPanel?.setOpen(true),
+    onOpenCrates: () => cratesPanel?.setOpen(true),
   });
   adminPanel = new AdminPanel(document.body, { onOpenChange: () => syncControlsLock() });
+
+  // ---------- Progression: XP from wins, levels, Nitro crates ----------
+  cratesPanel = new CratesPanel(document.body, progress, {
+    onOpenChange: () => syncControlsLock(),
+    onEquip: (slot, id) => {
+      if (!progress.owns(slot, id)) return;
+      applyLoadout({ ...loadout, [slot]: id });
+      garage?.setLoadout(loadout);
+    },
+    isEquipped: (slot, id) => loadout[slot] === id,
+    isSignedIn: () => progress.mode === 'server',
+    onSignIn: () => accountPanel?.setOpen(true),
+    onBurst: (rank) => {
+      if (rank >= 3) sound.playSupersonicBoom();
+      if (rank >= 4) sound.playCrowd('cheer', rank >= 5 ? 1 : 0.5);
+    },
+  });
+  const onProgressChange = () => {
+    const p = progress.progress;
+    hud.setProgress(p.level, p.crates.length);
+    accountPanel?.setProgress(p, progress.mode === 'server');
+    // an admin can take items away: anything no longer owned goes back to the starter
+    const gated = progress.enforce(loadout);
+    if (JSON.stringify(gated) !== JSON.stringify(loadout)) {
+      applyLoadout(gated);
+      garage?.setLoadout(gated);
+    }
+    garage?.refresh();
+  };
+  progress.onChange(onProgressChange);
+  onProgressChange();
+  // the server copy can change while the game is open (an admin gave a crate): re-read it now and then
+  window.setInterval(() => {
+    if (document.visibilityState === 'visible' && !cratesPanel?.isOpen) void progress.refresh();
+  }, 120_000);
+
+  /** Full time: a win reports XP (once per match) and the result card shows what it earned */
+  let lastMatchPhase = '';
+  const rewardHtml = (r: WinResult): string => {
+    const p = r.progress;
+    if (!r.counted || !r.xp) {
+      return `<p class="pm-reward-note">${r.message ?? 'This win was not counted.'}</p>`;
+    }
+    const bits = [`Win ${r.xp.base}`];
+    if (r.xp.boss) bits.push(`Boss ${r.xp.boss}`);
+    if (r.xp.goals) bits.push(`Goals ${r.xp.goals}`);
+    const levelLine = p.level > r.levelBefore ? `Level ${r.levelBefore} → ${p.level}` : `Level ${p.level}`;
+    const waiting = p.crates.length;
+    const crates = r.crates.length
+      ? `<div class="pm-reward-crates">${crateSvg(r.crates[r.crates.length - 1].tier)}
+          <span class="pm-reward-crates-text">${r.crates.length === 1 ? `${CRATES[r.crates[0].tier].name} earned` : `${r.crates.length} crates earned`}</span>
+          <button class="hud-chip hud-chip-primary" id="btn-pm-crates" type="button">Open${waiting > 1 ? ` <span class="nk-count">${waiting}</span>` : ''}</button>
+        </div>`
+      : waiting
+        ? `<div class="pm-reward-crates"><span class="pm-reward-crates-text">${waiting} crate${waiting === 1 ? '' : 's'} waiting</span><button class="hud-chip" id="btn-pm-crates" type="button">Open crates</button></div>`
+        : '';
+    return `<div class="pm-reward-top"><span class="pm-reward-xp">+${r.xp.total} XP</span><span class="pm-reward-level">${levelLine}</span></div>
+      <div class="crates-xp" aria-hidden="true"><i style="width:${p.need ? Math.min(100, (p.xp / p.need) * 100) : 0}%"></i></div>
+      <div class="pm-reward-bits">${bits.map((b) => `<span>${b}</span>`).join('')}<span>${p.xp} / ${p.need} to level ${p.level + 1}</span></div>
+      ${crates}`;
+  };
+  const checkMatchEnd = () => {
+    const room = online.roomState;
+    const phase = online.isOnline && room ? room.phase : '';
+    if (phase === lastMatchPhase) return;
+    const was = lastMatchPhase;
+    lastMatchPhase = phase;
+    if (phase !== 'post_match' || was === 'post_match' || !room) return;
+    const me = room.players.find((pl) => pl.id === room.yourId);
+    if (!me || me.slot < 0) {
+      hud.setPostMatchReward('');
+      return;
+    }
+    if (room.winnerTeam !== me.team) {
+      hud.setPostMatchReward(`<p class="pm-reward-note">Win a match to earn XP. Every level up gives you a Nitro crate.</p>`);
+      return;
+    }
+    const humanRivals = room.players.some((pl) => pl.team !== me.team && pl.slot >= 0 && !pl.id.startsWith('bot-'));
+    const report: WinReport =
+      online.isBotMatch || !humanRivals
+        ? { mode: 'bot', difficulty: online.isBotMatch ? online.currentBotDifficulty : 'pro', boss: online.isBotMatch && botMatchBoss, goals: me.goals }
+        : { mode: 'online', goals: me.goals };
+    hud.setPostMatchReward(`<p class="pm-reward-note">Adding up your XP…</p>`);
+    void progress.reportWin(report).then((r) => hud.setPostMatchReward(rewardHtml(r)));
+  };
   banNotice = new BanNotice(document.body, () => syncControlsLock());
   // #admin opens the admin panel (admins only)
   window.addEventListener('hashchange', () => {
@@ -1541,6 +1651,10 @@ async function bootstrap(): Promise<void> {
     // the player registry decides beta / bans / admin when the API is there; null elsewhere
     const server = status.account ? await syncAccount(hasDeviceGrant(status.account)) : null;
     hasBeta = resolveBeta(status.account, server) || (import.meta.env.DEV && localStorage.getItem('rl_dbg_beta') === '1');
+    progress.setBeta(hasBeta);
+    // signed in with the registry up: progress lives on the server; otherwise on this device
+    if (server?.registered && server.progress) progress.useServer(server.progress);
+    else progress.useLocal();
     accountBan = server?.banned ? server.ban ?? { reason: '', until: null } : null;
     const isAdmin = !!server?.isAdmin;
     isAdminUser = isAdmin;
@@ -1565,8 +1679,8 @@ async function bootstrap(): Promise<void> {
     } else {
       hud.setAccountLabel('Sign in', false);
     }
-    // Restore beta items the player had equipped, if they own them
-    const restored = enforceUnlocks(savedLoadout, hasBeta);
+    // Restore the items the player had equipped, if they own them
+    const restored = progress.enforce(savedLoadout);
     if (JSON.stringify(restored) !== JSON.stringify(loadout)) {
       applyLoadout(restored);
       garage?.setLoadout(restored);
@@ -1922,6 +2036,21 @@ async function bootstrap(): Promise<void> {
       startMatch: () => online.startMatch(),
       disconnect: () => online.disconnect(),
     },
+    /** Level, XP and crates. In dev builds `endBotMatch` fast-forwards a bot match to full time. */
+    progress: {
+      state: () => progress.progress,
+      mode: () => progress.mode,
+      openCrates: () => cratesPanel?.setOpen(true),
+      endBotMatch: (blue: number, orange: number) => {
+        if (!import.meta.env.DEV) return false;
+        const e = (online as unknown as { hostEngine: { blueScore: number; orangeScore: number; matchTimeSec: number } | null }).hostEngine;
+        if (!e || !online.isBotMatch) return false;
+        e.blueScore = blue;
+        e.orangeScore = orange;
+        e.matchTimeSec = 0.02;
+        return true;
+      },
+    },
   };
   (window as unknown as { __rlLab?: typeof rlLabHandle }).__rlLab = rlLabHandle;
 
@@ -1978,6 +2107,7 @@ async function bootstrap(): Promise<void> {
       !garage?.isOpen &&
       !playMenu?.isOpen &&
       !accountPanel?.isOpen &&
+      !cratesPanel?.isOpen &&
       !adminPanel?.isOpen &&
       !banNotice?.isOpen &&
       !botPause.isPaused()
@@ -1986,6 +2116,7 @@ async function bootstrap(): Promise<void> {
       skipOrExitGoalReplay();
     }
 
+    checkMatchEnd();
     const tSim0 = performance.now();
     const isOnlineActive = online.isOnline && online.roomState !== null;
     const isOnlineMatch = online.isInMatch;

@@ -23,6 +23,8 @@ export interface ServerAccountStatus {
   durable: boolean;
   /** may upload horns to the gallery (beta, unless an admin changed it) */
   canUploadHorns: boolean;
+  /** level, XP, crates and earned garage items (see progress/progressService) */
+  progress: unknown;
 }
 
 export async function syncAccount(deviceBeta: boolean): Promise<ServerAccountStatus | null> {
@@ -47,6 +49,7 @@ export async function syncAccount(deviceBeta: boolean): Promise<ServerAccountSta
       isAdmin: !!d.isAdmin,
       durable: !!d.durable,
       canUploadHorns: !!d.canUploadHorns,
+      progress: (d as { progress?: unknown }).progress ?? null,
     };
   } catch {
     return null;

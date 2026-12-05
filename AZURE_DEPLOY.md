@@ -58,6 +58,8 @@ What it does today:
 - **Beta**: set a player to *Automatic*, *Granted* or *Revoked*. Automatic means beta if they first signed in before the cutoff, or if their device already held a beta reward from before the registry existed. The device reward only counts in the account's first 24 h in the registry, and the panel lists it as `device` so you can revoke it.
 - **Ban**: 1, 3, 7 or 30 days, or permanently, with a reason the player sees. Banned players can still play offline but can't host or join online rooms or add horns to the gallery. **Unban** lifts it straight away.
 - **Goal horn uploads**: *Automatic* (beta players can upload), *Allowed* or *Blocked*.
+- **Level and crates**: see a player's level and unopened crates, set their level (this doesn't give the crates for the levels skipped), give Nitro Cans, Bottles or Tanks, or remove their crates.
+- **Garage**: **Edit garage** shows every part in the game, by type and rarity, and which ones the player owns. Click parts to give or take them away, or use *Give all*, *Give everything* or *Back to starters*, then **Save changes**. Starter parts can't be removed, and beta parts follow the player's beta setting. **Reset progress** puts the player back to level 0 with only the starters.
 - **Admin note**: a private note on any player.
 - **Audit log**: every admin action, newest first.
 
@@ -83,4 +85,4 @@ If `STORAGE_URL` isn't set, the registry falls back to `USERS_BLOB_URL` (one fil
 Other settings:
 - `BETA_CUTOFF` (optional): ISO time for the beta cutoff. The default is `2026-12-04T14:30:00Z`, which is 2:30 pm UK time on 4 December 2026. Keep it in sync with `BETA_ENDS_AT` in `src/account/beta.ts`.
 
-Privacy: the registry stores the user id, a display name (the part before any `@`), the provider, timestamps, beta and ban state, and admin notes. It never stores email addresses.
+Privacy: the registry stores the user id, a display name (the part before any `@`), the provider, timestamps, beta and ban state, level, crates and owned parts, and admin notes. It never stores email addresses.
