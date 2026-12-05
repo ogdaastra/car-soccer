@@ -1541,6 +1541,8 @@ async function bootstrap(): Promise<void> {
       if (st.carCount > 1) for (let i = 0; i < st.carCount; i++) blow(st.cars[i].posRL, st.cars[i].team);
       else blow(st.carPosRL, 0);
       groundZeroDemoed = true;
+      // back for the kickoff even if the goal-cleared edge is missed (online, bot matches, skips)
+      window.setTimeout(clearGroundZero, 4300);
       carRenderer.forceDemoed = true;
       for (const r of remoteCarRenderers) r.forceDemoed = true;
     }, 650);
@@ -2704,6 +2706,7 @@ async function bootstrap(): Promise<void> {
       if (focusCar) {
         carRenderer.setPaintPreset(focusCar.paintIndex);
       }
+      clearGroundZero();
       carRenderer.update(repSt, replayManager.cameraMode === 'ball_cam', repDt, false);
 
       let remoteUsed = 0;
